@@ -1,0 +1,8 @@
+# MS-CHAP for ikepass (design §3.2). Replaces the stock mods-available/mschap.
+# Verifies against control:NT-Password from ikepass; no ntlm_auth / winbind.
+
+mschap {
+    use_mppe = yes
+    require_encryption = yes
+    require_strong = yes
+}

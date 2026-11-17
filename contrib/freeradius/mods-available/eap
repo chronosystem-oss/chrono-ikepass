@@ -1,0 +1,12 @@
+# EAP for ikepass (design §3.2): EAP-MSCHAPv2 only, as strongSwan's eap-radius relays it.
+# Replaces the stock mods-available/eap. No md5 / gtc / tls / ttls / peap.
+
+eap {
+    default_eap_type = mschapv2
+    timer_expire = 60
+    ignore_unknown_eap_types = no
+    max_sessions = ${max_requests}
+    mschapv2 {
+        send_error = no
+    }
+}

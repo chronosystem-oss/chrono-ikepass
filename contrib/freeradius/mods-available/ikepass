@@ -1,0 +1,89 @@
+# ikepass rlm_rest instances (design §3.1). FreeRADIUS 3.2.5 or later.
+# Install as /etc/freeradius/mods-available/ikepass (Debian/Ubuntu) or
+# /etc/raddb/mods-available/ikepass, then link it from mods-enabled/.
+#
+# IKEPASS_RADIUS_TOKEN must be in FreeRADIUS's environment (the same value as
+# ikepass's [radius] token_env). ikepass-ca.pem is the CA of ikepass's
+# [internal_tls] certificate (a bundle may include intermediates); the
+# certificate's name must match the host in connect_uri.
+
+rest ikepass {
+    tls {
+        # ca_info_file is the trust store (CURLOPT_CAINFO). ca_file would only be
+        # CURLOPT_ISSUERCERT and leave the system store in charge.
+        ca_info_file = ${certdir}/ikepass-ca.pem
+        check_cert = yes
+        check_cert_cn = yes
+        # For mTLS ([internal_tls] client_ca_file):
+        # certificate_file = ${certdir}/radius-client.pem
+        # private_key_file = ${certdir}/radius-client.key
+    }
+    connect_uri = "https://127.0.0.1:8443"
+
+    authorize {
+        uri = "${..connect_uri}/internal/v1/radius/authorize"
+        method = 'post'
+        body = 'json'
+        auth = 'basic'
+        username = "freeradius"
+        password = "$ENV{IKEPASS_RADIUS_TOKEN}"
+        require_auth = yes
+        tls = ${..tls}
+        timeout = 2
+    }
+    post-auth {
+        uri = "${..connect_uri}/internal/v1/radius/post-auth"
+        method = 'post'
+        body = 'json'
+        auth = 'basic'
+        username = "freeradius"
+        password = "$ENV{IKEPASS_RADIUS_TOKEN}"
+        require_auth = yes
+        tls = ${..tls}
+        timeout = 2
+    }
+    accounting {
+        uri = "${..connect_uri}/internal/v1/radius/accounting"
+        method = 'post'
+        body = 'json'
+        auth = 'basic'
+        username = "freeradius"
+        password = "$ENV{IKEPASS_RADIUS_TOKEN}"
+        require_auth = yes
+        tls = ${..tls}
+        timeout = 2
+    }
+    # start = 0 lets FreeRADIUS start while ikepass is down (requests then fail closed).
+    pool {
+        start = 0
+        min = 0
+        max = 32
+    }
+}
+
+# Records rejects (Post-Auth-Type REJECT). Same server, another URI.
+rest ikepass_reject {
+    tls {
+        ca_info_file = ${certdir}/ikepass-ca.pem
+        check_cert = yes
+        check_cert_cn = yes
+    }
+    connect_uri = "https://127.0.0.1:8443"
+
+    post-auth {
+        uri = "${..connect_uri}/internal/v1/radius/post-auth-reject"
+        method = 'post'
+        body = 'json'
+        auth = 'basic'
+        username = "freeradius"
+        password = "$ENV{IKEPASS_RADIUS_TOKEN}"
+        require_auth = yes
+        tls = ${..tls}
+        timeout = 2
+    }
+    pool {
+        start = 0
+        min = 0
+        max = 32
+    }
+}

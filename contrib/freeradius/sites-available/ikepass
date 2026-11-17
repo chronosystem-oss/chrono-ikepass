@@ -1,0 +1,54 @@
+# ikepass virtual server (design §3.3). Link from sites-enabled/.
+# Only strongSwan on the same host talks to it (clients.conf).
+
+server ikepass {
+    listen {
+        type = auth
+        ipaddr = 127.0.0.1
+        port = 1812
+    }
+    listen {
+        type = acct
+        ipaddr = 127.0.0.1
+        port = 1813
+    }
+
+    authorize {
+        filter_username
+        ikepass
+        if (!ok && !updated) {
+            reject
+        }
+        eap {
+            ok = return
+        }
+    }
+
+    authenticate {
+        eap
+        # rlm_eap_mschapv2 hands the MSCHAPv2 check to this section.
+        Auth-Type MS-CHAP {
+            mschap
+        }
+    }
+
+    post-auth {
+        ikepass
+        if (!ok && !updated) {
+            reject
+        }
+        Post-Auth-Type REJECT {
+            ikepass_reject
+            attr_filter.access_reject
+            eap
+            remove_reply_message_if_eap
+        }
+    }
+
+    preacct {
+        acct_unique
+    }
+    accounting {
+        ikepass
+    }
+}

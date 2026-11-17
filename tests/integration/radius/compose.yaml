@@ -1,0 +1,29 @@
+# RADIUS integration test (design §10.3). Run through scripts/it-radius.sh.
+# ikepass runs on the host (cargo test); FreeRADIUS reaches it at host.docker.internal.
+name: ikepass-it-radius
+
+services:
+  freeradius:
+    build:
+      context: ../../..
+      dockerfile: tests/integration/radius/freeradius/Dockerfile
+    image: ikepass-it-freeradius:3.2.10
+    command: ["-X"]
+    environment:
+      IKEPASS_RADIUS_TOKEN: ${IKEPASS_IT_RADIUS_TOKEN:?}
+    volumes:
+      - ${IKEPASS_IT_WORK:?}/ikepass-ca.pem:/etc/freeradius/certs/ikepass-ca.pem:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # Shares FreeRADIUS's network namespace, so it is the 127.0.0.1 client of clients.conf,
+  # like strongSwan on the same host.
+  eapol:
+    build: eapol
+    image: ikepass-it-eapol:2.12
+    entrypoint: ["sleep", "infinity"]
+    network_mode: "service:freeradius"
+    volumes:
+      - ${IKEPASS_IT_WORK:?}:/work:ro
+    depends_on:
+      - freeradius
