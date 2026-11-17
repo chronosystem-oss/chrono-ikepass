@@ -652,7 +652,7 @@ async fn accounting_maintains_sessions_idempotently() {
     let d = env.seed.ready("ivan", "k7mq", "ivan-secret").await;
     let framed = ("Framed-IP-Address", "ipaddr", json!("10.64.10.5"));
 
-    let start = acct_body(&d.login, "Start", "s-1", &[framed.clone()]);
+    let start = acct_body(&d.login, "Start", "s-1", std::slice::from_ref(&framed));
     assert_eq!(
         env.call("accounting", &start).await.status,
         StatusCode::NO_CONTENT
