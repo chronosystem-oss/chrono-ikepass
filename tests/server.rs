@@ -398,3 +398,54 @@ fn cli_config_check_and_gen_secret() {
     let version = run(&["version"], false);
     assert!(String::from_utf8_lossy(&version.stdout).starts_with("ikepass "));
 }
+
+async fn presented_cert(addr: std::net::SocketAddr, root: &[u8]) -> Result<Vec<u8>, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls_pki_types::CertificateDer::from(root.to_vec()))
+        .unwrap();
+    let client_cfg = rustls::ClientConfig::builder_with_provider(ikepass::tls::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let name = rustls_pki_types::ServerName::try_from("localhost").unwrap();
+    let stream = connector.connect(name, tcp).await.map_err(|e| e.to_string())?;
+    let (_, conn) = stream.get_ref();
+    Ok(conn.peer_certificates().unwrap()[0].to_vec())
+}
+
+#[tokio::test]
+async fn tls_reload_swaps_the_certificate() {
+    let env = Env::new();
+    let (cert, key, first) = write_cert(env.dir.path());
+    let tls = format!(
+        "[tls]\nmode = \"rustls\"\ncert_file = \"{}\"\nkey_file = \"{}\"",
+        cert.display(),
+        key.display()
+    );
+    let srv = Server::prepare(env.settings(&tls)).await.unwrap();
+    let public = srv.public_addr();
+    let reloader = srv.tls_reloader();
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(srv.run(async move {
+        let _ = stop_rx.await;
+    }));
+    assert_eq!(presented_cert(public, &first).await.unwrap(), first);
+
+    // Broken files: reload fails and the old certificate stays.
+    std::fs::write(&cert, "not a pem").unwrap();
+    assert!(reloader.reload().is_err());
+    assert_eq!(presented_cert(public, &first).await.unwrap(), first);
+
+    // New files (what certbot does before sending SIGHUP).
+    let (_, _, second) = write_cert(env.dir.path());
+    assert_eq!(reloader.reload().unwrap(), vec!["public"]);
+    assert_eq!(presented_cert(public, &second).await.unwrap(), second);
+    assert!(presented_cert(public, &first).await.is_err());
+
+    stop_tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}

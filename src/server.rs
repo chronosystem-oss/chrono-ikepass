@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,11 +29,47 @@ struct Bound {
     router: Router,
 }
 
+/// One TLS listener whose certificate can be re-read from disk.
+#[derive(Clone)]
+struct Reloadable {
+    name: &'static str,
+    config: RustlsConfig,
+    cert: PathBuf,
+    key: PathBuf,
+    client_ca: Option<PathBuf>,
+}
+
+/// Re-reads the TLS certificates and keys of every TLS listener (design §6.4, on SIGHUP).
+/// A listener whose files fail to load keeps serving its previous certificate.
+#[derive(Clone, Default)]
+pub struct TlsReloader {
+    targets: Vec<Reloadable>,
+}
+
+impl TlsReloader {
+    /// Returns the names of the listeners that were reloaded, or the errors.
+    pub fn reload(&self) -> Result<Vec<&'static str>, Vec<String>> {
+        let mut done = Vec::new();
+        let mut errors = Vec::new();
+        for t in &self.targets {
+            match tls::server_config(&t.cert, &t.key, t.client_ca.as_deref()) {
+                Ok(cfg) => {
+                    t.config.reload_from_config(cfg);
+                    done.push(t.name);
+                }
+                Err(e) => errors.push(format!("{}: {e}", t.name)),
+            }
+        }
+        if errors.is_empty() { Ok(done) } else { Err(errors) }
+    }
+}
+
 /// A server whose sockets are bound but not yet serving.
 pub struct Server {
     state: AppState,
     listeners: Vec<Bound>,
     grace: Duration,
+    reloader: TlsReloader,
 }
 
 impl Server {
@@ -57,6 +94,7 @@ impl Server {
             storage::ensure_migrated(&pool).await?;
         }
 
+        let mut reloader = TlsReloader::default();
         let public_tls = match config.tls.mode {
             TlsMode::Rustls => {
                 let (cert, key) = config
@@ -65,16 +103,34 @@ impl Server {
                     .as_deref()
                     .zip(config.tls.key_file.as_deref())
                     .context("tls.cert_file / tls.key_file")?;
-                Some(RustlsConfig::from_config(tls::server_config(cert, key, None)?))
+                let cfg = RustlsConfig::from_config(tls::server_config(cert, key, None)?);
+                reloader.targets.push(Reloadable {
+                    name: "public",
+                    config: cfg.clone(),
+                    cert: cert.to_owned(),
+                    key: key.to_owned(),
+                    client_ca: None,
+                });
+                Some(cfg)
             }
             TlsMode::Proxy => None,
         };
         let internal_tls = match &config.internal_tls {
-            Some(t) => Some(RustlsConfig::from_config(tls::server_config(
-                &t.cert_file,
-                &t.key_file,
-                t.client_ca_file.as_deref(),
-            )?)),
+            Some(t) => {
+                let cfg = RustlsConfig::from_config(tls::server_config(
+                    &t.cert_file,
+                    &t.key_file,
+                    t.client_ca_file.as_deref(),
+                )?);
+                reloader.targets.push(Reloadable {
+                    name: "internal",
+                    config: cfg.clone(),
+                    cert: t.cert_file.clone(),
+                    key: t.key_file.clone(),
+                    client_ca: t.client_ca_file.clone(),
+                });
+                Some(cfg)
+            }
             None => None,
         };
 
@@ -129,11 +185,16 @@ impl Server {
             state,
             listeners,
             grace: Duration::from_secs(config.server.shutdown_grace_secs),
+            reloader,
         })
     }
 
     pub fn state(&self) -> &AppState {
         &self.state
+    }
+
+    pub fn tls_reloader(&self) -> TlsReloader {
+        self.reloader.clone()
     }
 
     fn addr(&self, name: &str) -> SocketAddr {
@@ -160,6 +221,7 @@ impl Server {
             state,
             listeners,
             grace,
+            reloader,
         } = self;
         let mut servers: JoinSet<(&'static str, io::Result<()>)> = JoinSet::new();
         let mut handles = Vec::new();
@@ -196,6 +258,29 @@ impl Server {
                 }
             });
         }
+        #[cfg(unix)]
+        if !reloader.targets.is_empty() {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+                Ok(mut hup) => {
+                    background.spawn(async move {
+                        while hup.recv().await.is_some() {
+                            match reloader.reload() {
+                                Ok(names) => tracing::info!(?names, "TLS certificates reloaded"),
+                                Err(errors) => {
+                                    tracing::error!(
+                                        ?errors,
+                                        "TLS reload failed; keeping the previous certificates"
+                                    )
+                                }
+                            }
+                        }
+                    });
+                }
+                Err(e) => tracing::warn!(error = %e, "cannot listen for SIGHUP; certificate reload disabled"),
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = reloader;
         {
             let pool = state.pool.clone();
             background.spawn(async move {
