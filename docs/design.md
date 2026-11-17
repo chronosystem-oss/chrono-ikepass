@@ -1,0 +1,1299 @@
+# vpn-gate 設計書 (初版)
+
+- 状態: 草案 v0.1
+- 名称: vpn-gate は仮称 (N-1)
+- ライセンス: 未定 (N-2)。決まるまでリポジトリは非公開
+- 表記: 推測 = 一次資料で裏付けていない判断。要実機試験 = 実機で確かめるまで確定しない項目
+- 例示: ドメインは example.com (RFC 2606)、IP は RFC 5737 (192.0.2.0/24 ほか) と RFC 1918
+
+## 1. 目的・対象
+
+### 1.1 目的
+
+- MDM の無い中小組織が OS 標準の IKEv2 クライアントで安全に VPN を使えるようにする
+- 利用者はブラウザで既存の OIDC IdP にログインし 端末ごとに期限付きで VPN 利用を承認する
+- MFA は IdP の責務。vpn-gate は IdP の認証結果 (auth_time / acr / amr) を検証して使う
+- VPN ゲートウェイ (NAS) からは FreeRADIUS 経由で「承認が生きている端末だけ認証が通る」ように見える
+
+### 1.2 対象
+
+| 項目 | 想定 |
+|---|---|
+| 組織規模 | 数十〜数百人 |
+| IdP | OIDC 準拠なら何でも (Keycloak / Microsoft Entra ID / Google) |
+| 端末 | iOS / iPadOS / macOS / Windows 10・11 / Android 11 以上 |
+| NAS | EAP-MSCHAPv2 を RADIUS に中継できる IKEv2 ゲートウェイ。最初の検証は strongSwan |
+| 運用者 | Linux を 1 台運用できる程度。MDM・PKI の運用は前提にしない |
+
+### 1.3 非目標
+
+- IdP ではない。パスワード・MFA・利用者台帳を持たない
+- VPN サーバーではない。IKE / ESP / 経路制御 / パケットフィルタは NAS の仕事
+- P2P / メッシュ VPN (WireGuard 系・Tailscale 型) ではない
+- MDM ではない。端末の健全性 (OS 版・暗号化・画面ロック) は判定しない
+- v0.1 では RADIUS サーバーを自作しない (FreeRADIUS を使う)
+
+### 1.4 確定した方針
+
+| 項目 | 決定 |
+|---|---|
+| 端末認証 | IKEv2 + EAP-MSCHAPv2。端末ごとの資格情報 |
+| サーバー認証 | 公的 CA のサーバー証明書。PSK・クライアント証明書は使わない |
+| 承認単位 | 端末ごと。既定 9 時間 (設定可) |
+| 資格情報の期限 | 既定 180 日 (設定可) |
+| RADIUS 連携 | FreeRADIUS rlm_rest から vpn-gate の HTTP API を呼ぶ |
+| authorize の返却 | control:NT-Password (16 byte の NT ハッシュ)。Cleartext-Password は返さない |
+| 切断 | Session-Timeout + RFC 5176 Disconnect-Request (DAE) |
+| 権限分離 | IdP グループ → RADIUS Class → NAS がグループ別アドレスプールを割当 |
+| IP 束縛 | しない。不一致は記録と警告だけ |
+| 保存先 | SQLite 既定。PostgreSQL は後続 |
+| UI | サーバー描画 HTML (axum + askama + htmx)。Node のビルド無し。ja / en |
+| 配布 | 単一静的バイナリ・コンテナイメージ・RPM。設定は TOML + 環境変数 |
+
+## 2. アーキテクチャ
+
+### 2.1 構成図
+
+```mermaid
+flowchart LR
+  subgraph Device[端末]
+    B[ブラウザ]
+    C[OS 標準 IKEv2 クライアント]
+  end
+  IdP[(OIDC IdP)]
+  subgraph GW[VPN ゲートウェイ]
+    NAS[strongSwan<br/>eap-radius]
+  end
+  subgraph Ctl[制御ホスト]
+    FR[FreeRADIUS 3.2<br/>rlm_eap / rlm_mschap / rlm_rest]
+    VG[vpn-gate<br/>Rust 単一バイナリ]
+    DB[(SQLite / PostgreSQL)]
+  end
+  N[メール / Webhook]
+
+  B -- HTTPS 443 --> VG
+  VG -- OIDC 認可コード + PKCE --> IdP
+  C -- IKEv2 UDP 500/4500 --> NAS
+  NAS -- RADIUS 1812/1813 --> FR
+  FR -- HTTPS 内部 API --> VG
+  VG -- DAE UDP 3799 --> NAS
+  VG --> DB
+  VG --> N
+```
+
+### 2.2 構成要素
+
+| 要素 | 役割 | 実装 |
+|---|---|---|
+| Web UI | ログイン・端末発行・承認・失効・管理 | axum + askama + htmx |
+| OIDC RP | IdP との認可コードフロー + PKCE | openidconnect crate |
+| 内部 RADIUS API | rlm_rest からの authorize / post-auth / accounting | axum。別リスナー |
+| 資格情報サービス | 秘密生成・NT ハッシュ計算・暗号化保存 | md4 + aes-gcm |
+| 承認サービス | 承認の作成・延長・失効・期限計算 | 自前 |
+| DAE クライアント | RFC 5176 Disconnect-Request 送信 | 自前の最小実装 |
+| スケジューラ | 期限切れ検出・DAE 送信・通知再送・保持期間の掃除 | tokio タスク |
+| 通知 | メール (SMTP) と Webhook | lettre / reqwest |
+| 監査 | 追記型ログ + ハッシュ連鎖 | 自前 |
+| 観測 | /metrics /healthz /readyz | metrics + Prometheus exporter |
+
+### 2.3 状態遷移 (端末)
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending_admin: 管理者承認が必須の設定
+  [*] --> active: 発行
+  pending_admin --> active: 管理者が許可
+  pending_admin --> revoked: 管理者が却下
+  active --> revoked: 利用者 / 管理者が失効
+  active --> expired: 資格情報の期限
+  revoked --> [*]
+  expired --> [*]
+```
+
+- 承認 (approval) は端末とは別の行。active の端末に対して期限付きで存在する
+- 接続可否 = 端末が active かつ 資格情報が期限内 かつ 生きた承認がある
+
+### 2.4 端末の発行
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as 利用者 (対象端末のブラウザ)
+  participant VG as vpn-gate
+  participant IdP as OIDC IdP
+  participant N as 通知
+  U->>VG: GET /devices/new
+  VG->>IdP: 認可要求 (prompt=login または max_age, acr_values 任意, PKCE)
+  IdP-->>U: MFA
+  U->>VG: /oidc/callback?code=...
+  VG->>IdP: トークン交換
+  VG->>VG: ID トークン検証 (iss/aud/exp/nonce/auth_time/acr)
+  U->>VG: POST /devices (端末名, OS, Idempotency-Key)
+  VG->>VG: 接尾辞 4 文字・秘密 24 文字を生成 / NT ハッシュを暗号化して保存
+  VG->>N: 即時通知 (本人。設定で管理者にも)
+  VG-->>U: OS 別の受け取り画面 (1 回限り・10 分)
+  Note over U,VG: iOS/macOS は .mobileconfig、Windows は .ps1、Android はコピー画面
+```
+
+- 秘密は発行時に 1 回だけ表示・埋め込み。以後サーバーにも平文は残らない
+- 受け取り URL は利用者のセッション cookie に束縛。URL だけ漏れても使えない
+- 発行直後に承認も作るかは設定 (`issue_grants_approval`、既定 true)
+
+### 2.5 承認
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as 利用者 (任意のブラウザ)
+  participant VG as vpn-gate
+  participant IdP as OIDC IdP
+  U->>VG: GET /devices
+  VG->>IdP: 認可要求 (approval.max_age_secs により prompt=login / max_age)
+  IdP-->>VG: code → ID トークン
+  VG->>VG: auth_time が新しいか検証。acr が要件を満たすか検証
+  U->>VG: POST /devices/{id}/approve
+  VG->>VG: approvals に行を追加 (expires_at = min(now + 9h, 資格情報の期限))
+  VG-->>U: 承認済み。期限を表示
+```
+
+- 承認は端末を選んで行う。携帯で承認しても PC は承認されない
+- 承認中に再承認すると新しい期限の行を作る。既存セッションの Session-Timeout は延びず 期限で切れて再接続時に新しい期限が付く (CoA での延長は後続。要実機試験)
+
+### 2.6 接続 (EAP-MSCHAPv2 over IKEv2)
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as 端末
+  participant NAS as strongSwan
+  participant FR as FreeRADIUS
+  participant VG as vpn-gate
+  C->>NAS: IKE_SA_INIT
+  C->>NAS: IKE_AUTH (IDi, AUTH なし = EAP 要求)
+  NAS-->>C: IDr + サーバー証明書 + EAP-Request/Identity
+  C->>NAS: EAP-Response/Identity (alice+k7mq@vpn.example.com)
+  NAS->>FR: Access-Request (User-Name, EAP-Message)
+  FR->>VG: POST /internal/v1/radius/authorize
+  VG-->>FR: 200 {"control:NT-Password": "0x..."} または 401
+  FR-->>NAS: Access-Challenge (MSCHAPv2 Challenge)
+  NAS-->>C: EAP-Request/MSCHAPv2
+  C->>NAS: EAP-Response/MSCHAPv2 (NT-Response)
+  NAS->>FR: Access-Request
+  FR->>VG: authorize (毎回呼ぶ)
+  FR->>FR: rlm_mschap が NT-Password で検証
+  FR-->>NAS: Access-Challenge (Success Request)
+  C->>NAS: Success ACK
+  NAS->>FR: Access-Request
+  FR->>VG: authorize
+  FR->>FR: eap 完了 → post-auth
+  FR->>VG: POST /internal/v1/radius/post-auth
+  VG-->>FR: {"reply:Session-Timeout": 31200, "reply:Class": "vg:staff"}
+  FR-->>NAS: Access-Accept (MS-MPPE 鍵, Session-Timeout, Class)
+  NAS->>NAS: Class でグループ別の接続設定とプールを選ぶ
+  NAS-->>C: IKE_AUTH 完了 (CP で内部 IP)
+  NAS->>FR: Accounting-Request Start
+  FR->>VG: POST /internal/v1/radius/accounting
+```
+
+- authorize で返すのは control:NT-Password だけ。reply 属性を authorize で積むと Access-Challenge にも載るため Session-Timeout / Class は post-auth で返す
+- post-auth は Accept 直前に期限を計算し直す。承認がその間に切れていれば 401 を返し Reject にする (FreeRADIUS 3.2 で post-auth の reject が Access-Reject になること: 要実機試験)
+- Cleartext-Password を返さない理由: NT ハッシュで足り 可逆な秘密を保存しなくて済む
+- authorize は EAP の往復ごとに呼ばれる (1 接続 3 回)。読むだけで冪等。重ければ FreeRADIUS の rlm_cache で短期 (5 秒) キャッシュ (後続)
+
+### 2.7 期限切れ
+
+```mermaid
+sequenceDiagram
+  participant NAS as strongSwan
+  participant VG as vpn-gate
+  participant C as 端末
+  Note over NAS: Session-Timeout を IKE の認証寿命に設定 (RFC 4478 AUTH_LIFETIME)
+  NAS-->>C: AUTH_LIFETIME 通知
+  C->>NAS: 再認証 (EAP をやり直す) → 承認切れなら Reject
+  Note over VG: 防御の二重化
+  VG->>VG: スケジューラが期限切れのセッションを検出 (猶予 120 秒)
+  VG->>NAS: Disconnect-Request (User-Name, Acct-Session-Id)
+  NAS-->>VG: Disconnect-ACK / NAK
+```
+
+- strongSwan は Session-Timeout を認証寿命に使い 再認証が無ければ IKE_SA を削除する (公式: eap-radius プラグイン)。各 OS が AUTH_LIFETIME にどう応じるか: 要実機試験
+- Accounting Stop が来ないセッションは Acct-Interim の途絶 (interval × 3) で閉じたとみなす
+
+### 2.8 失効と DAE
+
+```mermaid
+sequenceDiagram
+  actor A as 利用者 / 管理者
+  participant VG as vpn-gate
+  participant NAS as strongSwan
+  participant N as 通知
+  A->>VG: POST /devices/{id}/revoke
+  VG->>VG: 端末 revoked / 承認すべて revoked / NT ハッシュ削除 (crypto-shred)
+  VG->>NAS: Disconnect-Request (User-Name, Acct-Session-Id, Event-Timestamp, Message-Authenticator)
+  NAS-->>VG: Disconnect-ACK
+  VG->>N: 失効の通知
+```
+
+- 承認の取り消しだけ (`POST /devices/{id}/approval/revoke`) も同じく DAE を送る。端末は active のまま
+- NAK・無応答は 3 回再送 (1s / 2s / 4s)。失敗は監査とメトリクスに残し 管理画面で警告
+
+### 2.9 資格情報の更新
+
+- 1 つのログイン名に同時に有効な NT ハッシュは 1 つだけ (MSCHAPv2 はどちらの秘密か判別できない)
+- 更新 = 新しい端末を発行 (新しい接尾辞) し `replaces_device_id` で旧端末に紐付ける
+- 旧端末は新端末の初回接続成功で失効。来なければ猶予 (既定 7 日) で失効
+- 期限 14 日前と 3 日前にメールで案内
+
+```mermaid
+sequenceDiagram
+  actor U as 利用者
+  participant VG as vpn-gate
+  U->>VG: POST /devices/{old}/rotate (fresh MFA)
+  VG->>VG: 新端末 (replaces_device_id = old) を発行
+  VG-->>U: 新しいプロファイル
+  Note over VG: 新端末の Accounting Start を受けたら旧端末を revoke + DAE
+```
+
+## 3. FreeRADIUS と strongSwan の設定
+
+前提: FreeRADIUS 3.2 系 (BlastRADIUS CVE-2024-3596 対策の入った 3.2.5 以上)。v4 は対象外。
+
+### 3.1 mods-available/vpngate (rlm_rest)
+
+```text
+rest vpngate {
+    tls {
+        ca_file = ${certdir}/vpngate-ca.pem
+        check_cert = yes
+        check_cert_cn = yes
+        # mTLS にする場合
+        # certificate_file = ${certdir}/radius-client.pem
+        # private_key_file = ${certdir}/radius-client.key
+    }
+    connect_uri = "https://127.0.0.1:8443"
+
+    authorize {
+        uri = "${..connect_uri}/internal/v1/radius/authorize"
+        method = 'post'
+        body = 'json'
+        auth = 'basic'
+        username = "freeradius"
+        password = "$ENV{VPNGATE_RADIUS_TOKEN}"
+        require_auth = yes
+        tls = ${..tls}
+        timeout = 2
+    }
+    post-auth {
+        uri = "${..connect_uri}/internal/v1/radius/post-auth"
+        method = 'post'
+        body = 'json'
+        auth = 'basic'
+        username = "freeradius"
+        password = "$ENV{VPNGATE_RADIUS_TOKEN}"
+        require_auth = yes
+        tls = ${..tls}
+        timeout = 2
+    }
+    accounting {
+        uri = "${..connect_uri}/internal/v1/radius/accounting"
+        method = 'post'
+        body = 'json'
+        auth = 'basic'
+        username = "freeradius"
+        password = "$ENV{VPNGATE_RADIUS_TOKEN}"
+        require_auth = yes
+        tls = ${..tls}
+        timeout = 2
+    }
+    pool {
+        start = 0
+        min = 0
+        max = 32
+    }
+}
+
+# Reject 時の記録用。uri だけ違う別インスタンス
+rest vpngate_reject {
+    tls { ca_file = ${certdir}/vpngate-ca.pem
+          check_cert = yes
+          check_cert_cn = yes }
+    connect_uri = "https://127.0.0.1:8443"
+    post-auth {
+        uri = "${..connect_uri}/internal/v1/radius/post-auth-reject"
+        method = 'post'
+        body = 'json'
+        auth = 'basic'
+        username = "freeradius"
+        password = "$ENV{VPNGATE_RADIUS_TOKEN}"
+        require_auth = yes
+        tls = ${..tls}
+        timeout = 2
+    }
+}
+```
+
+- `$ENV{...}` は FreeRADIUS 3 の設定での環境変数展開。トークンを設定ファイルに直書きしない
+- rlm_rest の JSON 応答は `"list:Attribute": "value"` または `{"value":..., "op":":="}`
+- HTTP 状態の扱い (rlm_rest): 2xx + 本文 = updated、204 = ok、401 = reject、404 = notfound、5xx・接続失敗 = fail (細部の対応表: 要実機試験)
+
+### 3.2 mods-available/eap と mschap
+
+```text
+eap {
+    default_eap_type = mschapv2
+    timer_expire = 60
+    ignore_unknown_eap_types = no
+    max_sessions = ${max_requests}
+    mschapv2 {
+        send_error = no
+    }
+    # md5 / gtc / tls / ttls / peap は定義しない
+}
+
+mschap {
+    use_mppe = yes
+    require_encryption = yes
+    require_strong = yes
+    # ntlm_auth は使わない。control:NT-Password で検証する
+}
+```
+
+### 3.3 sites-available/vpngate
+
+```text
+server vpngate {
+    listen {
+        type = auth
+        ipaddr = 127.0.0.1
+        port = 1812
+    }
+    listen {
+        type = acct
+        ipaddr = 127.0.0.1
+        port = 1813
+    }
+
+    authorize {
+        filter_username
+        vpngate
+        if (!ok && !updated) {
+            reject
+        }
+        eap {
+            ok = return
+        }
+    }
+
+    authenticate {
+        eap
+    }
+
+    post-auth {
+        vpngate
+        if (!ok && !updated) {
+            reject
+        }
+        Post-Auth-Type REJECT {
+            vpngate_reject
+            attr_filter.access_reject
+            eap
+            remove_reply_message_if_eap
+        }
+    }
+
+    preacct {
+        acct_unique
+    }
+    accounting {
+        vpngate
+    }
+}
+```
+
+### 3.4 clients.conf
+
+```text
+client strongswan {
+    ipaddr = 127.0.0.1
+    secret = "<32 文字以上のランダム>"
+    require_message_authenticator = yes
+    limit_proxy_state = yes
+    nas_type = other
+}
+```
+
+- NAS と FreeRADIUS が別ホストなら RADIUS を管理網に閉じるか RadSec (RFC 6614)
+
+### 3.5 strongSwan: strongswan.d/charon/eap-radius.conf
+
+```text
+eap-radius {
+    load = yes
+    class_group = yes
+    accounting = yes
+    accounting_interval = 300
+    eap_start = no
+    servers {
+        r1 {
+            address = 127.0.0.1
+            auth_port = 1812
+            acct_port = 1813
+            secret = "<clients.conf と同じ>"
+        }
+    }
+    dae {
+        enable = yes
+        listen = 127.0.0.1
+        port = 3799
+        secret = "<DAE 専用のランダム>"
+    }
+}
+```
+
+- `class_group = yes`: RADIUS Class を接続のグループとして扱い swanctl の `remote.groups` で照合できる
+- DAE の Disconnect-Request は User-Name で IKE_SA を特定する。ログイン名が端末ごとに一意なので端末単位で切れる
+
+### 3.6 strongSwan: swanctl.conf (グループ別プール)
+
+```text
+connections {
+    rw-staff {
+        version = 2
+        local_addrs = %any
+        pools = pool-staff
+        proposals = aes256gcm16-prfsha384-ecp384, aes256gcm16-prfsha256-ecp256, aes256-sha256-ecp256, aes256-sha256-modp2048
+        unique = replace
+        send_certreq = no
+        dpd_delay = 60s
+        local {
+            auth = pubkey
+            certs = vpn.example.com.pem
+            id = vpn.example.com
+        }
+        remote {
+            auth = eap-radius
+            eap_id = %any
+            groups = vg:staff
+        }
+        children {
+            rw-staff {
+                local_ts = 0.0.0.0/0
+                esp_proposals = aes256gcm16-ecp256, aes256gcm16, aes256-sha256-modp2048, aes256-sha256
+                rekey_time = 1h
+                dpd_action = clear
+            }
+        }
+    }
+    # rw-contractor: rw-staff を全項目複製し 次の 2 つだけ変える
+    #   pools = pool-contractor
+    #   remote { groups = vg:contractor }
+    # swanctl.conf に継承の書式は無いので 生成スクリプトか手で複製する
+}
+
+pools {
+    pool-staff {
+        addrs = 10.64.10.0/24
+        dns = 10.64.0.53
+    }
+    pool-contractor {
+        addrs = 10.64.20.0/24
+        dns = 10.64.0.53
+    }
+}
+```
+
+- 接続設定はまず先頭の rw-staff が選ばれ EAP 後の groups 照合で合わなければ別の設定へ切り替える動作を前提にしている (要実機試験)
+- 失敗時の代替案: 1 接続 + `pools = radius` で Framed-IP-Address を vpn-gate が払い出す (後続)
+- Framed-Pool を strongSwan が解釈するかは未確認 (推測: 解釈しない)。v0.1 は Class を使う
+- プールごとのフィルタ (nftables など) は NAS 側の運用。vpn-gate は関与しない
+
+### 3.7 参照
+
+| 対象 | 資料 |
+|---|---|
+| rlm_rest | https://github.com/FreeRADIUS/freeradius-server/blob/v3.2.x/raddb/mods-available/rest |
+| rlm_mschap | https://github.com/FreeRADIUS/freeradius-server/blob/v3.2.x/raddb/mods-available/mschap |
+| rlm_eap | https://github.com/FreeRADIUS/freeradius-server/blob/v3.2.x/raddb/mods-available/eap |
+| BlastRADIUS | https://www.freeradius.org/security/ (CVE-2024-3596) |
+| strongSwan eap-radius | https://docs.strongswan.org/docs/latest/plugins/eap-radius.html |
+| swanctl.conf | https://docs.strongswan.org/docs/latest/swanctl/swanctlConf.html |
+| strongSwan proposals | https://docs.strongswan.org/docs/latest/config/proposals.html |
+| IKEv2 | RFC 7296 (§2.16 EAP) |
+| IKEv2 再認証 | RFC 4478 |
+| RADIUS | RFC 2865 / RFC 2866 (accounting) / RFC 3579 (EAP) / RFC 2548 (MS-MPPE) |
+| DAE | RFC 5176 |
+| RadSec | RFC 6614 |
+| MSCHAPv2 | RFC 2759 |
+
+## 4. HTTP API
+
+### 4.1 リスナー
+
+| リスナー | 既定 | 用途 | 認証 |
+|---|---|---|---|
+| public | 0.0.0.0:443 | 利用者・管理者 UI、/healthz | OIDC セッション cookie |
+| internal | 127.0.0.1:8443 | rlm_rest 用 | HTTP Basic (共有トークン) + 任意で mTLS |
+| metrics | 127.0.0.1:9464 | /metrics | 無し (ローカル限定) |
+
+- internal を public と同じポートに載せない。誤って公開しないため
+- 共有トークンは 32 byte 以上のランダム。比較は定数時間
+
+### 4.2 内部 API (rlm_rest)
+
+リクエスト本文は rlm_rest の `body = 'json'` の形 (FreeRADIUS が決める)。
+
+```json
+{
+  "User-Name": { "type": "string", "value": ["alice+k7mq@vpn.example.com"] },
+  "NAS-IP-Address": { "type": "ipaddr", "value": ["192.0.2.10"] },
+  "NAS-Identifier": { "type": "string", "value": ["gw1"] },
+  "Calling-Station-Id": { "type": "string", "value": ["198.51.100.23"] },
+  "Called-Station-Id": { "type": "string", "value": ["192.0.2.10"] }
+}
+```
+
+| メソッドとパス | 成功 | 拒否 | 本文 (成功時) |
+|---|---|---|---|
+| POST /internal/v1/radius/authorize | 200 | 401 (失効・期限切れ・承認無し)、404 (不明) | `{"control:NT-Password": "0x<32 桁 hex>"}` |
+| POST /internal/v1/radius/post-auth | 200 | 401 | `{"reply:Session-Timeout": 31200, "reply:Class": "vg:staff", "reply:Acct-Interim-Interval": 300}` |
+| POST /internal/v1/radius/post-auth-reject | 204 | - | 無し (記録だけ) |
+| POST /internal/v1/radius/accounting | 204 | - | 無し |
+
+- 拒否の理由は RADIUS 側に返さない。監査ログにだけ残す
+- Session-Timeout = 承認の残り秒数。60 秒未満なら拒否
+- Class は IdP グループの対応表で決める単一値 (5.4)
+- 内部 API のエラーは 5xx。FreeRADIUS は fail → Reject (fail-closed)
+
+### 4.3 利用者 UI
+
+| メソッドとパス | 内容 |
+|---|---|
+| GET / | 端末一覧へ転送 |
+| GET /login, GET /oidc/callback, POST /logout | OIDC |
+| GET /devices | 自分の端末と承認の状態 |
+| GET /devices/new | 発行フォーム |
+| POST /devices | 発行 (Idempotency-Key 必須) |
+| GET /devices/{id} | 詳細・接続履歴 |
+| POST /devices/{id}/approve | 承認 |
+| POST /devices/{id}/approval/revoke | 承認の取り消し + DAE |
+| POST /devices/{id}/revoke | 端末の失効 + DAE |
+| POST /devices/{id}/rotate | 資格情報の更新 |
+| POST /devices/revoke-all | 全端末の失効 (紛失時) |
+| GET /p/{token} | 受け取り画面 (1 回限り) |
+| GET /p/{token}/profile.mobileconfig | iOS / macOS |
+| GET /p/{token}/install.ps1 | Windows |
+
+- 状態変更はすべて POST + CSRF トークン (同期トークン方式) + Origin 検査
+- cookie は `__Host-` 接頭辞・Secure・HttpOnly・SameSite=Lax。セッション 8 時間
+- htmx は部分更新だけに使い JS 無しでも主要操作が成立する
+
+### 4.4 管理 UI と管理 API
+
+| メソッドとパス | 内容 |
+|---|---|
+| GET /admin/devices | 全端末 (検索・絞り込み) |
+| POST /admin/devices/{id}/allow | 管理者承認 (pending_admin → active) |
+| POST /admin/devices/{id}/revoke | 失効 |
+| GET /admin/sessions | 接続中のセッション |
+| GET /admin/audit | 監査ログ |
+| GET /admin/policy | 有効な設定の表示 (読み取り専用。変更は設定ファイル) |
+| GET /api/v1/devices | JSON。Bearer トークン |
+| POST /api/v1/devices/{id}/revoke | JSON。Bearer トークン |
+| GET /api/v1/audit?since= | JSON。Bearer トークン |
+
+- 管理者 = IdP グループ (`admin_groups`) の所属者。管理 API のトークンは CLI (`vpn-gate admin token create`) で発行し SHA-256 で保存
+
+### 4.5 エラー形式
+
+RFC 9457 (problem+json)。UI では同じコードを翻訳文で表示する。
+
+```json
+{
+  "type": "https://vpn.example.com/errors/fresh-auth-required",
+  "title": "Re-authentication required",
+  "status": 401,
+  "code": "E_FRESH_AUTH_REQUIRED"
+}
+```
+
+| code | HTTP | 意味 |
+|---|---|---|
+| E_AUTH_REQUIRED | 401 | 未ログイン |
+| E_FRESH_AUTH_REQUIRED | 401 | auth_time が古い / acr 不足 |
+| E_FORBIDDEN | 403 | 他人の端末・管理権限なし |
+| E_CSRF | 403 | CSRF / Origin 不一致 |
+| E_DEVICE_NOT_FOUND | 404 | 端末なし |
+| E_DEVICE_LIMIT | 409 | 1 人あたりの端末上限 |
+| E_DEVICE_NOT_ACTIVE | 409 | 失効・期限切れ・管理者承認待ち |
+| E_TOKEN_USED | 410 | 受け取り URL は使用済み |
+| E_TOKEN_EXPIRED | 410 | 受け取り URL の期限切れ |
+| E_IDEMPOTENCY_CONFLICT | 422 | 同じキーで異なる内容 |
+| E_RATE_LIMITED | 429 | Retry-After 付き |
+| E_INTERNAL | 500 | 内部エラー (相関 ID を表示) |
+
+### 4.6 レート制限
+
+| 対象 | 既定 | 単位 |
+|---|---|---|
+| /login, /oidc/callback | 20 / 分 | 送信元 IP |
+| POST /devices | 5 / 時 | 利用者 |
+| POST /devices/{id}/approve | 30 / 時 | 利用者 |
+| GET /p/{token} | 10 / 分 | 送信元 IP |
+| 内部 authorize の失敗 | 制限しない。同一ログイン名 10 回 / 10 分で警告 | ログイン名 |
+
+- RADIUS 側でロックアウトしない。秘密は約 119 bit で総当たりは成立せず ロックアウトは DoS の道具になるため
+
+### 4.7 冪等性
+
+- POST /devices は `Idempotency-Key` ヘッダー (フォームでは hidden の値) 必須。24 時間保持。同じキーには同じ結果 (受け取り URL) を返す (draft-ietf-httpapi-idempotency-key-header を参考)
+- approve / revoke / allow は状態に対して冪等。二重送信しても結果は同じ
+- 内部 API は読み取り (authorize) か 追記で重複を Acct-Session-Id + Acct-Status-Type + Event-Timestamp で吸収 (accounting)
+
+## 5. データモデル
+
+### 5.1 テーブル
+
+```mermaid
+erDiagram
+  users ||--o{ devices : owns
+  devices ||--o{ approvals : has
+  devices ||--o{ sessions : has
+  devices ||--o{ download_tokens : has
+  devices ||--o| devices : replaces
+  users {
+    uuid id PK
+    text iss
+    text sub
+    text login_base
+    text email
+    text display_name
+    json groups
+    text vpn_class
+    ts last_login_at
+  }
+  devices {
+    uuid id PK
+    uuid user_id FK
+    text login_name UK
+    text label
+    text os
+    text status
+    blob nt_hash_ct
+    blob nt_hash_nonce
+    text key_id
+    ts created_at
+    ts expires_at
+    ts revoked_at
+    text revoked_by
+    text revoke_reason
+    uuid replaces_device_id
+    ts first_connect_at
+    ts last_connect_at
+  }
+  approvals {
+    uuid id PK
+    uuid device_id FK
+    ts created_at
+    ts expires_at
+    ts revoked_at
+    ts auth_time
+    text acr
+    json amr
+    text ip
+    text country
+    text asn
+  }
+  sessions {
+    uuid id PK
+    uuid device_id FK
+    text nas_id
+    text acct_session_id
+    text framed_ip
+    text calling_station
+    ts started_at
+    ts last_interim_at
+    ts stopped_at
+    text terminate_cause
+    text flags
+  }
+  download_tokens {
+    bytes token_sha256 PK
+    uuid device_id FK
+    text session_id
+    ts expires_at
+    ts used_at
+  }
+```
+
+他に `audit_log` (id, ts, actor_type, actor_id, action, target, result, ip, details, prev_hash, hash)、`outbox` (通知の再送キュー)、`idempotency_keys`、`admin_tokens`。
+
+- ID は UUIDv7 (RFC 9562)
+- `users.login_base` は IdP の `preferred_username` (なければ email の @ の前) を `[a-z0-9._-]` に正規化した値。衝突時は管理者が設定で上書き (N-7)
+- `devices.login_name` = `<login_base>+<4 文字>@<vpn_domain>` 例 `alice+k7mq@vpn.example.com`
+
+### 5.2 秘密の形式
+
+| 項目 | 値 |
+|---|---|
+| 文字集合 | `abcdefghjkmnpqrstuvwxyz23456789` (31 文字。0 o 1 l i を除く) |
+| 長さ | 24 文字 + 区切り 5 個 = 29 文字 |
+| 表示 | `k7mq-x3ta-...` 4 文字ごとにハイフン |
+| エントロピー | 24 × log2(31) ≒ 118.9 bit |
+| 生成 | OS の CSPRNG (getrandom)。剰余の偏りを避けて棄却法 |
+| 接尾辞 | 同じ文字集合の 4 文字。利用者内で一意 |
+
+- 決定: ハイフンは秘密の一部に含める
+  - MSCHAPv2 はチャレンジ応答なので サーバー側で入力のゆれ (ハイフン有無) を正規化できない
+  - 見たとおりに入力・コピーすれば通る形が誤操作が最も少ない
+  - コピーボタンもハイフン込みの文字列をコピーする
+- NIST SP 800-63B は利用者が選ぶ記憶秘密を前提に塩付きの遅いハッシュを求める。本方式は MSCHAPv2 の都合で塩なしの NT ハッシュになる。ランダム 119 bit の秘密と保存時暗号化で補う (逸脱として threat-model に記録)
+
+### 5.3 暗号化と鍵
+
+- NT ハッシュ = MD4(UTF-16LE(秘密)) (RFC 2759 §8.3 NtPasswordHash)
+- 保存: AES-256-GCM。nonce 96 bit ランダム。AAD = `device_id || login_name || key_id`
+- 鍵の置き場: 設定の `crypto.keys` (環境変数) か 鍵ファイル (0400)。KMS は鍵ファイルを外部で復号して置く形で対応 (v0.1)
+- 鍵リング: `primary` で新規暗号化。旧鍵は復号だけに使う
+- 鍵の更新: `vpn-gate keys rotate --to <new_id>` が全行を再暗号化。完了後に旧鍵を外す
+- NT ハッシュ・秘密・トークン・cookie は `secrecy` 型で扱い Debug / ログに出ない。使用後 zeroize
+- 失効・期限切れでは NT ハッシュの列を即時削除 (行と監査は残す)
+
+### 5.4 グループ → Class
+
+```toml
+[[class_map]]
+idp_group = "vpn-admins"
+class = "vg:admin"
+
+[[class_map]]
+idp_group = "staff"
+class = "vg:staff"
+
+[[class_map]]
+idp_group = "contractors"
+class = "vg:contractor"
+```
+
+- 上から順に評価し最初に一致したもの 1 つ。どれにも合わなければ `default_class` (未設定なら端末発行を拒否)
+- グループはログイン・承認の時点の ID トークン (または UserInfo) の `groups` 系クレームで更新。承認の行にも記録
+
+### 5.5 保持期間
+
+| データ | 既定 | 備考 |
+|---|---|---|
+| NT ハッシュ | 失効・期限切れで即削除 | |
+| 端末の行 | 失効後 400 日 | |
+| approvals | 400 日 | |
+| sessions | 90 日 | |
+| audit_log | 400 日 | 外部 (syslog / Webhook) へも流せる |
+| download_tokens | 使用・期限後 1 日 | |
+| idempotency_keys | 24 時間 | |
+
+## 6. 設定と配置
+
+### 6.1 設定ファイル (/etc/vpn-gate/config.toml)
+
+```toml
+[server]
+public_listen = "0.0.0.0:443"
+internal_listen = "127.0.0.1:8443"
+metrics_listen = "127.0.0.1:9464"
+public_url = "https://vpn.example.com"
+default_locale = "ja"
+
+[tls]
+cert_file = "/etc/vpn-gate/tls/fullchain.pem"
+key_file = "/etc/vpn-gate/tls/privkey.pem"
+# リバースプロキシ配下なら mode = "proxy" と trusted_proxies
+
+[internal_tls]
+cert_file = "/etc/vpn-gate/tls/internal.pem"
+key_file = "/etc/vpn-gate/tls/internal.key"
+client_ca_file = ""  # 空なら mTLS なし
+
+[storage]
+url = "sqlite:///var/lib/vpn-gate/vpn-gate.db"
+
+[crypto]
+primary = "k2026a"
+key_file = "/etc/vpn-gate/keys.toml"  # { k2026a = "base64:..." }
+
+[oidc]
+issuer = "https://idp.example.com/realms/example"
+client_id = "vpn-gate"
+client_secret_env = "VPNGATE_OIDC_CLIENT_SECRET"
+scopes = ["openid", "email", "profile", "groups"]
+groups_claim = "groups"
+username_claim = "preferred_username"
+admin_groups = ["vpn-admins"]
+
+[vpn]
+domain = "vpn.example.com"
+server_address = "vpn.example.com"
+remote_identifier = "vpn.example.com"
+display_name = "Example VPN"
+
+[policy]
+approval_hours = 9
+credential_days = 180
+rotation_grace_days = 7
+max_devices_per_user = 5
+issue_grants_approval = true
+require_admin_approval = false
+issuance_max_age_secs = 0      # 0 = prompt=login
+approval_max_age_secs = 0
+acr_values = []                # 例 ["phr"] / IdP 依存
+default_class = ""
+
+[radius]
+token_env = "VPNGATE_RADIUS_TOKEN"
+
+[[nas]]
+name = "gw1"
+nas_identifier = "gw1"
+dae_address = "127.0.0.1:3799"
+dae_secret_env = "VPNGATE_DAE_SECRET_GW1"
+
+[notify]
+notify_user_on = ["device_issued", "device_revoked", "credential_expiring"]
+notify_admin_on = ["device_issued"]
+admin_emails = ["vpn-admin@example.com"]
+
+[notify.smtp]
+host = "smtp.example.com"
+port = 587
+starttls = true
+from = "vpn-gate@example.com"
+password_env = "VPNGATE_SMTP_PASSWORD"
+
+[[notify.webhook]]
+url = "https://hooks.example.com/vpn"
+secret_env = "VPNGATE_WEBHOOK_SECRET"
+
+[geo]
+enabled = false
+country_mmdb = "/var/lib/vpn-gate/geo/country.mmdb"
+asn_mmdb = "/var/lib/vpn-gate/geo/asn.mmdb"
+
+[retention]
+audit_days = 400
+sessions_days = 90
+```
+
+- 環境変数は `VPNGATE__POLICY__APPROVAL_HOURS=12` の形で上書き (区切り `__`)
+- 秘密は `*_env` で環境変数名を指す。設定ファイルに直書きしない
+- 起動時に設定を検証し 不正なら起動しない (`vpn-gate config check`)
+
+### 6.2 systemd
+
+```ini
+[Unit]
+Description=vpn-gate
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/vpn-gate serve --config /etc/vpn-gate/config.toml
+EnvironmentFile=/etc/vpn-gate/env
+User=vpn-gate
+Group=vpn-gate
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/vpn-gate
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+MemoryDenyWriteExecute=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### 6.3 コンテナ
+
+```yaml
+services:
+  vpn-gate:
+    image: ghcr.io/OWNER/vpn-gate:0.1.0
+    command: ["serve", "--config", "/etc/vpn-gate/config.toml"]
+    ports: ["443:443"]
+    volumes:
+      - ./config:/etc/vpn-gate:ro
+      - data:/var/lib/vpn-gate
+    env_file: ./env
+    read_only: true
+    user: "65532:65532"
+  freeradius:
+    image: freeradius/freeradius-server:3.2.7
+    network_mode: host
+    volumes:
+      - ./raddb/mods-enabled/vpngate:/etc/raddb/mods-enabled/vpngate:ro
+      - ./raddb/sites-enabled/vpngate:/etc/raddb/sites-enabled/vpngate:ro
+volumes:
+  data: {}
+```
+
+- イメージは distroless static (musl 静的バイナリ)。OWNER と版は公開時に決める
+- FreeRADIUS イメージの版は着手時の最新安定版に合わせる (上の 3.2.7 は仮)
+
+### 6.4 TLS
+
+- public: 公的 CA (ACME) の証明書。vpn-gate 自身の ACME は後続。v0.1 は certbot 等の出力ファイルを読む + SIGHUP で再読込
+- TLS 1.2 / 1.3 のみ (RFC 9325)。rustls の既定スイート
+- IKE のサーバー証明書と Web の証明書は同じ FQDN で共用してよい。NAS 側の更新は NAS の運用
+- HSTS (max-age 1 年)、CSP `default-src 'self'`、Referrer-Policy no-referrer、受け取り画面は Cache-Control no-store
+
+## 7. プロファイル生成
+
+### 7.1 暗号の組 (共通方針)
+
+| 用途 | 第 1 候補 | 互換用 | 根拠 |
+|---|---|---|---|
+| IKE 暗号 | AES-256-GCM | AES-256-CBC + HMAC-SHA2-256 | Windows の IKE で GCM が使えるか: 要実機試験 |
+| IKE PRF / 整合性 | SHA2-384 / SHA2-256 | SHA2-256 | |
+| IKE DH | ECP-384 (20) / ECP-256 (19) | MODP-2048 (14) | |
+| ESP | AES-256-GCM | AES-256-CBC + SHA2-256 | |
+| PFS | ECP-256 (19) | MODP-2048 (14) | |
+| 寿命 | IKE 8h / Child 1h | | |
+
+- strongSwan の proposals は 3.6 に全候補を並べて どの OS の組でも一致するようにする
+- 3DES・SHA1・MODP-1024 は入れない (Windows の既定はこれらなので 7.3 で上書き必須)
+
+### 7.2 iOS / iPadOS / macOS (.mobileconfig)
+
+- 端末の Safari で受け取り画面を開き ダウンロード → 設定アプリでインストール
+- Content-Type: `application/x-apple-aspen-config`
+- v0.1 は署名しない (「未署名」と表示される)。サーバー証明書での署名は後続 (N-10)
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadIdentifier</key><string>com.example.vpn.0190a1b2</string>
+  <key>PayloadUUID</key><string>(UUID)</string>
+  <key>PayloadDisplayName</key><string>Example VPN (alice+k7mq)</string>
+  <key>PayloadRemovalDisallowed</key><false/>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key><string>com.apple.vpn.managed</string>
+      <key>PayloadVersion</key><integer>1</integer>
+      <key>PayloadIdentifier</key><string>com.example.vpn.0190a1b2.vpn</string>
+      <key>PayloadUUID</key><string>(UUID)</string>
+      <key>UserDefinedName</key><string>Example VPN</string>
+      <key>VPNType</key><string>IKEv2</string>
+      <key>IKEv2</key>
+      <dict>
+        <key>RemoteAddress</key><string>vpn.example.com</string>
+        <key>RemoteIdentifier</key><string>vpn.example.com</string>
+        <key>LocalIdentifier</key><string>alice+k7mq@vpn.example.com</string>
+        <key>AuthenticationMethod</key><string>None</string>
+        <key>ExtendedAuthEnabled</key><integer>1</integer>
+        <key>AuthName</key><string>alice+k7mq@vpn.example.com</string>
+        <key>AuthPassword</key><string>k7mq-x3ta-....</string>
+        <key>EnablePFS</key><integer>1</integer>
+        <key>DeadPeerDetectionRate</key><string>Medium</string>
+        <key>DisableMOBIKE</key><integer>0</integer>
+        <key>EnableCertificateRevocationCheck</key><integer>0</integer>
+        <key>IKESecurityAssociationParameters</key>
+        <dict>
+          <key>EncryptionAlgorithm</key><string>AES-256-GCM</string>
+          <key>IntegrityAlgorithm</key><string>SHA2-384</string>
+          <key>DiffieHellmanGroup</key><integer>20</integer>
+          <key>LifeTimeInMinutes</key><integer>480</integer>
+        </dict>
+        <key>ChildSecurityAssociationParameters</key>
+        <dict>
+          <key>EncryptionAlgorithm</key><string>AES-256-GCM</string>
+          <key>IntegrityAlgorithm</key><string>SHA2-256</string>
+          <key>DiffieHellmanGroup</key><integer>19</integer>
+          <key>LifeTimeInMinutes</key><integer>60</integer>
+        </dict>
+      </dict>
+      <key>IPv4</key>
+      <dict><key>OverridePrimary</key><integer>0</integer></dict>
+    </dict>
+  </array>
+</dict>
+</plist>
+```
+
+| キー | 決定 | 理由 |
+|---|---|---|
+| AuthenticationMethod | None + ExtendedAuthEnabled 1 | EAP のみで端末証明書を使わない |
+| RemoteIdentifier | サーバー証明書の SAN と同じ FQDN | サーバー検証の要 |
+| ServerCertificateIssuerCommonName | 入れない | 公的 CA の中間証明書は入れ替わり 固定すると切れる (N-11) |
+| OnDemandEnabled | 既定 0 | 承認切れで繰り返し失敗するため。設定で選べる |
+| IncludeAllNetworks | 既定 0 | フルトンネルは組織の方針 (設定で選べる) |
+| AuthPassword | 埋め込む | 入力をなくす目的。端末内のキーチェーンに入る |
+
+- IKEv2 の Integrity は GCM のとき無視される想定 (推測)。Apple の値の組み合わせ: 要実機試験
+
+### 7.3 Windows (PowerShell・管理者権限なし)
+
+- 受け取り画面で install.ps1 をダウンロードして実行 (`powershell -ExecutionPolicy Bypass -File install.ps1`)
+- 現在の利用者の接続として作るので管理者権限は不要 (`-AllUserConnection` を付けない)
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$name   = 'Example VPN'
+$server = 'vpn.example.com'
+$user   = 'alice+k7mq@vpn.example.com'
+$secret = 'k7mq-x3ta-....'
+
+Get-VpnConnection -Name $name -ErrorAction SilentlyContinue |
+  ForEach-Object { Remove-VpnConnection -Name $name -Force }
+
+$eap = New-EapConfiguration   # 既定 = EAP-MSCHAPv2、Windows ログオン資格情報を使わない
+Add-VpnConnection -Name $name -ServerAddress $server -TunnelType Ikev2 `
+  -AuthenticationMethod Eap -EapConfigXmlStream $eap.EapConfigXmlStream `
+  -EncryptionLevel Required -RememberCredential -SplitTunneling:$false -Force
+
+Set-VpnConnectionIPsecConfiguration -ConnectionName $name `
+  -EncryptionMethod AES256 -IntegrityCheckMethod SHA256 -DHGroup Group14 `
+  -CipherTransformConstants GCMAES256 -AuthenticationTransformConstants GCMAES256 `
+  -PfsGroup ECP256 -Force
+
+# 資格情報を保存させるため 1 回接続する
+rasdial $name $user $secret | Out-Null
+rasdial $name /disconnect | Out-Null
+Remove-Variable secret
+```
+
+- IKE は Windows との互換を優先して AES256 + SHA256 + MODP-2048 (Group14)。GCM の IKE: 要実機試験
+- rasdial で資格情報が保存され 次回から入力不要になるか: 要実機試験 (失敗時は初回だけ画面で貼り付け)
+- ログイン名の `+` と `@` を Windows がそのまま EAP の Identity に使うか: 要実機試験
+- スクリプトは UTF-8 BOM 付きで出力 (Windows PowerShell 5.1 の文字化け回避)
+- 秘密がスクリプトに入るので受け取り画面で「実行後に削除」を案内し ダウンロード名を一意にする
+
+### 7.4 Android (コピー & 貼り付け)
+
+- Android 11 以上の標準 VPN「IKEv2/IPSec MSCHAPv2」を使う
+- 端末自身のブラウザで受け取り画面を開き 各値の横のコピーボタン → 設定アプリへ貼り付け
+- 画面は設定アプリの入力欄と同じ順に並べる
+
+| 設定アプリの欄 | 表示する値 | 操作 |
+|---|---|---|
+| 名前 | Example VPN | コピー |
+| タイプ | IKEv2/IPSec MSCHAPv2 | 選ぶだけ (説明表示) |
+| サーバーアドレス | vpn.example.com | コピー |
+| IPSec ID | alice+k7mq@vpn.example.com | コピー |
+| IPSec CA 証明書 | システム証明書を使用 | 選ぶだけ |
+| IPSec サーバー証明書 / サーバー ID | vpn.example.com | コピー |
+| ユーザー名 | alice+k7mq@vpn.example.com | コピー |
+| パスワード | k7mq-x3ta-.... | コピー |
+
+- コピーは Clipboard API (`navigator.clipboard.writeText`)。押したら「コピーしました」を 2 秒表示
+- 秘密の欄は既定で伏せ字。「表示」で開く。コピーは伏せたままできる
+- 端末メーカーごとに欄の名前が違う: 要実機試験 (Pixel / Samsung)
+- 設定アプリを開くボタンは置かない (Web から VPN 設定画面へ確実に飛ぶ手段は無い。推測)
+- 後続: strongSwan Android アプリ用 .sswan プロファイル (ファイル取り込みで入力ゼロ)
+
+### 7.5 参照
+
+| 対象 | 資料 |
+|---|---|
+| Apple VPN ペイロード | https://developer.apple.com/documentation/devicemanagement/vpn |
+| Apple IKEv2 キー | https://developer.apple.com/documentation/devicemanagement/vpn/ikev2 |
+| Add-VpnConnection | https://learn.microsoft.com/powershell/module/vpnclient/add-vpnconnection |
+| Set-VpnConnectionIPsecConfiguration | https://learn.microsoft.com/powershell/module/vpnclient/set-vpnconnectionipsecconfiguration |
+| New-EapConfiguration | https://learn.microsoft.com/powershell/module/vpnclient/new-eapconfiguration |
+| Android Ikev2VpnProfile | https://developer.android.com/reference/android/net/Ikev2VpnProfile |
+| strongSwan Android プロファイル | https://docs.strongswan.org/docs/latest/os/androidVpnClientProfiles.html |
+
+## 8. 観測・監査・管理・通知
+
+### 8.1 メトリクス (Prometheus)
+
+| 名前 | 種類 | ラベル |
+|---|---|---|
+| vpngate_radius_authorize_total | counter | result (ok / no_approval / revoked / expired / unknown) |
+| vpngate_radius_postauth_total | counter | result |
+| vpngate_radius_request_seconds | histogram | endpoint |
+| vpngate_dae_total | counter | result (ack / nak / timeout) |
+| vpngate_devices | gauge | status |
+| vpngate_approvals_active | gauge | |
+| vpngate_sessions_active | gauge | nas |
+| vpngate_flags_total | counter | kind (country_change / asn_change) |
+| vpngate_notify_failures_total | counter | channel |
+
+- ラベルに利用者名・IP を入れない (濃度とプライバシー)
+
+### 8.2 ヘルス
+
+- /healthz: プロセス生存
+- /readyz: DB 書き込み可・鍵が読める・OIDC の discovery 取得済み
+- 内部 API は readyz が偽なら 503 (FreeRADIUS は fail → Reject)
+
+### 8.3 監査ログ
+
+| action | 記録する値 |
+|---|---|
+| login | sub, auth_time, acr, amr, ip, ua |
+| device.issue | device_id, login_name, os, ip, country, asn |
+| device.download | device_id, 形式, ip |
+| device.allow / device.revoke | actor, reason |
+| approval.create / approval.revoke | device_id, expires_at, auth_time, acr |
+| radius.accept / radius.reject | login_name, nas, calling_station, 理由 (内部のみ) |
+| session.start / session.stop | acct_session_id, framed_ip, terminate_cause |
+| dae.send | nas, 結果 |
+| flag.raise | 種類 (承認時と接続時の国・ASN の差など) |
+| admin.config_reload | 差分の要約 |
+
+- 各行に `prev_hash` と `hash = SHA-256(prev_hash || 行)`。`vpn-gate audit verify` で改ざん検出
+- 書き出し先: DB + 任意で JSON Lines を stdout / syslog
+
+### 8.4 不一致の検知 (IP 束縛の代わり)
+
+- 比べる値: 承認時のブラウザの IP と 接続時の Calling-Station-Id
+- iCloud Private Relay・CGNAT・携帯回線で IP は一致しないのが普通。IP 単体では警告しない
+- geo 有効時のみ 国・ASN の差で flag。遮断はしない
+- GeoIP の取得元は差し替え可能な trait (`GeoLookup`)。既定は MMDB ファイル (N-9)
+
+### 8.5 管理機能 (v0.1)
+
+- 全端末の一覧・検索・失効
+- 接続中セッションの一覧と切断 (DAE)
+- 管理者承認待ちの一覧と許可 / 却下 (`require_admin_approval = true` のとき)
+- 監査ログの閲覧と CSV 出力
+- 方針は設定ファイルで変更。画面は表示だけ
+
+### 8.6 通知
+
+| イベント | 本人 | 管理者 | 既定 |
+|---|---|---|---|
+| 端末の発行 | ○ | 任意 | 本人 ON |
+| 管理者承認待ち | ○ | ○ | ON |
+| 承認 | 任意 | - | OFF |
+| 失効 | ○ | 任意 | 本人 ON |
+| 期限 14 日前 / 3 日前 | ○ | - | ON |
+| flag | 任意 | ○ | 管理者 ON |
+| DAE 失敗 | - | ○ | ON |
+
+- 発行の通知に「心当たりがなければ失効」のリンク (ログイン後の確認画面へ。リンク単体では失効しない)
+- メール: SMTP (STARTTLS / SMTPS)
+- Webhook: JSON を POST。署名は Standard Webhooks 形式 (`webhook-id` / `webhook-timestamp` / `webhook-signature` = HMAC-SHA256)
+- 送信は outbox 経由。失敗は指数バックオフで 24 時間再送
+
+## 9. Rust の crate
+
+| 用途 | crate | 状況 (着手時に再確認) |
+|---|---|---|
+| 非同期実行 | tokio | 活発 |
+| HTTP | axum / tower / tower-http | 活発 (tokio-rs) |
+| TLS | rustls / tokio-rustls / axum-server | 活発。OpenSSL に依存しない |
+| テンプレート | askama | 活発 (askama-rs に移管済み。推測) |
+| DB | sqlx (sqlite / postgres) | 活発。オフラインのクエリ検査を CI で使う |
+| OIDC | openidconnect | 活発 |
+| AEAD | aes-gcm (RustCrypto) | 活発 |
+| NT ハッシュ | md4 (RustCrypto) | 保守されている。MD4 は MSCHAPv2 互換のためだけに使う |
+| DAE | md-5 + hmac (RustCrypto) で自前実装 | RFC 5176 の Disconnect に限れば数百行 |
+| 秘密の扱い | secrecy / zeroize | 活発 |
+| 乱数 | rand + getrandom | 活発 |
+| plist | plist | 保守されている |
+| 設定 | figment (TOML + 環境変数) | 更新頻度は低め (推測)。代替 config |
+| ログ | tracing / tracing-subscriber | 活発 |
+| メトリクス | metrics / metrics-exporter-prometheus | 活発 |
+| メール | lettre | 活発 |
+| Webhook | reqwest (rustls) | 活発 |
+| i18n | fluent-templates | 保守されている (推測) |
+| レート制限 | governor (tower_governor) | 保守されている |
+| GeoIP | maxminddb | 保守されている |
+| CLI | clap | 活発 |
+| 時刻 | time | 活発 |
+| ID | uuid (v7) | 活発 |
+
+- argon2 は使わない。保存する秘密は NT ハッシュ (MSCHAPv2 の都合) とランダム 256 bit のトークン (SHA-256 で十分) だけ
+- RADIUS の crate (radius 等) は保守状況が不明 (推測) で必要なのは DAE の送信だけ。自前の最小実装にして RFC 5176 の試験ベクタと strongSwan で確かめる
+- 静的バイナリ: `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl`。SQLite は bundled
+- `cargo deny` (ライセンス・脆弱性) と `cargo audit` を CI に入れる
+
+## 10. 範囲・工程・試験
+
+### 10.1 範囲
+
+| 機能 | v0.1 | 後続 |
+|---|---|---|
+| OIDC ログイン (prompt=login / max_age / acr) | ○ | |
+| 端末の発行・承認・失効・更新 | ○ | |
+| .mobileconfig / .ps1 / Android コピー画面 | ○ | .sswan・署名付き mobileconfig |
+| rlm_rest 連携 (authorize / post-auth / accounting) | ○ | |
+| Session-Timeout + DAE | ○ | CoA での延長 |
+| Class によるグループ別プール | ○ | Framed-IP-Address の払い出し |
+| 通知 (メール / Webhook) | ○ | |
+| 管理画面 (一覧・失効・監査) | ○ | |
+| 管理者承認ワークフロー | 設定での ON/OFF のみ | 承認者の割当・期限・理由入力 |
+| SQLite | ○ | |
+| PostgreSQL | | ○ |
+| passkey での step-up (vpn-gate 側 WebAuthn) | | ○ |
+| RADIUS サーバーの内蔵 | | ○ |
+| EAP-TLS 用の証明書発行 | | ○ |
+| ACME 内蔵 | | ○ |
+| SCIM / IdP の無効化への追従 | | ○ |
+
+### 10.2 工程 (1 人で開発した場合の推測)
+
+```mermaid
+gantt
+  dateFormat  YYYY-MM-DD
+  axisFormat  %m/%d
+  section v0.1
+  M0 骨組み・設定・DB・CI           :m0, 2026-12-01, 1w
+  M1 OIDC・端末発行・mobileconfig   :m1, after m0, 2w
+  M2 rlm_rest API・結合試験環境     :m2, after m1, 2w
+  M3 承認・Session-Timeout・DAE      :m3, after m2, 1w
+  M4 Windows・Android・i18n         :m4, after m3, 1w
+  M5 管理画面・通知・監査・metrics  :m5, after m4, 1w
+  M6 パッケージ・実機試験・文書     :m6, after m5, 2w
+```
+
+- 合計 約 10 週。実機試験の結果次第で M6 が延びる (推測)
+
+### 10.3 試験
+
+| 層 | 内容 | 道具 |
+|---|---|---|
+| 単体 | 秘密の生成 (文字集合・偏り)、NT ハッシュ (RFC 2759 §9.2 の例 "clientPass" → 44EBBA8D5312B8D611474411F56989AE)、AES-GCM の往復と AAD 不一致の失敗、期限計算、Class 対応 | cargo test |
+| 単体 | DAE パケットの組み立てと Authenticator 計算 | 固定ベクタ + radclient との突き合わせ |
+| 単体 | mobileconfig / ps1 の生成結果のスナップショット | insta |
+| API | OIDC をモック IdP (Keycloak コンテナ) で通す。CSRF・レート制限・冪等性 | reqwest + testcontainers |
+| 結合 (RADIUS) | FreeRADIUS + vpn-gate。EAP-MSCHAPv2 を eapol_test で流し Accept / Reject / Session-Timeout / Class を確認 | wpa_supplicant の eapol_test |
+| 結合 (IKE) | strongSwan (サーバー) + strongSwan (クライアント・eap-mschapv2) + FreeRADIUS + vpn-gate をコンテナで。接続・プール割当・Session-Timeout 後の再認証・DAE 切断 | docker compose |
+| 障害 | vpn-gate 停止・DB 読み取り専用・鍵なし → Reject (fail-closed) を確認 | 同上 |
+| 実機 | 下の表 | 手動 + 手順書 |
+
+実機の組み合わせ (要実機試験)。
+
+| OS | 版 | 確認項目 |
+|---|---|---|
+| iOS / iPadOS | 18・26 | インストール、接続、AUTH_LIFETIME での再認証、DAE 後の挙動、Wi-Fi ↔ 携帯の切替 (MOBIKE)、Private Relay 下 |
+| macOS | 15・26 | 同上 + スリープ復帰 |
+| Windows | 11 24H2 / 25H2・10 22H2 | ps1 の非管理者実行、資格情報の保存、提案の一致、`+` を含む ID |
+| Android | 13・14・15・16 (Pixel / Samsung) | 欄名、システム CA、提案の一致、コピーの操作 |
+
+## 11. 未決事項 (PO の判断が要るもの)
+
+| ID | 問い | 案 |
+|---|---|---|
+| N-1 | 名称 | vpn-gate のまま / 別名 |
+| N-2 | ライセンスと公開時期 | Apache-2.0 / MIT / AGPL-3.0 / 非公開のまま |
+| N-3 | 承認の既定時間 | 9 時間 / グループごとに変える |
+| N-4 | 発行・承認時の再認証の既定 | 毎回 prompt=login / max_age 10 分 |
+| N-5 | 新しい端末の管理者承認の既定 | OFF / ON |
+| N-6 | 1 人あたりの端末上限 | 5 / 3 / 無制限 |
+| N-7 | ログイン名の元にするクレーム | preferred_username / email の @ 前 / 管理者が割当 |
+| N-8 | 非常時の入口 (threat-model §6) | 証明書認証の管理者接続 / 静的 RADIUS 利用者 / 帯域外のみ |
+| N-9 | GeoIP の既定の取得元 | MaxMind GeoLite2 (利用規約あり) / DB-IP Lite (CC BY) / 同梱しない |
+| N-10 | mobileconfig の署名 | v0.1 は未署名 / v0.1 から署名 |
+| N-11 | サーバー証明書の固定 | ID (FQDN) のみ / 発行元 CN も固定 |
+| N-12 | 承認のたびに本人へ通知するか | しない / する |
+| N-13 | 新しい端末の待機時間 (発行から N 分は接続不可・本人が通知で取り消せる) | 入れない / 既定 0 分で設定可 |
+| N-14 | PostgreSQL の優先度 | v0.2 / 要望が出てから |
