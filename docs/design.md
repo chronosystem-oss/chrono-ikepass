@@ -258,12 +258,12 @@ sequenceDiagram
 
 前提: FreeRADIUS 3.2 系 (BlastRADIUS CVE-2024-3596 対策の入った 3.2.5 以上)。v4 は対象外。
 
-### 3.1 mods-available/vpngate (rlm_rest)
+### 3.1 mods-available/ikepass (rlm_rest)
 
 ```text
-rest vpngate {
+rest ikepass {
     tls {
-        ca_file = ${certdir}/vpngate-ca.pem
+        ca_file = ${certdir}/ikepass-ca.pem
         check_cert = yes
         check_cert_cn = yes
         # mTLS にする場合
@@ -278,7 +278,7 @@ rest vpngate {
         body = 'json'
         auth = 'basic'
         username = "freeradius"
-        password = "$ENV{VPNGATE_RADIUS_TOKEN}"
+        password = "$ENV{IKEPASS_RADIUS_TOKEN}"
         require_auth = yes
         tls = ${..tls}
         timeout = 2
@@ -289,7 +289,7 @@ rest vpngate {
         body = 'json'
         auth = 'basic'
         username = "freeradius"
-        password = "$ENV{VPNGATE_RADIUS_TOKEN}"
+        password = "$ENV{IKEPASS_RADIUS_TOKEN}"
         require_auth = yes
         tls = ${..tls}
         timeout = 2
@@ -300,7 +300,7 @@ rest vpngate {
         body = 'json'
         auth = 'basic'
         username = "freeradius"
-        password = "$ENV{VPNGATE_RADIUS_TOKEN}"
+        password = "$ENV{IKEPASS_RADIUS_TOKEN}"
         require_auth = yes
         tls = ${..tls}
         timeout = 2
@@ -313,8 +313,8 @@ rest vpngate {
 }
 
 # Reject 時の記録用。uri だけ違う別インスタンス
-rest vpngate_reject {
-    tls { ca_file = ${certdir}/vpngate-ca.pem
+rest ikepass_reject {
+    tls { ca_file = ${certdir}/ikepass-ca.pem
           check_cert = yes
           check_cert_cn = yes }
     connect_uri = "https://127.0.0.1:8443"
@@ -324,7 +324,7 @@ rest vpngate_reject {
         body = 'json'
         auth = 'basic'
         username = "freeradius"
-        password = "$ENV{VPNGATE_RADIUS_TOKEN}"
+        password = "$ENV{IKEPASS_RADIUS_TOKEN}"
         require_auth = yes
         tls = ${..tls}
         timeout = 2
@@ -358,10 +358,10 @@ mschap {
 }
 ```
 
-### 3.3 sites-available/vpngate
+### 3.3 sites-available/ikepass
 
 ```text
-server vpngate {
+server ikepass {
     listen {
         type = auth
         ipaddr = 127.0.0.1
@@ -375,7 +375,7 @@ server vpngate {
 
     authorize {
         filter_username
-        vpngate
+        ikepass
         if (!ok && !updated) {
             reject
         }
@@ -389,12 +389,12 @@ server vpngate {
     }
 
     post-auth {
-        vpngate
+        ikepass
         if (!ok && !updated) {
             reject
         }
         Post-Auth-Type REJECT {
-            vpngate_reject
+            ikepass_reject
             attr_filter.access_reject
             eap
             remove_reply_message_if_eap
@@ -405,7 +405,7 @@ server vpngate {
         acct_unique
     }
     accounting {
-        vpngate
+        ikepass
     }
 }
 ```
@@ -821,7 +821,7 @@ key_file = "/etc/ikepass/keys.toml"  # { k2026a = "base64:..." }
 [oidc]
 issuer = "https://idp.example.com/realms/example"
 client_id = "ikepass"
-client_secret_env = "VPNGATE_OIDC_CLIENT_SECRET"
+client_secret_env = "IKEPASS_OIDC_CLIENT_SECRET"
 scopes = ["openid", "email", "profile", "groups"]
 groups_claim = "groups"
 username_claim = "preferred_username"
@@ -846,13 +846,13 @@ acr_values = []                # 例 ["phr"] / IdP 依存
 default_class = ""
 
 [radius]
-token_env = "VPNGATE_RADIUS_TOKEN"
+token_env = "IKEPASS_RADIUS_TOKEN"
 
 [[nas]]
 name = "gw1"
 nas_identifier = "gw1"
 dae_address = "127.0.0.1:3799"
-dae_secret_env = "VPNGATE_DAE_SECRET_GW1"
+dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
 
 [notify]
 notify_user_on = ["device_issued", "device_revoked", "credential_expiring"]
@@ -864,11 +864,11 @@ host = "smtp.example.com"
 port = 587
 starttls = true
 from = "ikepass@example.com"
-password_env = "VPNGATE_SMTP_PASSWORD"
+password_env = "IKEPASS_SMTP_PASSWORD"
 
 [[notify.webhook]]
 url = "https://hooks.example.com/vpn"
-secret_env = "VPNGATE_WEBHOOK_SECRET"
+secret_env = "IKEPASS_WEBHOOK_SECRET"
 
 [geo]
 enabled = false
@@ -880,7 +880,7 @@ audit_days = 400
 sessions_days = 90
 ```
 
-- 環境変数は `VPNGATE__POLICY__APPROVAL_HOURS=12` の形で上書き (区切り `__`)
+- 環境変数は `IKEPASS__POLICY__APPROVAL_HOURS=12` の形で上書き (区切り `__`)
 - 秘密は `*_env` で環境変数名を指す。設定ファイルに直書きしない
 - 起動時に設定を検証し 不正なら起動しない (`ikepass config check`)
 
@@ -932,8 +932,8 @@ services:
     image: freeradius/freeradius-server:3.2.7
     network_mode: host
     volumes:
-      - ./raddb/mods-enabled/vpngate:/etc/raddb/mods-enabled/vpngate:ro
-      - ./raddb/sites-enabled/vpngate:/etc/raddb/sites-enabled/vpngate:ro
+      - ./raddb/mods-enabled/ikepass:/etc/raddb/mods-enabled/ikepass:ro
+      - ./raddb/sites-enabled/ikepass:/etc/raddb/sites-enabled/ikepass:ro
 volumes:
   data: {}
 ```
@@ -1115,15 +1115,15 @@ Remove-Variable secret
 
 | 名前 | 種類 | ラベル |
 |---|---|---|
-| vpngate_radius_authorize_total | counter | result (ok / no_approval / revoked / expired / unknown) |
-| vpngate_radius_postauth_total | counter | result |
-| vpngate_radius_request_seconds | histogram | endpoint |
-| vpngate_dae_total | counter | result (ack / nak / timeout) |
-| vpngate_devices | gauge | status |
-| vpngate_approvals_active | gauge | |
-| vpngate_sessions_active | gauge | nas |
-| vpngate_flags_total | counter | kind (country_change / asn_change) |
-| vpngate_notify_failures_total | counter | channel |
+| ikepass_radius_authorize_total | counter | result (ok / no_approval / revoked / expired / unknown) |
+| ikepass_radius_postauth_total | counter | result |
+| ikepass_radius_request_seconds | histogram | endpoint |
+| ikepass_dae_total | counter | result (ack / nak / timeout) |
+| ikepass_devices | gauge | status |
+| ikepass_approvals_active | gauge | |
+| ikepass_sessions_active | gauge | nas |
+| ikepass_flags_total | counter | kind (country_change / asn_change) |
+| ikepass_notify_failures_total | counter | channel |
 
 - ラベルに利用者名・IP を入れない (濃度とプライバシー)
 
