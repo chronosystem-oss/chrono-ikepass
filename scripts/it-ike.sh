@@ -2,7 +2,7 @@
 # IKE integration test (design §10.3): strongSwan client and gateway, FreeRADIUS 3.2 and
 # ikepass on the host. Builds the images, runs the ignored test, tears the stack down.
 #
-#   scripts/it-ike.sh            run (about 3 minutes; one case waits for a 100 s approval)
+#   scripts/it-ike.sh            run (about 2 minutes; two cases wait for 100 s approvals)
 #   IKEPASS_IT_KEEP=1 scripts/...  leave the containers up for debugging
 #
 # Logs (swanctl per connection, charon of both sides, FreeRADIUS -X) end up in target/it-ike/.

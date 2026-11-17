@@ -238,9 +238,10 @@ sequenceDiagram
 | R7 | ikepass 停止で新規の VPN が全滅 (fail-closed) | 中 | 中 | 意図した挙動。非常時の入口 (§6) と再起動で対処 |
 | R8 | IdP で無効化しても承認の期限まで接続が続く | 中 | 中 | v0.1 は IdP を問い合わせない。SCIM / 管理者失効で対処 (後続) |
 | R9 | Android のコピーで秘密がクリップボードに残る | 中 | 低 | Android 10 以降は背景アプリのクリップボード読み取りを制限 (推測: 機種差あり)。画面で消去を案内 |
-| R10 | 端末が AUTH_LIFETIME / DAE に応じず期限後も残る | 低 | 中 | NAS が IKE_SA を削除する。要実機試験 |
+| R10 | 端末が AUTH_LIFETIME / DAE に応じず期限後も残る | 低 | 中 | NAS が IKE_SA を削除する。strongSwan 6.0.1 のゲートウェイは Session-Timeout と DAE で消すことを確認 (M3。`over_time` を Session-Timeout より短くした場合)。各 OS の端末は要実機試験。ikepass も期限の 120 秒後に DAE を送る |
 | R11 | 受け取った .ps1 / .mobileconfig が端末に残り秘密が読める | 中 | 低 | 承認が無ければ使えない。削除を案内 |
 | R12 | 公的 CA の誤発行で正規 FQDN の証明書を取られる | 極低 | 高 | CAA と CT 監視 (運用) |
+| R13 | 再認証の余裕が長い端末が承認の終わり近くで再認証を繰り返し FreeRADIUS と ikepass に負荷をかけ 監査を膨らませる | 中 | 低 | post-auth が 1 つのログイン名に 60 秒で 10 回を超える受け入れを拒否 (M3)。数値は実機の結果で見直す |
 
 ## 10. 参照
 

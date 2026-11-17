@@ -91,7 +91,7 @@ flowchart LR
 | 資格情報サービス | 秘密生成・NT ハッシュ計算・暗号化保存 | md4 + aes-gcm |
 | 承認サービス | 承認の作成・延長・失効・期限計算 | 自前 |
 | DAE クライアント | RFC 5176 Disconnect-Request 送信 | 自前の最小実装 |
-| スケジューラ | 期限切れ検出・DAE 送信・通知再送・保持期間の掃除 | tokio タスク |
+| スケジューラ | 期限切れ検出・DAE の投入・Interim の途絶・保持期間の掃除 (通知の再送は M5) | tokio タスク (§2.7) |
 | 通知 | メール (SMTP) と Webhook | lettre / reqwest |
 | 監査 | 追記型ログ + ハッシュ連鎖 | 自前 |
 | 観測 | /metrics /healthz /readyz | metrics + Prometheus exporter |
@@ -137,7 +137,7 @@ sequenceDiagram
 
 - 秘密は発行時に 1 回だけ表示・埋め込み。以後サーバーにも平文は残らない
 - 受け取り URL は利用者のセッション cookie に束縛。URL だけ漏れても使えない
-- 発行直後に承認も作るかは設定 (`issue_grants_approval`、既定 true)
+- 発行直後に承認も作るかは設定 (`issue_grants_approval`、既定 true)。発行の再認証が承認の再認証と同じかより厳しいとき (発行が prompt=login、または発行の max_age ≤ 承認の max_age) だけ承認を作る。緩いときは承認なしで発行し 起動時に警告する (M3)
 
 ### 2.5 承認
 
@@ -157,7 +157,9 @@ sequenceDiagram
 ```
 
 - 承認は端末を選んで行う。携帯で承認しても PC は承認されない
-- 承認中に再承認すると新しい期限の行を作る。既存セッションの Session-Timeout は延びず 期限で切れて再接続時に新しい期限が付く (CoA での延長は後続。要実機試験)
+- 再認証の流れ (M3): 直近 10 分の step-up が無ければ POST /devices/{id}/approve は `/login?purpose=approve&next=/devices/{id}` へ転送する。IdP から戻った後にもう一度承認を押す (GET で状態を変えない)。発行の step-up も上の条件で承認に使える
+- 承認できるのは active で資格情報が期限内の端末だけ (それ以外は E_DEVICE_NOT_ACTIVE)。Class はその時点の利用者の Class (無ければ E_NO_VPN_CLASS)。`approval.create` を監査に残す
+- 承認中に再承認すると新しい期限の行を作る。既存セッションの Session-Timeout は延びず 期限で切れて再接続時に新しい期限が付く (CoA での延長は後続。要実機試験)。strongSwan のクライアントは AUTH_LIFETIME の前に再認証するので 再承認していれば新しい期限で続く (M3 の IKE 結合試験)
 
 ### 2.6 接続 (EAP-MSCHAPv2 over IKEv2)
 
@@ -217,7 +219,11 @@ sequenceDiagram
 ```
 
 - strongSwan は Session-Timeout を認証寿命に使い 再認証が無ければ IKE_SA を削除する (公式: eap-radius プラグイン)。各 OS が AUTH_LIFETIME にどう応じるか: 要実機試験
-- Accounting Stop が来ないセッションは Acct-Interim の途絶 (interval × 3) で閉じたとみなす
+- strongSwan 6.0.1 で確認 (M3): ゲートウェイはクライアントへ AUTH_LIFETIME = Session-Timeout − `over_time` を送り Session-Timeout で IKE_SA を消す。ただし Session-Timeout < `over_time` だと AUTH_LIFETIME 0 を送り IKE_SA は `over_time` (既定 24 分) まで残る。§3.6 で `over_time = 30s` にする
+- 再認証の連鎖: クライアントの再認証の余裕が受け取った AUTH_LIFETIME より長いと すぐ再認証し 新しい Session-Timeout でまた繰り返す (strongSwan のクライアントで 6 秒に 428 回)。post-auth は 1 つのログイン名に 60 秒で 10 回を超える受け入れを `reauth_loop` で拒否する。拒否された再認証の後も今の IKE_SA は Session-Timeout (= 承認の終わり) まで残る
+- Accounting Stop が来ないセッションは Acct-Interim の途絶 (interval × 3) で閉じたとみなす (`terminate_cause = Interim-Timeout`)
+- スケジューラ (M3): 1 回の周期 (`scheduler.interval_secs`、既定 60 秒) で 資格情報の期限切れ (`expired` にして NT ハッシュを消す)・更新の猶予・期限後のセッションへの DAE・Interim の途絶・保持期間の削除・短命な行の掃除を行う。各段は冪等。1 台で動かす前提 (複数台は同じ切断を重ねて送る。調停は後続)
+- 期限後の DAE は 承認・資格情報が終わってから `scheduler.expiry_grace_secs` (既定 120 秒) 後に 開いたセッションごとに 1 回送る。ACK なら再送しない。失敗は 10 分後にもう一度。失効の直後に Accounting Start が届いた取りこぼしもこれで拾う
 
 ### 2.8 失効と DAE
 
@@ -236,12 +242,17 @@ sequenceDiagram
 
 - 承認の取り消しだけ (`POST /devices/{id}/approval/revoke`) も同じく DAE を送る。端末は active のまま
 - NAK・無応答は 3 回再送 (1s / 2s / 4s)。失敗は監査とメトリクスに残し 管理画面で警告
+- 実装 (M3): 送る先は accounting で開いているセッション (sessions) ごと。Acct-Session-Id はそのセッションの値・送り先と秘密はセッションの NAS (`[[nas]]` の `dae_address` と `dae_secret_env`)
+- 失効・承認の取り消し・更新の旧端末の失効・スケジューラは 状態の変更と同じトランザクションで `dae_requests` に積み コミット後に送信の担当 (worker) を起こす。HTTP の応答は送信を待たない。再起動で終わっていない行は送り直す
+- 再送は同じバイト列 (同じ Identifier と Authenticator)。最後の再送の後 4 秒待って打ち切る (最長 11 秒)。ACK と Error-Cause 503 (Session-Context-Not-Found) の NAK で終わる。503 はセッションを閉じる (`NAS-Session-Not-Found`)。他の NAK は無応答と同じく再送する
+- 結果は監査 `dae.send` とメトリクス `ikepass_dae_total{result}`。ACK と 503 以外は管理者への通知 (`dae_failed`) を outbox に積む
+- strongSwan 6.0.1 で確認 (M3): Disconnect-ACK の後 IKE_SA が消え Accounting Stop (User-Request) が届く。応答に Message-Authenticator は付かない (付いていれば検証する)
 
 ### 2.9 資格情報の更新
 
 - 1 つのログイン名に同時に有効な NT ハッシュは 1 つだけ (MSCHAPv2 はどちらの秘密か判別できない)
 - 更新 = 新しい端末を発行 (新しい接尾辞) し `replaces_device_id` で旧端末に紐付ける
-- 旧端末は新端末の初回接続成功 (post-auth で受け入れたとき) で失効。来なければ猶予 (既定 7 日) で失効
+- 旧端末は新端末の初回接続成功 (post-auth で受け入れたとき) で失効。来なければ猶予 (既定 7 日) で失効 (スケジューラ・`revoke_reason = rotation_grace`)。新端末が失効済みなら更新は取りやめとみなし 旧端末を残す
 - 期限 14 日前と 3 日前にメールで案内
 
 ```mermaid
@@ -433,7 +444,7 @@ server ikepass {
 ```
 
 - `Auth-Type MS-CHAP { mschap }` は必須。rlm_eap_mschapv2 はこの節に MSCHAPv2 の検証を渡す。無いと eap モジュールの読み込みで起動しない (3.2.10 で確認)
-- MSCHAPv2 に通った後で post-auth が拒否した場合も Access-Reject になり MS-MPPE の鍵は attr_filter で消える。ただし EAP は完了済みのため Access-Reject の中の EAP-Message は EAP-Success のまま。strongSwan は RADIUS の種別で判断する前提 (要 IKE 結合試験)
+- MSCHAPv2 に通った後で post-auth が拒否した場合も Access-Reject になり MS-MPPE の鍵は attr_filter で消える。ただし EAP は完了済みのため Access-Reject の中の EAP-Message は EAP-Success のまま。strongSwan 6.0.1 は RADIUS の種別で判断し IKE_SA を作らない (M3 の IKE 結合試験で確認)
 - 配布用の設定は contrib/freeradius/ にある
 
 ### 3.4 clients.conf
@@ -459,6 +470,7 @@ eap-radius {
     accounting = yes
     accounting_interval = 300
     eap_start = no
+    nas_identifier = gw1          # ikepass の [[nas]].nas_identifier と同じ
     servers {
         r1 {
             address = 127.0.0.1
@@ -478,6 +490,8 @@ eap-radius {
 
 - `class_group = yes`: RADIUS Class を接続のグループとして扱い swanctl の `remote.groups` で照合できる
 - DAE の Disconnect-Request は User-Name で IKE_SA を特定する。ログイン名が端末ごとに一意なので端末単位で切れる
+- `nas_identifier` を書かないと strongSwan は `strongSwan` を送り ikepass の NAS 照合で拒否される
+- 配布用の設定は contrib/strongswan/ にある (eap-radius.conf と swanctl.conf)
 
 ### 3.6 strongSwan: swanctl.conf (グループ別プール)
 
@@ -489,6 +503,7 @@ connections {
         pools = pool-staff
         proposals = aes256gcm16-prfsha384-ecp384, aes256gcm16-prfsha256-ecp256, aes256-sha256-ecp256, aes256-sha256-modp2048
         unique = replace
+        over_time = 30s
         send_certreq = no
         dpd_delay = 60s
         local {
@@ -528,7 +543,8 @@ pools {
 }
 ```
 
-- 接続設定はまず先頭の rw-staff が選ばれ EAP 後の groups 照合で合わなければ別の設定へ切り替える動作を前提にしている (要実機試験)
+- 接続設定はまず先頭の rw-staff が選ばれ EAP 後の groups 照合で合わなければ別の設定へ切り替える (strongSwan 6.0.1 で確認: `switching to peer config 'rw-contractor'`。vg:contractor に 10.64.20.x が割り当たる)
+- `over_time = 30s` は ikepass の最短の Session-Timeout (60 秒) より短くする。既定 (rekey_time の 10% = 24 分) のままだと 24 分未満の Session-Timeout は即時の再認証になり IKE_SA も 24 分残る (§2.7)
 - 失敗時の代替案: 1 接続 + `pools = radius` で Framed-IP-Address を ikepass が払い出す (後続)
 - Framed-Pool を strongSwan が解釈するかは未確認 (推測: 解釈しない)。v0.1 は Class を使う
 - プールごとのフィルタ (nftables など) は NAS 側の運用。ikepass は関与しない
@@ -589,7 +605,7 @@ pools {
 - 本文が JSON のオブジェクトでなければ 400。64 KiB を超える本文は 413
 - 拒否の理由は authorize / post-auth から post-auth-reject へプロセス内で 30 秒だけ引き継ぎ 1 回の radius.reject に載せる。引き継ぐ理由が無ければ authentication_failed (秘密の誤りなど)
 - accounting は 設定に無い NAS・不明な利用者・Acct-Session-Id の無いものも 204 を返して記録しない (NAS に再送させない)
-- NAS の照合: `[[nas]]` が 1 つ以上あれば NAS-Identifier が `nas_identifier` と一致し `nas_ip_address` を書いた項目なら NAS-IP-Address も一致すること。`[[nas]]` が無ければ全 NAS を受け付け 起動時に警告
+- NAS の照合: `[[nas]]` が 1 つ以上あれば NAS-Identifier が `nas_identifier` と一致し `nas_ip_address` を書いた項目なら NAS-IP-Address も一致すること。`[[nas]]` は 1 つ以上必須 (S-3・M3)。無ければ設定エラーで起動しない (終了コード 78)
 
 - 拒否の理由は RADIUS 側に返さない。監査ログにだけ残す
 - Session-Timeout = 承認の残り秒数。60 秒未満なら拒否
@@ -670,6 +686,7 @@ RFC 9457 (problem+json)。UI では同じコードを翻訳文で表示する。
 | /login, /oidc/callback | 20 / 分 | 送信元 IP |
 | POST /devices | 5 / 時 | 利用者 |
 | POST /devices/{id}/approve | 30 / 時 | 利用者 |
+| 内部 post-auth の受け入れ | 60 秒に 10 回まで。超えたら `reauth_loop` で拒否 (M3) | ログイン名 |
 | GET /p/{token} | 10 / 分 | 送信元 IP |
 | 内部 authorize の失敗 | 制限しない。同一ログイン名 10 回 / 10 分で警告 | ログイン名 |
 
@@ -757,7 +774,7 @@ erDiagram
   }
 ```
 
-他に `audit_log` (id, ts, actor_type, actor_id, action, target, result, ip, details, prev_hash, hash)、`outbox` (通知の再送キュー)、`idempotency_keys`、`admin_tokens`。
+他に `audit_log` (id, ts, actor_type, actor_id, action, target, result, ip, details, prev_hash, hash)、`outbox` (通知の再送キュー)、`idempotency_keys`、`admin_tokens`、`dae_requests` (DAE の送信キュー。session_id・device_id・nas_id・user_name・acct_session_id・reason・attempts・done_at・result・error_cause。M3)。
 
 - ID は UUIDv7 (RFC 9562)
 - `users.login_base` は IdP の `preferred_username` (なければ email の @ の前) を `[a-z0-9._-]` に正規化した値。衝突時は管理者が設定で上書き (N-7)
@@ -819,6 +836,7 @@ class = "vg:contractor"
 | sessions | 90 日 | |
 | audit_log | 400 日 | 外部 (syslog / Webhook) へも流せる |
 | download_tokens | 使用・期限後 1 日 | |
+| dae_requests | sessions と同じ | 終わった行。セッションを消すときは一緒に消す |
 | idempotency_keys | 24 時間 | |
 
 ## 6. 設定と配置
@@ -881,7 +899,7 @@ default_class = ""
 token_env = "IKEPASS_RADIUS_TOKEN"
 acct_interim_secs = 300        # Access-Accept の Acct-Interim-Interval
 
-[[nas]]
+[[nas]]                        # 1 つ以上必須 (S-3)
 name = "gw1"
 nas_identifier = "gw1"
 nas_ip_address = "127.0.0.1"   # 任意。書けば NAS-IP-Address も照合
@@ -912,6 +930,10 @@ asn_mmdb = "/var/lib/ikepass/geo/asn.mmdb"
 [retention]
 audit_days = 400
 sessions_days = 90
+
+[scheduler]
+interval_secs = 60             # 周期 (1..=3600)
+expiry_grace_secs = 120        # 期限後の DAE までの猶予 (0..=3600)
 ```
 
 - 環境変数は `IKEPASS__POLICY__APPROVAL_HOURS=12` の形で上書き (区切り `__`)
@@ -1154,7 +1176,7 @@ Remove-Variable secret
 | ikepass_radius_authorize_total | counter | result (ok / no_approval / revoked / expired / unknown) |
 | ikepass_radius_postauth_total | counter | result |
 | ikepass_radius_request_seconds | histogram | endpoint |
-| ikepass_dae_total | counter | result (ack / nak / timeout) |
+| ikepass_dae_total | counter | result (ack / nak / timeout / error) |
 | ikepass_devices | gauge | status |
 | ikepass_approvals_active | gauge | |
 | ikepass_sessions_active | gauge | nas |
@@ -1162,6 +1184,8 @@ Remove-Variable secret
 | ikepass_radius_rejects_total | counter | reason |
 | ikepass_radius_accounting_total | counter | status, result |
 | ikepass_notify_failures_total | counter | channel |
+| ikepass_scheduler_runs_total | counter | result (ok / error) |
+| ikepass_scheduler_actions_total | counter | action (device_expired / rotation_revoked / dae_queued / session_closed / purged) |
 
 - ラベルに利用者名・IP を入れない (濃度とプライバシー)
 
@@ -1182,7 +1206,8 @@ Remove-Variable secret
 | approval.create / approval.revoke | device_id, expires_at, auth_time, acr |
 | radius.accept / radius.reject | login_name, nas, calling_station, 理由 (内部のみ) |
 | session.start / session.stop | acct_session_id, framed_ip, terminate_cause |
-| dae.send | nas, 結果 |
+| dae.send | nas, 結果 (ack / nak / timeout / error), Error-Cause, 送った数, 理由, acct_session_id |
+| device.expire | device_id, login_name (スケジューラ) |
 | flag.raise | 種類 (承認時と接続時の国・ASN の差など) |
 | admin.config_reload | 差分の要約 |
 
@@ -1304,7 +1329,7 @@ gantt
 | 単体 | mobileconfig / ps1 の生成結果のスナップショット | insta |
 | API | OIDC をモック IdP (Keycloak コンテナ) で通す。CSRF・レート制限・冪等性 | reqwest + testcontainers |
 | 結合 (RADIUS) | FreeRADIUS + ikepass。EAP-MSCHAPv2 を eapol_test で流し Accept / Reject / Session-Timeout / Class を確認 (`scripts/it-radius.sh`) | wpa_supplicant の eapol_test |
-| 結合 (IKE) | strongSwan (サーバー) + strongSwan (クライアント・eap-mschapv2) + FreeRADIUS + ikepass をコンテナで。接続・プール割当・Session-Timeout 後の再認証・DAE 切断 | docker compose |
+| 結合 (IKE) | strongSwan (サーバー) + strongSwan (クライアント・eap-mschapv2) + FreeRADIUS + ikepass をコンテナで。接続・プール割当・Session-Timeout 後の再認証・DAE 切断 (`scripts/it-ike.sh`) | docker compose |
 | 障害 | ikepass 停止・DB 読み取り専用・鍵なし → Reject (fail-closed) を確認 | 同上 |
 | 実機 | 下の表 | 手動 + 手順書 |
 

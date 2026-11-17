@@ -1,6 +1,6 @@
 # 開発メモ
 
-各段階 (M0・M1) で決めたこと・設計書からの差・先送りした項目。設計の正本は design.md。
+各段階 (M0〜M3) で決めたこと・設計書からの差・先送りした項目。設計の正本は design.md。
 
 ## M0
 
@@ -321,3 +321,149 @@ flowchart LR
 ### 新しい crate
 
 なし (`hex`・`rcgen` は既存)。cargo deny は advisories / bans / licenses / sources とも ok。
+
+## M3
+
+承認・Session-Timeout・DAE (RFC 5176)・スケジューラ・IKE の結合試験。
+
+### 決めたこと
+
+| 項目 | 決定 | 理由 |
+|---|---|---|
+| 承認の API | `POST /devices/{id}/approve` と `POST /devices/{id}/approval/revoke`。どちらも CSRF。承認は 30 / 時 / 利用者 | 設計 §2.5・§4.6 |
+| 承認の再認証 | step-up の purpose に `approve` を追加 (`/login?purpose=approve&next=/devices/{id}`)。`approval_max_age_secs = 0` は prompt=login・正は max_age。`acr_values` は発行と共通。有効は 10 分 | M1 の発行の仕組みをそのまま使う |
+| 戻った後 | 端末の画面に戻り もう一度「承認」を押す | GET で状態を変えない。自動で承認する画面は作らない |
+| 発行の step-up と承認 | 発行の再認証が承認の再認証と同じかより厳しければ 承認にも使える (`approvals::issuance_covers_approval`) | 発行直後に承認を求め直さないため。緩い設定で承認の要件をすり抜けさせない |
+| `issue_grants_approval` | 上の条件を満たすときだけ発行と同じトランザクションで承認を作る。満たさない設定は起動時に警告 | 設計 §2.4 の「発行直後に承認」と §2.5 の「承認は再認証の後」を両立させる |
+| 承認の期限 | `min(now + approval_hours, 資格情報の期限)`。再承認は新しい行。Class は承認時の利用者の Class | 設計 §2.5 |
+| 承認の取り消し | 生きている承認をすべて `revoked_at`。端末は active のまま。開いたセッションに DAE。0 件なら何もしない (冪等) | 設計 §2.8 |
+| DAE の実装 | 自前 (src/dae)。md-5 0.11 + hmac 0.13 (RustCrypto)。Request Authenticator は RFC 5176 §3.5・Message-Authenticator は先に計算 (FreeRADIUS・strongSwan と同じ順) | 設計 §9 |
+| DAE の属性 | User-Name・Acct-Session-Id・Event-Timestamp・Message-Authenticator | 設計 §2.8。strongSwan は User-Name (EAP の ID) で IKE_SA を探す |
+| 送り先 | accounting で開いているセッションごと。NAS は `sessions.nas_id` (= `[[nas]].name`) | Acct-Session-Id と NAS はセッションにしか無い |
+| キュー | `dae_requests` (0003)。状態の変更と同じトランザクションで積み コミット後に worker を起こす。worker は 30 秒ごとにも見る。終わっていない行は再起動後に送る | HTTP の応答を待たせない・再起動で失わない (outbox と同じ形) |
+| 再送 | 同じバイト列を 0・1・3・7 秒に送り 11 秒で打ち切り (待ち 1・2・4・4 秒) | 設計の「3 回再送 (1s / 2s / 4s)」。最後の再送の待ちは 4 秒で止めた |
+| NAK | Error-Cause 503 (Session-Context-Not-Found) は終わりとし セッションを閉じる (`NAS-Session-Not-Found`)。他の NAK は無応答と同じく再送 | 503 は「もう居ない」で目的は果たされている。再送は設計どおり |
+| 応答の検証 | 接続済みの UDP ソケット (送り先以外の応答は届かない)・Identifier・Response Authenticator・Message-Authenticator (あれば)。検証できない応答は捨てて待ち続ける | strongSwan は応答に Message-Authenticator を付けない |
+| 結果 | 監査 `dae.send`・`ikepass_dae_total` (result は ack / nak / timeout / error)・ACK と 503 以外は outbox に `dae_failed` | 設計 §2.8・§8.6 |
+| スケジューラ | 1 つの周期 (`[scheduler] interval_secs`、既定 60 秒)。期限切れの端末 → 更新の猶予 → 期限後のセッションへの DAE → Interim の途絶 → 保持期間 → 短命な行の掃除 → ゲージ | 設計 §2.7・§2.9・§5.5。M1 の 60 秒の掃除はこれに入れた |
+| 期限切れの端末 | `expired` にして NT ハッシュと受け取りの payload を消す。監査 `device.expire` | M2 の先送り。設計 §5.3 |
+| 期限後の DAE | 承認 / 資格情報が終わってから `expiry_grace_secs` (既定 120 秒) 後に 1 回。保留中・ACK 済みは送らない。失敗は 10 分後に再び | 設計 §2.7 の猶予 120 秒。失効の直後に届いた Accounting Start も拾う |
+| Interim の途絶 | `COALESCE(last_interim_at, started_at)` から `acct_interim_secs × 3` で閉じる (`Interim-Timeout`)。監査 `session.stop` (reason `interim_timeout`) | 設計 §2.7 |
+| 更新の猶予 | 新端末の発行から `rotation_grace_days` で旧端末を失効 (`rotation_grace`・DAE)。新端末が失効済みなら更新は取りやめとみなし旧端末は残す | 設計 §2.9 |
+| 保持期間 | sessions は `stopped_at`・approvals は `expires_at`・devices は `revoked_at` か `expires_at` (revoked / expired のみ)・audit は `ts`。端末を消すときは子の行と `replaces_device_id` の参照を先に消す | 設計 §5.5。連鎖の検査は残った最古の行から (M1 の `audit::verify`) |
+| ゲージ | `ikepass_devices{status}`・`ikepass_approvals_active` をスケジューラで更新 | M2 で M5 に先送りしたが 同じ周期で数えられるので入れた |
+| 再認証の連鎖 | post-auth は 1 つのログイン名の受け入れを 60 秒に 10 回までにし 超えたら `reauth_loop` で拒否 (プロセス内) | IKE の結合試験で見つけた (下の既知の注意) |
+| `[[nas]]` (S-3) | 1 つも無ければ設定エラー (終了コード 78)。`nas::identify` も空の一覧では全て拒否 | PO の決定。DAE の送り先が無い構成と 任意の NAS を受け付ける構成を作らせない |
+| UI | 一覧と詳細に 承認の終わりと残り (`8h 12m`)・「承認」/「もう一度承認」・詳細に「承認を終えて切断」 | 依頼の範囲 |
+| 複数台 | 1 台を前提。複数台だと各台のスケジューラが同じ切断を積む (害は重複の送信だけ) | 調停 (DB のリースなど) は後続 |
+
+### 設計書との差
+
+design.md を直したもの。
+
+| 項目 | 設計書 (M2 まで) | M3 (design.md も修正) | 理由 |
+|---|---|---|---|
+| §2.4 `issue_grants_approval` | 発行直後に承認も作るかの設定 | 発行の再認証が承認と同じかより厳しいときだけ | 上の表 |
+| §2.5 承認の流れ | GET /devices で再認証 | POST が再認証へ転送し 戻って押し直す。発行の step-up も条件付きで使える | 実装の形 |
+| §2.7 AUTH_LIFETIME | strongSwan は Session-Timeout を認証寿命に使う | 送るのは Session-Timeout − over_time。Session-Timeout < over_time だと 0 を送り IKE_SA は over_time まで残る。再認証の連鎖と post-auth の上限。スケジューラの中身 | strongSwan 6.0.1 で確かめた |
+| §2.8 DAE | 3 回再送 | キュー・送り先・最後の待ち 4 秒・NAK 503 の扱い・結果の残し方 | 実装の形 |
+| §2.9 更新の猶予 | 猶予で失効 | `rotation_grace`。取りやめた更新は旧端末を残す | 新端末を失効させた利用者の旧端末を消さない |
+| §3.3 post-auth の拒否 | strongSwan は RADIUS の種別で判断する前提 (要 IKE 結合試験) | strongSwan 6.0.1 は IKE_SA を作らないことを確認 | IKE の結合試験 |
+| §3.5 eap-radius.conf | nas_identifier なし | `nas_identifier = gw1` | 無いと strongSwan は `strongSwan` を送り NAS の照合で拒否される |
+| §3.6 swanctl.conf | over_time なし・切り替えは要実機試験 | `over_time = 30s`・切り替えを確認 (`switching to peer config`) | 既定の 24 分では短い Session-Timeout が効かない |
+| §4.2 NAS の照合 | `[[nas]]` が無ければ全 NAS を受け付け 警告 | 1 つ以上必須 (S-3) | PO の決定 |
+| §4.6 レート制限 | 承認 30 / 時 | 加えて post-auth の受け入れ 10 / 60 秒 / ログイン名 | 再認証の連鎖 |
+| §5.1 テーブル | dae_requests なし | 追加 | キュー |
+| §5.5 保持期間 | dae_requests なし | sessions と同じ | |
+| §6.1 設定 | `[scheduler]` なし・`[[nas]]` 任意 | `[scheduler] interval_secs / expiry_grace_secs`・`[[nas]]` 必須 | 周期と猶予を設定にした (試験で短くするためでもある) |
+| §8.1 メトリクス | `ikepass_dae_total` は ack / nak / timeout | `error` を追加。`ikepass_scheduler_runs_total`・`ikepass_scheduler_actions_total` を追加 | 送れなかった場合 (NAS が設定から消えた・ソケットの失敗) を分ける |
+| §8.3 監査 | dae.send は nas と結果 | 結果・Error-Cause・送った数・理由・acct_session_id。`device.expire` を追加 | |
+| §10.3 結合 (IKE) | 道具だけ | `scripts/it-ike.sh` | |
+
+design.md を直していないもの。
+
+| 項目 | 設計書 | M3 | 理由 |
+|---|---|---|---|
+| §2.8 失効の後の DAE | 失効と同時に送る | 失効の時点で開いているセッションにだけ送る。失効の後に届いた Accounting Start はスケジューラが猶予の後に送る | 端末側が承認なしに接続を保つ経路は無く (post-auth が拒否) 取りこぼしは Accounting と失効が競合したときだけ |
+| §4.7 冪等 | approve は状態に対して冪等 | approve は押すたびに新しい行 (設計 §2.5 の「再承認は新しい行」に従う)。取り消しは冪等 | §2.5 と §4.7 のどちらかを選ぶ必要があり §2.5 を取った |
+
+### 先送り
+
+| 項目 | 時期 |
+|---|---|
+| CoA での Session-Timeout の延長 (再承認を接続中のセッションに反映) | 後続 (設計 §10.1) |
+| 管理者による失効・セッションの一覧と切断 (§8.5) | M5 (DAE はこの仕組みをそのまま使える) |
+| `dae_failed` などの通知の送信 | M5 (outbox に積むまで) |
+| 資格情報の期限 14 日前 / 3 日前の案内 | M5 (通知と一緒に) |
+| 複数台でのスケジューラの調停 | 必要になったら |
+| AUTH_LIFETIME への各 OS の応じ方・DAE の後の端末の挙動 | M6 (実機試験) |
+| 再認証の上限 (10 回 / 60 秒) の見直し | M6 (実機の再認証の間隔を見てから) |
+| `ikepass audit verify` などの CLI | M5 |
+
+### 試験
+
+| 種類 | 数 | 内容 |
+|---|---|---|
+| 単体 (src) | 132 (M2 から +19) | DAE: Python で独立に計算したベクタ・radclient 3.2.10 が送ったバイト列と一致・改ざんの検出・ACK / NAK の往復と偽の応答・再送の間隔 (tokio の時間を止めて 0 / 1 / 3 / 7 秒)・3 回目の ACK・NAK 503 と他の NAK・UDP の実ソケット・Debug の伏せ字。承認: 発行の step-up が承認に効く条件・セッションの判定。スケジューラ: 切断の起点と理由。設定: `[[nas]]` 必須・`[scheduler]`。UI: 残り時間の表示。memo: 受け入れの上限 |
+| 結合 tests/m3.rs | 13 | モック IdP: 承認の再認証 (転送・prompt=login・戻り先・古い auth_time の拒否)・max_age と acr・発行の承認の条件・資格情報への切り詰め・CSRF / 他人の端末 / 不明 / 失効済み・承認のレート制限・取り消しと冪等と DAE の投入・失効 / 全失効の DAE の投入。偽の NAS (UDP): ACK / NAK 503 / 無応答 (4 回・同じバイト列)・再起動後の送信。スケジューラ: 期限切れ・更新の猶予と取りやめ・猶予 120 秒と保留中 / 失敗後 10 分 / ACK 済み・承認の取り消しからの猶予・Interim の途絶・保持期間と連鎖の検査。内部 API: 再認証の連鎖の拒否 |
+| 結合 tests/server.rs | 8 (+1) | `[[nas]]` の無い設定で `config check` と `serve` が終了コード 78 |
+| 結合 tests/it_ike.rs | 1 (`#[ignore]`) | 下の IKE の結合試験 |
+| 既存 | m1 19・m2 14・it_radius 1 | そのまま通る (m1 の設定に `[[nas]]` を足した) |
+
+### IKE の結合試験
+
+```sh
+scripts/it-ike.sh                    # イメージを作り 試験を流し コンテナとネットワークを消す (約 2 分)
+IKEPASS_IT_KEEP=1 scripts/it-ike.sh  # 調査用にコンテナを残す
+# 後片付け: IKEPASS_IT_WORK=$PWD/target/it-ike IKEPASS_IT_RADIUS_TOKEN=x docker compose -f tests/integration/ike/compose.yaml down
+```
+
+```mermaid
+flowchart LR
+  T[cargo test --ignored<br/>ikepass を同じプロセスで起動<br/>DB に端末を直接入れる]
+  subgraph docker compose
+    C[client<br/>strongSwan 6.0.1<br/>eap-mschapv2]
+    subgraph gw の名前空間
+      G[gw<br/>strongSwan 6.0.1<br/>eap-radius・DAE・プール]
+      F[FreeRADIUS 3.2.10<br/>contrib/freeradius]
+    end
+  end
+  C -->|IKEv2 UDP 500/4500| G
+  G -->|127.0.0.1:1812/1813| F
+  F -->|host.docker.internal:18443 TLS| T
+  T -->|DAE UDP 127.0.0.1:13799 → gw:3799| G
+```
+
+- gw は contrib/strongswan の eap-radius.conf と swanctl.conf をそのまま使い 秘密と DAE の listen (0.0.0.0) だけを試験の値に変える。FreeRADIUS は gw のネットワーク名前空間を共有し clients.conf の 127.0.0.1 のまま (同じホストの形)
+- IPsec はカーネル (XFRM・kernel-netlink)。Docker Desktop (macOS・LinuxKit 7.0.14) で CHILD_SA まで張れた。kernel-libipsec は不要だった。コンテナには NET_ADMIN を付ける
+- 使うイメージ: `debian:trixie-slim` (101 MB)。作るイメージ: `ikepass-it-strongswan:6.0.1` (118 MB・Debian の strongswan 6.0.1-6+deb13u7 を版で固定。Debian が更新すると古い版は取れなくなるので Dockerfile の `STRONGSWAN_DEB` を上げる)・`ikepass-it-freeradius:3.2.10` (271 MB・RADIUS の試験と共用)
+- ログは target/it-ike/ (gw.log・client.log・freeradius.log・接続ごとの initiate-*.log・radclient の照合)
+
+| ケース | 期待 | 結果 |
+|---|---|---|
+| 接続・Class でプールを選ぶ | vg:staff は 10.64.10.x・vg:contractor は 10.64.20.x (rw-contractor への切り替え) | PASS (10.64.10.1 / 10.64.20.1・switching を確認) |
+| strongSwan からの Accounting-Start | Framed-IP-Address 付きのセッション | PASS |
+| 接続中に承認を取り消す (DAE) | Disconnect-ACK・クライアントの IKE_SA が消える・Accounting-Stop | PASS (ack・1 回・Stop は User-Request) |
+| 接続中に端末を失効 (DAE) | Disconnect-ACK・IKE_SA が消える・再接続は拒否 | PASS |
+| Session-Timeout → AUTH_LIFETIME・遅い再認証は拒否 | ゲートウェイは 99 秒を受け クライアントへ 69 秒を送る。再認証 (残り 40 秒) は approval_too_short | PASS (69 秒で切れた: 再認証に失敗したクライアントが自分で消した) |
+| 再認証の連鎖 (クライアントの余裕 24 分 > AUTH_LIFETIME) | 受け入れは 11 回以下で `reauth_loop`・承認の終わりで切れる | PASS (受け入れ 10 回・99 秒で消えた) |
+| post-auth の拒否 (EAP-Success 入りの Access-Reject) | IKE_SA なし・approval_too_short | PASS |
+| DAE の符号化を radclient 3.2.10 と照合 | radclient の Disconnect-Request が ikepass の出力と同じバイト列・radclient が ikepass の ACK を受け付ける | PASS |
+| ikepass の停止 | 接続できない | PASS |
+
+### 既知の注意
+
+- 再認証の連鎖: 最初の試行では swanctl の over_time を書かず (既定 24 分)、99 秒の Session-Timeout でゲートウェイが AUTH_LIFETIME 0 を送り クライアントが 6 秒で 428 回再認証した。最後の IKE_SA は `maximum IKE_SA lifetime 1439s` で 24 分残り Session-Timeout が効かなかった。contrib の `over_time = 30s` と post-auth の上限で直した。上限が無いと 余裕の長いクライアントは承認の終わりの (余裕 + 30 秒) の間 再認証を繰り返す
+- post-auth の上限はプロセス内で数える。複数台では台ごとに数える
+- strongSwan の DAE は送信元を制限しない。DAE の秘密と 3799 を管理網 / ループバックに閉じることで守る (threat-model B5)
+- 結合試験は Docker Desktop (macOS) で確かめた。Linux では ikepass の internal を 0.0.0.0:18443 で待ち受け `host-gateway` で届かせる形 (RADIUS の試験と同じ・未確認)
+
+### 新しい crate
+
+| crate | 版 | 用途 |
+|---|---|---|
+| md-5 | 0.11.0 | DAE の Authenticator (MD5) |
+| hmac | 0.13.0 | DAE の Message-Authenticator (HMAC-MD5) |
+| tokio (dev) | 機能 `test-util` | 再送の間隔の試験で時間を止める |
+
+- cargo deny: advisories / bans / licenses / sources とも ok。新しい除外なし
