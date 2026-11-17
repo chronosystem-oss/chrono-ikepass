@@ -1,0 +1,104 @@
+---
+source: src/profile/mobileconfig.rs
+expression: "String::from_utf8(r.body.to_vec()).unwrap()"
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+  <key>PayloadIdentifier</key>
+  <string>com.example.vpn.0190a1b2c3d47e5f8a9b0c1d2e3f4a5b</string>
+  <key>PayloadUUID</key>
+  <string>B58F090E-3FDC-82AB-B574-2AE514DE2DB0</string>
+  <key>PayloadDisplayName</key>
+  <string>Example VPN (alice+k7mq)</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>com.apple.vpn.managed</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadIdentifier</key>
+      <string>com.example.vpn.0190a1b2c3d47e5f8a9b0c1d2e3f4a5b.vpn</string>
+      <key>PayloadUUID</key>
+      <string>51F4AA28-46B5-87BA-AF63-F7AB2B161B5C</string>
+      <key>PayloadDisplayName</key>
+      <string>Example VPN</string>
+      <key>UserDefinedName</key>
+      <string>Example VPN</string>
+      <key>VPNType</key>
+      <string>IKEv2</string>
+      <key>IKEv2</key>
+      <dict>
+        <key>RemoteAddress</key>
+        <string>vpn.example.com</string>
+        <key>RemoteIdentifier</key>
+        <string>vpn.example.com</string>
+        <key>LocalIdentifier</key>
+        <string>alice+k7mq@vpn.example.com</string>
+        <key>AuthenticationMethod</key>
+        <string>None</string>
+        <key>ExtendedAuthEnabled</key>
+        <integer>1</integer>
+        <key>AuthName</key>
+        <string>alice+k7mq@vpn.example.com</string>
+        <key>AuthPassword</key>
+        <string>abcd-efgh-jkmn-pqrs-tuvw-xyz2</string>
+        <key>EnablePFS</key>
+        <integer>1</integer>
+        <key>DeadPeerDetectionRate</key>
+        <string>Medium</string>
+        <key>DisableMOBIKE</key>
+        <integer>0</integer>
+        <key>EnableCertificateRevocationCheck</key>
+        <integer>0</integer>
+        <key>IKESecurityAssociationParameters</key>
+        <dict>
+          <key>EncryptionAlgorithm</key>
+          <string>AES-256-GCM</string>
+          <key>IntegrityAlgorithm</key>
+          <string>SHA2-384</string>
+          <key>DiffieHellmanGroup</key>
+          <integer>20</integer>
+          <key>LifeTimeInMinutes</key>
+          <integer>480</integer>
+        </dict>
+        <key>ChildSecurityAssociationParameters</key>
+        <dict>
+          <key>EncryptionAlgorithm</key>
+          <string>AES-256-GCM</string>
+          <key>IntegrityAlgorithm</key>
+          <string>SHA2-256</string>
+          <key>DiffieHellmanGroup</key>
+          <integer>19</integer>
+          <key>LifeTimeInMinutes</key>
+          <integer>60</integer>
+        </dict>
+        <key>OnDemandEnabled</key>
+        <integer>1</integer>
+        <key>OnDemandRules</key>
+        <array>
+          <dict>
+            <key>Action</key>
+            <string>Connect</string>
+          </dict>
+        </array>
+        <key>IncludeAllNetworks</key>
+        <integer>1</integer>
+      </dict>
+      <key>IPv4</key>
+      <dict>
+        <key>OverridePrimary</key>
+        <integer>0</integer>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>

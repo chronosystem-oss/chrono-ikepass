@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p>{{ message }}</p>
+<p class="muted">{{ t.error_code }}: <code>{{ code }}</code>{% if let Some(c) = correlation %} &middot; {{ t.correlation }}: <code>{{ c }}</code>{% endif %}</p>
+{% if let Some(a) = action %}<p><a class="button" href="{{ a }}">{{ t.try_again }}</a></p>{% endif %}
+<p><a href="/devices">{{ t.back_to_devices }}</a></p>
+{% endblock %}

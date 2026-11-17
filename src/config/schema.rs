@@ -200,6 +200,9 @@ pub struct OidcConfig {
     pub username_claim: String,
     #[serde(default)]
     pub admin_groups: Vec<String>,
+    /// PEM bundle to trust for the IdP instead of the system roots (private CA).
+    #[serde(default, deserialize_with = "empty_path_as_none")]
+    pub ca_file: Option<PathBuf>,
 }
 
 fn d_scopes() -> Vec<String> {
@@ -220,6 +223,12 @@ pub struct VpnConfig {
     pub server_address: String,
     pub remote_identifier: String,
     pub display_name: String,
+    /// Apple `OnDemandEnabled` (design §7.2). Off by default: an expired approval would retry forever.
+    #[serde(default)]
+    pub on_demand: bool,
+    /// Apple `IncludeAllNetworks` (full tunnel). Organisation policy.
+    #[serde(default)]
+    pub include_all_networks: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

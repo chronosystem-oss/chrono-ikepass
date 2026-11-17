@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ t.issue_title }}{% endblock %}
+{% block content %}
+<h1>{{ t.issue_title }}</h1>
+<p>{{ t.issue_intro }}</p>
+<form method="post" action="/devices">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+<p><label for="label">{{ t.label }}</label>
+<input id="label" name="label" required maxlength="64" autocomplete="off"></p>
+<p><label for="os">{{ t.os }}</label>
+<select id="os" name="os" required>
+{% for (value, name, selected) in os_options %}<option value="{{ value }}"{% if *selected %} selected{% endif %}>{{ name }}</option>
+{% endfor %}
+</select></p>
+<p><button type="submit">{{ t.issue_submit }}</button></p>
+</form>
+<p><a href="/devices">{{ t.back_to_devices }}</a></p>
+{% endblock %}

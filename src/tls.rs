@@ -23,6 +23,12 @@ pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+/// Installs ring as the process default so HTTP clients (reqwest is built without a
+/// bundled provider) never fall back to anything else. Idempotent.
+pub fn install_default_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 fn file_err(path: &Path, msg: impl ToString) -> TlsError {
     TlsError::File {
         path: path.display().to_string(),

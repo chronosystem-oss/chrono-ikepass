@@ -3,12 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>{{ title }}</title>
+<link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <main>
 <h1>{{ title }}</h1>
 <p>{{ message }}</p>
+{% if sign_in_available %}<p><a class="button" href="/login">{{ sign_in }}</a></p>{% endif %}
 </main>
 </body>
 </html>

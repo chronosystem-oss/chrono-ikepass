@@ -13,11 +13,13 @@ use axum_server::tls_rustls::RustlsConfig;
 use tokio::task::JoinSet;
 
 use crate::config::{Settings, TlsMode};
-use crate::http::{self, AppState, Inner, Readiness};
+use crate::http::{self, AppState, Inner, RateLimits, Readiness};
+use crate::oidc::OidcClient;
 use crate::{storage, telemetry, tls};
 
 const READINESS_INTERVAL: Duration = Duration::from_secs(5);
 const METRICS_UPKEEP_INTERVAL: Duration = Duration::from_secs(5);
+const HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(60);
 
 struct Bound {
     name: &'static str,
@@ -76,6 +78,15 @@ impl Server {
             None => None,
         };
 
+        tls::install_default_provider();
+        let oidc = match &config.oidc {
+            Some(o) => Some(Arc::new(
+                OidcClient::new(o, secrets.oidc_client_secret, &config.server.public_url)
+                    .context("building the OIDC client")?,
+            )),
+            None => None,
+        };
+
         let state = AppState::new(Inner {
             config: config.clone(),
             pool,
@@ -83,8 +94,13 @@ impl Server {
             radius_token: secrets.radius_token,
             readiness: Readiness::default(),
             metrics: telemetry::metrics_handle(),
+            oidc,
+            limits: RateLimits::default(),
         });
-        state.readiness.refresh(&state.pool, &state.keyring).await;
+        state
+            .readiness
+            .refresh(&state.pool, &state.keyring, state.oidc.as_deref())
+            .await;
 
         let bind = |name: &'static str, addr: SocketAddr| {
             std::net::TcpListener::bind(addr).with_context(|| format!("binding {name} listener on {addr}"))
@@ -173,7 +189,22 @@ impl Server {
                 let mut tick = tokio::time::interval(READINESS_INTERVAL);
                 loop {
                     tick.tick().await;
-                    state.readiness.refresh(&state.pool, &state.keyring).await;
+                    state
+                        .readiness
+                        .refresh(&state.pool, &state.keyring, state.oidc.as_deref())
+                        .await;
+                }
+            });
+        }
+        {
+            let pool = state.pool.clone();
+            background.spawn(async move {
+                let mut tick = tokio::time::interval(HOUSEKEEPING_INTERVAL);
+                loop {
+                    tick.tick().await;
+                    if let Err(e) = storage::purge_expired(&pool).await {
+                        tracing::warn!(error = %e, "housekeeping failed");
+                    }
                 }
             });
         }

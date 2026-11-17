@@ -1,4 +1,4 @@
-//! Public listener: UI placeholder, `/healthz`, `/readyz`.
+//! Public listener: user UI (design §4.3), `/healthz`, `/readyz`.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -8,12 +8,12 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 
-use super::AppState;
 use super::client_ip::{self, ClientIp};
-use super::i18n;
+use super::session::Authed;
+use super::{AppState, auth, error, i18n, ui};
 use crate::config::TlsMode;
 
 pub(super) fn router(state: AppState) -> Router {
@@ -21,7 +21,25 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/", get(index))
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .route("/login", get(auth::login))
+        .route("/oidc/callback", get(auth::callback))
+        .route("/logout", post(auth::logout))
+        .route("/devices", get(ui::list).post(ui::issue))
+        .route("/devices/new", get(ui::new_form))
+        .route("/devices/revoke-all", post(ui::revoke_all))
+        .route("/devices/{id}", get(ui::detail))
+        .route("/devices/{id}/rename", post(ui::rename))
+        .route("/devices/{id}/revoke", post(ui::revoke))
+        .route("/devices/{id}/rotate", post(ui::rotate))
+        .route("/p/{token}", get(ui::pickup_page))
+        .route("/p/{token}/profile.mobileconfig", get(ui::pickup_mobileconfig))
+        .route("/static/app.css", get(ui::static_css))
+        .route("/static/app.js", get(ui::static_js))
         .fallback(not_found)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            error::negotiate,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             client_ip_layer,
@@ -47,9 +65,14 @@ struct IndexPage<'a> {
     lang: &'a str,
     title: &'a str,
     message: &'a str,
+    sign_in: &'a str,
+    sign_in_available: bool,
 }
 
-async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn index(State(state): State<AppState>, auth: Option<Authed>, headers: HeaderMap) -> Response {
+    if auth.is_some() {
+        return axum::response::Redirect::to("/devices").into_response();
+    }
     let accept = headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok());
     let locale = i18n::negotiate(accept, state.config.server.default_locale);
     let text = i18n::index_text(locale);
@@ -57,6 +80,8 @@ async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
         lang: locale.as_str(),
         title: text.title,
         message: text.message,
+        sign_in: text.sign_in,
+        sign_in_available: state.oidc.is_some(),
     };
     match page.render() {
         Ok(body) => (
@@ -81,7 +106,12 @@ pub(super) async fn healthz() -> &'static str {
 async fn readyz(State(state): State<AppState>) -> Response {
     let report = state
         .readiness
-        .current(&state.pool, &state.keyring, Duration::from_secs(1))
+        .current(
+            &state.pool,
+            &state.keyring,
+            state.oidc.as_deref(),
+            Duration::from_secs(1),
+        )
         .await;
     let status = if report.is_ready() {
         StatusCode::OK

@@ -1,10 +1,15 @@
 //! HTTP listeners (design §4.1): public, internal and metrics.
 
+mod auth;
 pub mod client_ip;
+pub mod error;
 pub mod i18n;
 mod internal;
 mod public;
+pub mod ratelimit;
 pub mod readiness;
+pub mod session;
+mod ui;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,7 +27,9 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::config::Config;
 use crate::crypto::Keyring;
+use crate::oidc::OidcClient;
 use crate::telemetry::names;
+pub use ratelimit::RateLimits;
 pub use readiness::Readiness;
 
 /// Shared state for all listeners.
@@ -36,6 +43,9 @@ pub struct Inner {
     pub radius_token: SecretString,
     pub readiness: Readiness,
     pub metrics: PrometheusHandle,
+    /// `None` when `[oidc]` is not configured (sign-in disabled).
+    pub oidc: Option<Arc<OidcClient>>,
+    pub limits: RateLimits,
 }
 
 impl AppState {
@@ -77,7 +87,7 @@ pub fn public_router(state: AppState) -> Router {
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
-                "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             ),
         ))
         .layer(SetResponseHeaderLayer::if_not_present(

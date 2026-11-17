@@ -9,6 +9,7 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::crypto::Keyring;
+use crate::oidc::OidcClient;
 use crate::storage;
 use crate::telemetry::names;
 
@@ -17,7 +18,7 @@ use crate::telemetry::names;
 pub enum Check {
     Ok,
     Fail,
-    /// Not configured or not implemented yet; does not affect readiness.
+    /// Not configured (`[oidc]` absent); does not affect readiness.
     NotConfigured,
 }
 
@@ -64,7 +65,13 @@ impl Readiness {
 
     /// Returns a result no older than `max_age`, so an unauthenticated `/readyz`
     /// cannot turn into a stream of database writes.
-    pub async fn current(&self, pool: &SqlitePool, keyring: &Keyring, max_age: Duration) -> Report {
+    pub async fn current(
+        &self,
+        pool: &SqlitePool,
+        keyring: &Keyring,
+        oidc: Option<&OidcClient>,
+        max_age: Duration,
+    ) -> Report {
         let cached = self.last.lock().ok().and_then(|g| {
             g.as_ref()
                 .filter(|(at, _)| at.elapsed() < max_age)
@@ -72,7 +79,7 @@ impl Readiness {
         });
         match cached {
             Some(r) => r,
-            None => self.refresh(pool, keyring).await,
+            None => self.refresh(pool, keyring, oidc).await,
         }
     }
 
@@ -82,8 +89,8 @@ impl Readiness {
         metrics::gauge!(names::READY).set(if ready { 1.0 } else { 0.0 });
     }
 
-    pub async fn refresh(&self, pool: &SqlitePool, keyring: &Keyring) -> Report {
-        let report = run_checks(pool, keyring).await;
+    pub async fn refresh(&self, pool: &SqlitePool, keyring: &Keyring, oidc: Option<&OidcClient>) -> Report {
+        let report = run_checks(pool, keyring, oidc).await;
         let ready = report.is_ready();
         let was = self.ready.swap(ready, Ordering::AcqRel);
         if was != ready {
@@ -101,7 +108,7 @@ impl Readiness {
     }
 }
 
-async fn run_checks(pool: &SqlitePool, keyring: &Keyring) -> Report {
+async fn run_checks(pool: &SqlitePool, keyring: &Keyring, oidc: Option<&OidcClient>) -> Report {
     let database = match storage::probe_write(pool).await {
         Ok(()) => Check::Ok,
         Err(e) => {
@@ -116,8 +123,18 @@ async fn run_checks(pool: &SqlitePool, keyring: &Keyring) -> Report {
             Check::Fail
         }
     };
-    // OIDC discovery arrives in M1. Until then it is reported but never fails readiness.
-    let oidc = Check::NotConfigured;
+    // Design §8.2: discovery and JWKS fetched at least once. A later refresh failure
+    // keeps the cached copy and stays ready.
+    let oidc = match oidc {
+        None => Check::NotConfigured,
+        Some(o) => match o.refresh().await {
+            Ok(()) => Check::Ok,
+            Err(e) => {
+                tracing::warn!(error = %e, "readiness: OIDC discovery failed");
+                Check::Fail
+            }
+        },
+    };
     Report {
         database,
         crypto,

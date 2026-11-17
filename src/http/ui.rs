@@ -1,0 +1,544 @@
+//! Signed-in user pages: device list, issuance, detail, rename, revoke, rotate, pickup (design §4.3).
+
+use askama::Template;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, header};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::{Extension, Form};
+use secrecy::ExposeSecret;
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::AppState;
+use super::client_ip::ClientIp;
+use super::error::{AppError, Code};
+use super::i18n::{self, Ui};
+use super::session::{self, Authed, PURPOSE_ISSUE};
+use crate::devices::{self, Device, DeviceError, IssueRequest, PickupError, PickupStep};
+use crate::profile::{self, Format};
+use crate::storage::now_ms;
+
+fn fmt_ms(ms: i64) -> String {
+    match time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000) {
+        Ok(t) => format!(
+            "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+            t.year(),
+            u8::from(t.month()),
+            t.day(),
+            t.hour(),
+            t.minute()
+        ),
+        Err(_) => "-".into(),
+    }
+}
+
+fn render(t: impl Template) -> Result<Response, AppError> {
+    let body = t.render().map_err(AppError::internal)?;
+    let mut resp = Html(body).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(resp)
+}
+
+fn see_other(path: &str) -> Response {
+    Redirect::to(path).into_response()
+}
+
+fn device_error(e: DeviceError) -> AppError {
+    match e {
+        DeviceError::InvalidLabel | DeviceError::InvalidOs | DeviceError::BadIdempotencyKey => {
+            Code::BadRequest.into()
+        }
+        DeviceError::NoVpnClass => Code::NoVpnClass.into(),
+        DeviceError::Limit => Code::DeviceLimit.into(),
+        DeviceError::NotFound => Code::DeviceNotFound.into(),
+        DeviceError::NotActive => Code::DeviceNotActive.into(),
+        DeviceError::IdempotencyConflict => Code::IdempotencyConflict.into(),
+        other => AppError::internal(other),
+    }
+}
+
+pub(super) struct DeviceView {
+    id: Uuid,
+    label: String,
+    os_name: &'static str,
+    status: &'static str,
+    login_name: String,
+    created: String,
+    expires: String,
+    approval: String,
+    live: bool,
+    replaces: Option<Uuid>,
+}
+
+impl DeviceView {
+    fn new(t: &Ui, d: Device) -> Self {
+        let live = d.status == "active" || d.status == "pending_admin";
+        Self {
+            id: d.id,
+            os_name: t.os_name(&d.os),
+            status: t.status(&d.status),
+            created: fmt_ms(d.created_at),
+            expires: fmt_ms(d.expires_at),
+            approval: d
+                .approval_until
+                .filter(|_| live)
+                .map(fmt_ms)
+                .unwrap_or_else(|| t.none.into()),
+            label: d.label,
+            login_name: d.login_name,
+            live,
+            replaces: d.replaces_device_id,
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "devices.html")]
+struct DevicesPage<'a> {
+    t: &'a Ui,
+    signed_in: bool,
+    csrf: &'a str,
+    devices: Vec<DeviceView>,
+    has_class: bool,
+    at_limit: bool,
+    any_live: bool,
+}
+
+pub(super) async fn list(State(state): State<AppState>, auth: Authed) -> Result<Response, AppError> {
+    let t = i18n::ui();
+    let mut conn = state.pool.acquire().await?;
+    let rows = devices::list(&mut conn, auth.user.id).await?;
+    let live = rows
+        .iter()
+        .filter(|d| d.status == "active" || d.status == "pending_admin")
+        .count();
+    render(DevicesPage {
+        t,
+        signed_in: true,
+        csrf: &auth.session.csrf_token,
+        has_class: auth.user.vpn_class.is_some(),
+        at_limit: live >= state.config.policy.max_devices_per_user as usize,
+        any_live: live > 0,
+        devices: rows.into_iter().map(|d| DeviceView::new(t, d)).collect(),
+    })
+}
+
+#[derive(Template)]
+#[template(path = "device_new.html")]
+struct NewDevicePage<'a> {
+    t: &'a Ui,
+    signed_in: bool,
+    csrf: &'a str,
+    idempotency_key: String,
+    /// (value, label, selected)
+    os_options: Vec<(&'static str, &'static str, bool)>,
+}
+
+/// Best guess from the User-Agent; the user can change it.
+fn suggest_os(headers: &HeaderMap) -> &'static str {
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if ua.contains("iPhone") || ua.contains("iPod") {
+        "ios"
+    } else if ua.contains("iPad") {
+        "ipados"
+    } else if ua.contains("Android") {
+        "android"
+    } else if ua.contains("Macintosh") {
+        "macos"
+    } else if ua.contains("Windows") {
+        "windows"
+    } else {
+        "other"
+    }
+}
+
+fn issue_login() -> Response {
+    see_other("/login?purpose=issue&next=/devices/new")
+}
+
+pub(super) async fn new_form(
+    State(state): State<AppState>,
+    auth: Authed,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let t = i18n::ui();
+    if auth.user.vpn_class.is_none() {
+        return Err(Code::NoVpnClass.into());
+    }
+    let mut conn = state.pool.acquire().await?;
+    if devices::count_live(&mut conn, auth.user.id).await?
+        >= i64::from(state.config.policy.max_devices_per_user)
+    {
+        return Err(Code::DeviceLimit.into());
+    }
+    if !auth.session.is_fresh_for(PURPOSE_ISSUE, now_ms()) {
+        return Ok(issue_login());
+    }
+    render(NewDevicePage {
+        t,
+        signed_in: true,
+        csrf: &auth.session.csrf_token,
+        idempotency_key: Uuid::now_v7().to_string(),
+        os_options: {
+            let suggested = suggest_os(&headers);
+            devices::OS_VALUES
+                .iter()
+                .map(|o| (*o, t.os_name(o), *o == suggested))
+                .collect()
+        },
+    })
+}
+
+#[derive(Deserialize)]
+pub(super) struct IssueForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    os: String,
+    #[serde(default)]
+    idempotency_key: String,
+}
+
+fn idem_key<'a>(headers: &'a HeaderMap, form: &'a str) -> &'a str {
+    headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().trim_matches('"'))
+        .filter(|v| !v.is_empty())
+        .unwrap_or(form)
+}
+
+async fn issue_common(
+    state: &AppState,
+    auth: &Authed,
+    req: IssueRequest,
+    key: &str,
+) -> Result<Response, AppError> {
+    let now = now_ms();
+    if !auth.session.is_fresh_for(PURPOSE_ISSUE, now) {
+        return Err(AppError::new(Code::FreshAuthRequired).with_action("/login?purpose=issue"));
+    }
+    state
+        .limits
+        .issue
+        .check(&auth.user.id.to_string())
+        .map_err(AppError::rate_limited)?;
+    let ctx = devices::Context {
+        user: &auth.user,
+        session_id: auth.session.id,
+        ip: auth.ip.clone(),
+        auth_time: auth.session.auth_time,
+        acr: auth.session.acr.clone(),
+        amr: auth.session.amr_list(),
+    };
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let issued = devices::issue(&mut tx, &state.config, &state.keyring, &ctx, &req, key)
+        .await
+        .map_err(device_error)?;
+    tx.commit().await?;
+    if !issued.replayed {
+        tracing::info!(device = %issued.device_id, user = %auth.user.id, "device issued");
+    }
+    Ok(see_other(&format!("/p/{}", issued.token.expose())))
+}
+
+pub(super) async fn issue(
+    State(state): State<AppState>,
+    auth: Authed,
+    headers: HeaderMap,
+    Form(f): Form<IssueForm>,
+) -> Result<Response, AppError> {
+    session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
+    let key = idem_key(&headers, &f.idempotency_key).to_owned();
+    let req = IssueRequest {
+        label: f.label,
+        os: f.os,
+        replaces: None,
+    };
+    issue_common(&state, &auth, req, &key).await
+}
+
+#[derive(Template)]
+#[template(path = "device.html")]
+struct DevicePage<'a> {
+    t: &'a Ui,
+    signed_in: bool,
+    csrf: &'a str,
+    d: DeviceView,
+    idempotency_key: String,
+}
+
+async fn owned(state: &AppState, auth: &Authed, id: Uuid) -> Result<Device, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    devices::get(&mut conn, auth.user.id, id)
+        .await?
+        .ok_or_else(|| Code::DeviceNotFound.into())
+}
+
+pub(super) async fn detail(
+    State(state): State<AppState>,
+    auth: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<Response, AppError> {
+    let t = i18n::ui();
+    let d = owned(&state, &auth, id).await?;
+    render(DevicePage {
+        t,
+        signed_in: true,
+        csrf: &auth.session.csrf_token,
+        d: DeviceView::new(t, d),
+        idempotency_key: Uuid::now_v7().to_string(),
+    })
+}
+
+#[derive(Deserialize)]
+pub(super) struct RenameForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    label: String,
+}
+
+pub(super) async fn rename(
+    State(state): State<AppState>,
+    auth: Authed,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(f): Form<RenameForm>,
+) -> Result<Response, AppError> {
+    session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    devices::rename(&mut tx, &auth.user, id, &f.label, auth.ip.clone())
+        .await
+        .map_err(device_error)?;
+    tx.commit().await?;
+    Ok(see_other(&format!("/devices/{id}")))
+}
+
+#[derive(Deserialize)]
+pub(super) struct RevokeForm {
+    #[serde(default)]
+    csrf: String,
+}
+
+pub(super) async fn revoke(
+    State(state): State<AppState>,
+    auth: Authed,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(f): Form<RevokeForm>,
+) -> Result<Response, AppError> {
+    session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let changed = devices::revoke(&mut tx, &state.config, &auth.user, id, "user", auth.ip.clone())
+        .await
+        .map_err(device_error)?;
+    tx.commit().await?;
+    if changed {
+        crate::dae::on_device_revoked(id);
+    }
+    Ok(see_other("/devices"))
+}
+
+pub(super) async fn revoke_all(
+    State(state): State<AppState>,
+    auth: Authed,
+    headers: HeaderMap,
+    Form(f): Form<RevokeForm>,
+) -> Result<Response, AppError> {
+    session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let ids = devices::revoke_all(&mut tx, &state.config, &auth.user, auth.ip.clone())
+        .await
+        .map_err(device_error)?;
+    tx.commit().await?;
+    for id in ids {
+        crate::dae::on_device_revoked(id);
+    }
+    Ok(see_other("/devices"))
+}
+
+#[derive(Deserialize)]
+pub(super) struct RotateForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    idempotency_key: String,
+}
+
+/// Design §2.9: a new device replaces the old one. Revoking the old device on the new
+/// device's first connection (M2/M3) or after `rotation_grace_days` (scheduler) is not in M1.
+pub(super) async fn rotate(
+    State(state): State<AppState>,
+    auth: Authed,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(f): Form<RotateForm>,
+) -> Result<Response, AppError> {
+    session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
+    if !auth.session.is_fresh_for(PURPOSE_ISSUE, now_ms()) {
+        let next = format!("/devices/{id}");
+        return Ok(see_other(&format!("/login?purpose=issue&next={next}")));
+    }
+    let old = owned(&state, &auth, id).await?;
+    let key = idem_key(&headers, &f.idempotency_key).to_owned();
+    let req = IssueRequest {
+        label: old.label,
+        os: old.os,
+        replaces: Some(id),
+    };
+    issue_common(&state, &auth, req, &key).await
+}
+
+#[derive(Template)]
+#[template(path = "pickup.html")]
+struct PickupPage<'a> {
+    t: &'a Ui,
+    signed_in: bool,
+    csrf: &'a str,
+    profile_url: Option<String>,
+    server: &'a str,
+    remote_id: &'a str,
+    login_name: &'a str,
+    secret: &'a str,
+}
+
+fn pickup_error(e: PickupError) -> AppError {
+    match e {
+        PickupError::Used => Code::TokenUsed.into(),
+        PickupError::Expired => Code::TokenExpired.into(),
+        PickupError::WrongSession => Code::Forbidden.into(),
+        PickupError::NotActive => Code::DeviceNotActive.into(),
+        PickupError::Device(d) => device_error(d),
+    }
+}
+
+async fn release(
+    state: &AppState,
+    ip: Option<Extension<ClientIp>>,
+    auth: Option<Authed>,
+    token: &str,
+    step: PickupStep,
+) -> Result<(Authed, devices::Released), AppError> {
+    let ip = ip.map(|c| c.0.0.to_string()).unwrap_or_else(|| "unknown".into());
+    state.limits.pickup.check(&ip).map_err(AppError::rate_limited)?;
+    // Bound to the browser session that issued it (design §2.4).
+    let auth = auth.ok_or(Code::AuthRequired)?;
+    if token.len() != 43 {
+        return Err(Code::TokenExpired.into());
+    }
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let released = devices::pickup(
+        &mut tx,
+        &state.keyring,
+        token,
+        auth.session.id,
+        &auth.user,
+        step,
+        auth.ip.clone(),
+    )
+    .await
+    .map_err(pickup_error)?;
+    tx.commit().await?;
+    Ok((auth, released))
+}
+
+fn no_store(mut resp: Response) -> Response {
+    let h = resp.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    resp
+}
+
+pub(super) async fn pickup_page(
+    State(state): State<AppState>,
+    ip: Option<Extension<ClientIp>>,
+    auth: Option<Authed>,
+    Path(token): Path<String>,
+) -> Result<Response, AppError> {
+    let t = i18n::ui();
+    let (auth, released) = release(&state, ip, auth, &token, PickupStep::Page).await?;
+    let vpn = &state.config.vpn;
+    let profile_url = Format::for_os(&released.device.os).map(|f| match f {
+        Format::MobileConfig => format!("/p/{token}/profile.mobileconfig"),
+    });
+    let page = PickupPage {
+        t,
+        signed_in: true,
+        csrf: &auth.session.csrf_token,
+        profile_url,
+        server: &vpn.server_address,
+        remote_id: &vpn.remote_identifier,
+        login_name: &released.device.login_name,
+        secret: released.secret.expose_secret(),
+    };
+    let body = zeroize::Zeroizing::new(page.render().map_err(AppError::internal)?);
+    Ok(no_store(Html(body.to_string()).into_response()))
+}
+
+pub(super) async fn pickup_mobileconfig(
+    State(state): State<AppState>,
+    ip: Option<Extension<ClientIp>>,
+    auth: Option<Authed>,
+    Path(token): Path<String>,
+) -> Result<Response, AppError> {
+    let (_, released) = release(&state, ip, auth, &token, PickupStep::Profile).await?;
+    let format = Format::for_os(&released.device.os).ok_or(Code::TokenExpired)?;
+    let out = profile::render(
+        format,
+        &profile::Input {
+            device_id: released.device.id,
+            login_name: &released.device.login_name,
+            secret: released.secret.expose_secret(),
+            vpn: &state.config.vpn,
+        },
+    )
+    .map_err(AppError::internal)?;
+    let disposition = format!("attachment; filename=\"{}\"", out.filename);
+    let mut resp = out.body.to_vec().into_response();
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(out.content_type));
+    if let Ok(v) = HeaderValue::from_str(&disposition) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(no_store(resp))
+}
+
+pub(super) async fn static_css() -> Response {
+    asset("text/css; charset=utf-8", include_str!("../../static/app.css"))
+}
+
+pub(super) async fn static_js() -> Response {
+    asset(
+        "text/javascript; charset=utf-8",
+        include_str!("../../static/app.js"),
+    )
+}
+
+fn asset(content_type: &'static str, body: &'static str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_format() {
+        assert_eq!(fmt_ms(0), "1970-01-01 00:00 UTC");
+        assert_eq!(fmt_ms(1_800_000_000_000), "2027-01-15 08:00 UTC");
+    }
+}

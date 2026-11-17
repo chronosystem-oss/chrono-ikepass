@@ -90,6 +90,37 @@ pub async fn probe_write(pool: &SqlitePool) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Removes expired short-lived rows and destroys unclaimed pickup payloads (design §5.5).
+pub async fn purge_expired(pool: &SqlitePool) -> Result<(), StorageError> {
+    let now = now_ms();
+    let day = 86_400_000;
+    let idle = crate::http::session::SESSION_IDLE_MS;
+    sqlx::query("DELETE FROM oidc_flows WHERE expires_at <= ?1")
+        .bind(now)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM web_sessions WHERE expires_at <= ?1 OR last_seen_at <= ?2")
+        .bind(now)
+        .bind(now - idle)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "UPDATE download_tokens SET payload_ct = NULL, payload_nonce = NULL, key_id = NULL          WHERE expires_at <= ?1 AND payload_ct IS NOT NULL",
+    )
+    .bind(now)
+    .execute(pool)
+    .await?;
+    sqlx::query("DELETE FROM download_tokens WHERE expires_at <= ?1")
+        .bind(now - day)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM idempotency_keys WHERE expires_at <= ?1")
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub fn now_ms() -> i64 {
     let now = time::OffsetDateTime::now_utc();
     i64::try_from(now.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)

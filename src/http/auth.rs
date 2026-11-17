@@ -1,0 +1,387 @@
+//! `/login`, `/oidc/callback`, `/logout` (design §2.4, §4.3).
+
+use axum::Form;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, HeaderValue, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use secrecy::ExposeSecret;
+use serde::Deserialize;
+use serde_json::json;
+use subtle::ConstantTimeEq;
+
+use super::AppState;
+use super::client_ip::ClientIp;
+use super::error::{AppError, Code};
+use super::session::{self, Authed, FLOW_COOKIE, PURPOSE_ISSUE, SESSION_COOKIE};
+use crate::audit::{self, Actor, Entry};
+use crate::oidc::{self, AuthRequest, Expect, OidcError};
+use crate::storage::now_ms;
+use crate::users::{self, Profile, UserError};
+
+#[derive(Debug, Deserialize)]
+pub(super) struct LoginQuery {
+    #[serde(default)]
+    purpose: Option<String>,
+    #[serde(default)]
+    next: Option<String>,
+}
+
+fn ip_key(ip: &Option<axum::Extension<ClientIp>>) -> String {
+    ip.as_ref()
+        .map(|c| c.0.0.to_string())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn oidc_unavailable(e: impl std::fmt::Display) -> AppError {
+    tracing::warn!(error = %e, "OIDC provider unavailable");
+    AppError::new(Code::Unavailable)
+}
+
+pub(super) async fn login(
+    State(state): State<AppState>,
+    ip: Option<axum::Extension<ClientIp>>,
+    Query(q): Query<LoginQuery>,
+) -> Result<Response, AppError> {
+    state
+        .limits
+        .login
+        .check(&ip_key(&ip))
+        .map_err(AppError::rate_limited)?;
+    let oidc = state.oidc.as_ref().ok_or(Code::Unavailable)?;
+    oidc.refresh().await.map_err(oidc_unavailable)?;
+
+    let issue = q.purpose.as_deref() == Some(PURPOSE_ISSUE);
+    let return_to = q
+        .next
+        .filter(|n| session::safe_return_path(n))
+        .unwrap_or_else(|| {
+            if issue {
+                "/devices/new".into()
+            } else {
+                "/devices".into()
+            }
+        });
+    let policy = &state.config.policy;
+    // Issuance re-authenticates: prompt=login, or max_age when configured (design §2.4).
+    let (prompt_login, max_age, acr_values) = if issue {
+        let max_age = (policy.issuance_max_age_secs > 0).then_some(policy.issuance_max_age_secs);
+        (max_age.is_none(), max_age, policy.acr_values.clone())
+    } else {
+        (false, None, Vec::new())
+    };
+
+    let state_param = session::random_token()?;
+    let nonce = session::random_token()?;
+    let verifier = session::random_token()?;
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO oidc_flows (state_sha256, nonce, pkce_verifier, purpose, return_to, max_age_secs, \
+         prompt_login, acr_values, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )
+    .bind(session::sha256(&state_param).as_slice())
+    .bind(&nonce)
+    .bind(&verifier)
+    .bind(if issue { PURPOSE_ISSUE } else { "login" })
+    .bind(&return_to)
+    .bind(max_age)
+    .bind(prompt_login)
+    .bind(serde_json::to_string(&acr_values).unwrap_or_else(|_| "[]".into()))
+    .bind(now)
+    .bind(now + session::FLOW_TTL_SECS * 1000)
+    .execute(&state.pool)
+    .await?;
+
+    let url = oidc
+        .authorization_url(&AuthRequest {
+            state: &state_param,
+            nonce: &nonce,
+            pkce_challenge: &oidc::pkce_challenge(&verifier),
+            prompt_login,
+            max_age_secs: max_age,
+            acr_values: &acr_values,
+        })
+        .map_err(oidc_unavailable)?;
+    let mut resp = Redirect::to(url.as_str()).into_response();
+    let h = resp.headers_mut();
+    h.append(
+        header::SET_COOKIE,
+        session::set_cookie(FLOW_COOKIE, &state_param, session::FLOW_TTL_SECS),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+pub(super) struct CallbackQuery {
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct Flow {
+    nonce: String,
+    pkce_verifier: String,
+    purpose: String,
+    return_to: String,
+    max_age_secs: Option<i64>,
+    prompt_login: bool,
+    acr_values: String,
+    created_at: i64,
+    expires_at: i64,
+}
+
+async fn audit_login_failure(state: &AppState, ip: Option<String>, reason: &str) {
+    let e = Entry::new(Actor::User, "login", "fail")
+        .ip(ip)
+        .details(json!({ "reason": reason }));
+    if let Err(err) = audit::record(&state.pool, &e).await {
+        tracing::error!(error = %err, "audit write failed");
+    }
+}
+
+/// Error codes from the IdP are short ASCII tokens; anything else is dropped.
+fn sanitize_idp_error(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(64)
+        .collect()
+}
+
+pub(super) async fn callback(
+    State(state): State<AppState>,
+    ip: Option<axum::Extension<ClientIp>>,
+    headers: HeaderMap,
+    Query(q): Query<CallbackQuery>,
+) -> Result<Response, AppError> {
+    state
+        .limits
+        .login
+        .check(&ip_key(&ip))
+        .map_err(AppError::rate_limited)?;
+    let client_ip = ip.as_ref().map(|c| c.0.0.to_string());
+    let oidc = state.oidc.as_ref().ok_or(Code::Unavailable)?;
+
+    // The state must match the cookie set on this browser by /login.
+    let cookie_state = session::get_cookie(&headers, FLOW_COOKIE).unwrap_or_default();
+    let query_state = q.state.as_deref().unwrap_or_default();
+    if cookie_state.is_empty() || !bool::from(cookie_state.as_bytes().ct_eq(query_state.as_bytes())) {
+        audit_login_failure(&state, client_ip, "state_mismatch").await;
+        return Err(AppError::new(Code::Csrf).with_action("/login"));
+    }
+    let flow: Option<Flow> = sqlx::query_as(
+        "DELETE FROM oidc_flows WHERE state_sha256 = ?1 RETURNING nonce, pkce_verifier, purpose, return_to, \
+         max_age_secs, prompt_login, acr_values, created_at, expires_at",
+    )
+    .bind(session::sha256(query_state).as_slice())
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(flow) = flow.filter(|f| f.expires_at > now_ms()) else {
+        audit_login_failure(&state, client_ip, "unknown_or_expired_state").await;
+        return Err(AppError::new(Code::Csrf).with_action("/login"));
+    };
+    let retry = if flow.purpose == PURPOSE_ISSUE {
+        "/login?purpose=issue"
+    } else {
+        "/login"
+    };
+    if let Some(err) = &q.error {
+        audit_login_failure(
+            &state,
+            client_ip,
+            &format!("idp_error:{}", sanitize_idp_error(err)),
+        )
+        .await;
+        return Err(AppError::new(Code::AuthRequired).with_action(retry));
+    }
+    let code = q
+        .code
+        .as_deref()
+        .filter(|c| !c.is_empty())
+        .ok_or(Code::BadRequest)?;
+
+    let tokens = oidc
+        .exchange_code(code, &flow.pkce_verifier)
+        .await
+        .map_err(oidc_unavailable)?;
+    let acr_values: Vec<String> = serde_json::from_str(&flow.acr_values).unwrap_or_default();
+    let now_secs = now_ms() / 1000;
+    let expect = Expect {
+        issuer: "",
+        client_id: &oidc.config().client_id,
+        nonce: &flow.nonce,
+        now_secs,
+        max_age_secs: flow.max_age_secs,
+        reauth_since_secs: flow.prompt_login.then_some(flow.created_at / 1000),
+        acr_values: &acr_values,
+    };
+    let claims = match oidc
+        .verify_id_token(tokens.id_token.expose_secret(), &expect)
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "ID token rejected");
+            let reason = match &e {
+                OidcError::Jwt(j) => format!("id_token:{j}"),
+                OidcError::Claims(c) => format!("id_token:{c}"),
+                _ => "id_token:unavailable".into(),
+            };
+            audit_login_failure(&state, client_ip, &reason).await;
+            let code = if e.is_freshness() {
+                Code::FreshAuthRequired
+            } else if matches!(e, OidcError::Jwt(_) | OidcError::Claims(_)) {
+                Code::AuthRequired
+            } else {
+                Code::Unavailable
+            };
+            return Err(AppError::new(code).with_action(retry));
+        }
+    };
+
+    let cfg = oidc.config();
+    let mut groups_value = oidc::claims::lookup(&claims.raw, &cfg.groups_claim).cloned();
+    let mut username = claims.string(&cfg.username_claim).map(str::to_owned);
+    if (groups_value.is_none() || username.is_none())
+        && let Some(at) = &tokens.access_token
+    {
+        match oidc.userinfo(at, &claims.sub).await {
+            Ok(Some(info)) => {
+                if groups_value.is_none() {
+                    groups_value = oidc::claims::lookup(&info, &cfg.groups_claim).cloned();
+                }
+                if username.is_none() {
+                    username = oidc::claims::lookup(&info, &cfg.username_claim)
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "userinfo request failed"),
+        }
+    }
+    drop(tokens);
+    let groups = oidc::claims::string_list(groups_value.as_ref());
+    let email_verified = claims.raw.get("email_verified").and_then(|v| v.as_bool()) != Some(false);
+    let email = claims
+        .string("email")
+        .filter(|_| email_verified)
+        .map(str::to_owned);
+    let display_name = claims.string("name").map(str::to_owned);
+    let vpn_class = users::map_class(
+        &groups,
+        &state.config.class_map,
+        &state.config.policy.default_class,
+    );
+    let is_admin = groups.iter().any(|g| cfg.admin_groups.contains(g));
+
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let user = match users::upsert(
+        &mut tx,
+        &Profile {
+            iss: &claims.iss,
+            sub: &claims.sub,
+            username: username.as_deref(),
+            email: email.as_deref(),
+            display_name: display_name.as_deref(),
+            groups: &groups,
+            vpn_class: vpn_class.as_deref(),
+        },
+    )
+    .await
+    {
+        Ok(u) => u,
+        Err(UserError::Db(e)) => return Err(e.into()),
+        Err(e) => {
+            drop(tx);
+            tracing::warn!(error = %e, "cannot provision user");
+            audit_login_failure(&state, client_ip, "login_name_unavailable").await;
+            return Err(AppError::new(Code::LoginNameUnavailable));
+        }
+    };
+    if let Some(old) = session::get_cookie(&headers, SESSION_COOKIE) {
+        // New session id on every login (fixation).
+        session::delete_by_token(&mut tx, old).await?;
+    }
+    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
+    let fresh = (flow.purpose == PURPOSE_ISSUE).then_some(PURPOSE_ISSUE);
+    let (session_id, token) = session::create(
+        &mut tx,
+        &session::NewSession {
+            user_id: user.id,
+            is_admin,
+            auth_time: claims.auth_time,
+            acr: claims.acr.as_deref(),
+            amr: &claims.amr,
+            fresh_purpose: fresh,
+            ip: client_ip.clone(),
+            user_agent: ua,
+        },
+    )
+    .await?;
+    audit::append(
+        &mut tx,
+        &Entry::new(Actor::User, "login", "ok")
+            .actor(user.id.to_string())
+            .ip(client_ip)
+            .details(json!({
+                "sub": claims.sub,
+                "auth_time": claims.auth_time,
+                "acr": claims.acr,
+                "amr": claims.amr,
+                "ua": ua.map(|u| u.chars().take(256).collect::<String>()),
+                "purpose": flow.purpose,
+                "session_id": session_id.to_string(),
+                "vpn_class": vpn_class,
+                "admin": is_admin,
+            })),
+    )
+    .await?;
+    tx.commit().await?;
+    tracing::info!(user = %user.id, purpose = %flow.purpose, "signed in");
+
+    let mut resp = Redirect::to(&flow.return_to).into_response();
+    let h = resp.headers_mut();
+    h.append(
+        header::SET_COOKIE,
+        session::set_cookie(SESSION_COOKIE, &token, session::SESSION_ABSOLUTE_MS / 1000),
+    );
+    h.append(header::SET_COOKIE, session::clear_cookie(FLOW_COOKIE));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+pub(super) struct CsrfForm {
+    #[serde(default)]
+    csrf: String,
+}
+
+pub(super) async fn logout(
+    State(state): State<AppState>,
+    auth: Authed,
+    headers: HeaderMap,
+    Form(f): Form<CsrfForm>,
+) -> Result<Response, AppError> {
+    session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query("DELETE FROM web_sessions WHERE id = ?1")
+        .bind(auth.session.id)
+        .execute(&mut *tx)
+        .await?;
+    audit::append(
+        &mut tx,
+        &Entry::new(Actor::User, "logout", "ok")
+            .actor(auth.user.id.to_string())
+            .ip(auth.ip.clone()),
+    )
+    .await?;
+    tx.commit().await?;
+    let mut resp = Redirect::to("/").into_response();
+    resp.headers_mut()
+        .append(header::SET_COOKIE, session::clear_cookie(SESSION_COOKIE));
+    Ok(resp)
+}

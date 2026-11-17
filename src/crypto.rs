@@ -106,11 +106,43 @@ impl Keyring {
     }
 
     pub fn seal(&self, device_id: Uuid, login_name: &str, plaintext: &[u8]) -> Result<Sealed, CryptoError> {
+        self.seal_inner(device_id, login_name, None, plaintext)
+    }
+
+    /// Like [`Keyring::seal`] with a purpose label appended to the AAD, so a value sealed
+    /// for one column cannot be swapped into another (e.g. a download payload vs the NT hash).
+    pub fn seal_for(
+        &self,
+        purpose: &str,
+        id: Uuid,
+        label: &str,
+        plaintext: &[u8],
+    ) -> Result<Sealed, CryptoError> {
+        self.seal_inner(id, label, Some(purpose), plaintext)
+    }
+
+    pub fn open_for(
+        &self,
+        purpose: &str,
+        id: Uuid,
+        label: &str,
+        sealed: &Sealed,
+    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        self.open_inner(id, label, Some(purpose), sealed)
+    }
+
+    fn seal_inner(
+        &self,
+        device_id: Uuid,
+        login_name: &str,
+        purpose: Option<&str>,
+        plaintext: &[u8],
+    ) -> Result<Sealed, CryptoError> {
         let mut nonce = [0u8; NONCE_LEN];
         getrandom::fill(&mut nonce).map_err(|_| CryptoError::Rng)?;
         let key_id = self.primary.clone();
         let cipher = self.cipher(&key_id)?;
-        let aad = aad(device_id, login_name, &key_id);
+        let aad = aad(device_id, login_name, &key_id, purpose);
         let ciphertext = cipher
             .encrypt(
                 &Nonce::from(nonce),
@@ -133,8 +165,18 @@ impl Keyring {
         login_name: &str,
         sealed: &Sealed,
     ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        self.open_inner(device_id, login_name, None, sealed)
+    }
+
+    fn open_inner(
+        &self,
+        device_id: Uuid,
+        login_name: &str,
+        purpose: Option<&str>,
+        sealed: &Sealed,
+    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         let cipher = self.cipher(&sealed.key_id)?;
-        let aad = aad(device_id, login_name, &sealed.key_id);
+        let aad = aad(device_id, login_name, &sealed.key_id, purpose);
         cipher
             .decrypt(
                 &Nonce::from(sealed.nonce),
@@ -165,13 +207,14 @@ pub fn nonce_from_slice(b: &[u8]) -> Result<[u8; NONCE_LEN], CryptoError> {
     b.try_into().map_err(|_| CryptoError::BadNonce)
 }
 
-/// `device_id || len16(login_name) || login_name || len16(key_id) || key_id`.
+/// `device_id || len16(login_name) || login_name || len16(key_id) || key_id [|| len16(purpose) || purpose]`.
 ///
-/// Length prefixes keep the concatenation unambiguous.
-fn aad(device_id: Uuid, login_name: &str, key_id: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(16 + 4 + login_name.len() + key_id.len());
+/// Length prefixes keep the concatenation unambiguous. The NT hash column has no purpose (M0 format).
+fn aad(device_id: Uuid, login_name: &str, key_id: &str, purpose: Option<&str>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + 6 + login_name.len() + key_id.len());
     out.extend_from_slice(device_id.as_bytes());
-    for part in [login_name.as_bytes(), key_id.as_bytes()] {
+    let parts = [Some(login_name), Some(key_id), purpose];
+    for part in parts.into_iter().flatten().map(str::as_bytes) {
         let len = u16::try_from(part.len()).unwrap_or(u16::MAX);
         out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(part);
@@ -316,6 +359,22 @@ mod tests {
     #[test]
     fn aad_is_unambiguous() {
         let id = Uuid::nil();
-        assert_ne!(aad(id, "ab", "c"), aad(id, "a", "bc"));
+        assert_ne!(aad(id, "ab", "c", None), aad(id, "a", "bc", None));
+        assert_ne!(aad(id, "a", "b", None), aad(id, "a", "b", Some("")));
+    }
+
+    #[test]
+    fn purpose_separates_columns() {
+        let r = ring();
+        let id = Uuid::now_v7();
+        let s = r.seal_for("download", id, "a+aaaa@x.example", b"v").unwrap();
+        assert_eq!(
+            r.open_for("download", id, "a+aaaa@x.example", &s)
+                .unwrap()
+                .as_slice(),
+            b"v"
+        );
+        assert!(r.open(id, "a+aaaa@x.example", &s).is_err());
+        assert!(r.open_for("idem", id, "a+aaaa@x.example", &s).is_err());
     }
 }

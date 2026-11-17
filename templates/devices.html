@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{{ t.devices }}{% endblock %}
+{% block content %}
+<h1>{{ t.devices }}</h1>
+{% if !has_class %}
+<p class="notice">{{ t.no_class }}</p>
+{% else if at_limit %}
+<p class="notice">{{ t.limit_reached }}</p>
+{% else %}
+<p><a class="button" href="/devices/new">{{ t.new_device }}</a></p>
+{% endif %}
+{% if devices.is_empty() %}
+<p>{{ t.no_devices }}</p>
+{% else %}
+<table>
+<thead><tr><th>{{ t.col_name }}</th><th>{{ t.col_os }}</th><th>{{ t.col_status }}</th><th>{{ t.col_login }}</th><th>{{ t.col_approval }}</th><th>{{ t.col_expires }}</th><th></th></tr></thead>
+<tbody>
+{% for d in devices %}
+<tr>
+<td>{{ d.label }}</td>
+<td>{{ d.os_name }}</td>
+<td>{{ d.status }}</td>
+<td><code>{{ d.login_name }}</code></td>
+<td>{{ d.approval }}</td>
+<td>{{ d.expires }}</td>
+<td><a href="/devices/{{ d.id }}">{{ t.details }}</a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% if any_live %}
+<section class="danger">
+<p>{{ t.revoke_all_hint }}</p>
+<form method="post" action="/devices/revoke-all">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit" class="danger">{{ t.revoke_all }}</button>
+</form>
+</section>
+{% endif %}
+{% endblock %}

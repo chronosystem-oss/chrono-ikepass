@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ t.pickup_title }}{% endblock %}
+{% block content %}
+<h1>{{ t.pickup_title }}</h1>
+<p class="notice">{{ t.pickup_once }}</p>
+{% if let Some(url) = profile_url %}
+<p><a class="button" href="{{ url }}" download>{{ t.download_profile }}</a></p>
+<p class="muted">{{ t.profile_hint }}</p>
+{% else %}
+<p>{{ t.manual_hint }}</p>
+{% endif %}
+<dl class="values">
+<dt>{{ t.server }}</dt><dd><code>{{ server }}</code> <button type="button" class="copy" data-copy="{{ server }}" data-done="{{ t.copied }}">{{ t.copy }}</button></dd>
+<dt>{{ t.remote_id }}</dt><dd><code>{{ remote_id }}</code> <button type="button" class="copy" data-copy="{{ remote_id }}" data-done="{{ t.copied }}">{{ t.copy }}</button></dd>
+<dt>{{ t.login_name }}</dt><dd><code>{{ login_name }}</code> <button type="button" class="copy" data-copy="{{ login_name }}" data-done="{{ t.copied }}">{{ t.copy }}</button></dd>
+<dt>{{ t.secret }}</dt><dd><code class="secret">{{ secret }}</code> <button type="button" class="copy" data-copy="{{ secret }}" data-done="{{ t.copied }}">{{ t.copy }}</button></dd>
+</dl>
+<p><a href="/devices">{{ t.back_to_devices }}</a></p>
+{% endblock %}

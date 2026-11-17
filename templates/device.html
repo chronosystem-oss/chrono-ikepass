@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}{{ d.label }}{% endblock %}
+{% block content %}
+<h1>{{ d.label }}</h1>
+<dl>
+<dt>{{ t.col_status }}</dt><dd>{{ d.status }}</dd>
+<dt>{{ t.col_os }}</dt><dd>{{ d.os_name }}</dd>
+<dt>{{ t.col_login }}</dt><dd><code>{{ d.login_name }}</code></dd>
+<dt>{{ t.created }}</dt><dd>{{ d.created }}</dd>
+<dt>{{ t.col_approval }}</dt><dd>{{ d.approval }}</dd>
+<dt>{{ t.col_expires }}</dt><dd>{{ d.expires }}</dd>
+{% if let Some(r) = d.replaces %}<dt>{{ t.replaces }}</dt><dd><a href="/devices/{{ r }}">{{ r }}</a></dd>{% endif %}
+</dl>
+<form method="post" action="/devices/{{ d.id }}/rename">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="label">{{ t.label }}</label>
+<input id="label" name="label" value="{{ d.label }}" required maxlength="64">
+<button type="submit">{{ t.rename }}</button>
+</form>
+{% if d.live %}
+<section>
+<p>{{ t.rotate_hint }}</p>
+<form method="post" action="/devices/{{ d.id }}/rotate">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+<button type="submit">{{ t.rotate }}</button>
+</form>
+</section>
+<section class="danger">
+<p>{{ t.revoke_confirm }}</p>
+<form method="post" action="/devices/{{ d.id }}/revoke">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit" class="danger">{{ t.revoke }}</button>
+</form>
+</section>
+{% endif %}
+<p><a href="/devices">{{ t.back_to_devices }}</a></p>
+{% endblock %}

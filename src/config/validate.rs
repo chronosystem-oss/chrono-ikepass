@@ -187,6 +187,11 @@ fn oidc(o: &OidcConfig, r: &mut Report) {
     if o.admin_groups.is_empty() {
         r.warn("oidc.admin_groups is empty; nobody can use the admin UI");
     }
+    if let Some(ca) = &o.ca_file
+        && !ca.is_file()
+    {
+        r.error(format!("oidc.ca_file {} is not a readable file", ca.display()));
+    }
 }
 
 fn vpn(v: &VpnConfig, r: &mut Report) {
