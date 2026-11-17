@@ -1,0 +1,418 @@
+//! Typed configuration schema. Every section denies unknown fields.
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use ipnet::IpNet;
+use serde::{Deserialize, Deserializer, Serialize};
+use url::Url;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub tls: TlsConfig,
+    #[serde(default)]
+    pub internal_tls: Option<InternalTlsConfig>,
+    pub storage: StorageConfig,
+    pub crypto: CryptoConfig,
+    /// Optional until M1; `/readyz` reports it as not configured.
+    #[serde(default)]
+    pub oidc: Option<OidcConfig>,
+    pub vpn: VpnConfig,
+    #[serde(default)]
+    pub policy: PolicyConfig,
+    #[serde(default)]
+    pub class_map: Vec<ClassRule>,
+    #[serde(default)]
+    pub radius: RadiusConfig,
+    #[serde(default)]
+    pub nas: Vec<NasConfig>,
+    #[serde(default)]
+    pub notify: NotifyConfig,
+    #[serde(default)]
+    pub geo: GeoConfig,
+    #[serde(default)]
+    pub retention: RetentionConfig,
+    #[serde(default)]
+    pub log: LogConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    #[serde(default = "d_public_listen")]
+    pub public_listen: SocketAddr,
+    #[serde(default = "d_internal_listen")]
+    pub internal_listen: SocketAddr,
+    #[serde(default = "d_metrics_listen")]
+    pub metrics_listen: SocketAddr,
+    pub public_url: Url,
+    #[serde(default)]
+    pub default_locale: Locale,
+    /// Seconds to wait for in-flight requests on SIGTERM/SIGINT.
+    #[serde(default = "d_shutdown_grace")]
+    pub shutdown_grace_secs: u64,
+}
+
+fn d_public_listen() -> SocketAddr {
+    SocketAddr::from(([0, 0, 0, 0], 443))
+}
+fn d_internal_listen() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 8443))
+}
+fn d_metrics_listen() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 9464))
+}
+fn d_shutdown_grace() -> u64 {
+    10
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Locale {
+    #[default]
+    Ja,
+    En,
+}
+
+impl Locale {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Locale::Ja => "ja",
+            Locale::En => "en",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TlsMode {
+    /// Terminate TLS in ikepass with rustls.
+    #[default]
+    Rustls,
+    /// Plain HTTP behind a reverse proxy that terminates TLS.
+    Proxy,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsConfig {
+    #[serde(default)]
+    pub mode: TlsMode,
+    #[serde(default, deserialize_with = "empty_path_as_none")]
+    pub cert_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "empty_path_as_none")]
+    pub key_file: Option<PathBuf>,
+    /// Proxies whose `X-Forwarded-For` is trusted (proxy mode only).
+    #[serde(default)]
+    pub trusted_proxies: Vec<ProxyNet>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InternalTlsConfig {
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
+    /// Empty = no mTLS.
+    #[serde(default, deserialize_with = "empty_path_as_none")]
+    pub client_ca_file: Option<PathBuf>,
+}
+
+/// An IP network or a single address (treated as /32 or /128).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProxyNet(pub IpNet);
+
+impl ProxyNet {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        self.0.contains(&ip)
+    }
+}
+
+impl FromStr for ProxyNet {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        if let Ok(net) = s.parse::<IpNet>() {
+            return Ok(Self(net.trunc()));
+        }
+        s.parse::<IpAddr>()
+            .map(|ip| Self(IpNet::from(ip)))
+            .map_err(|_| format!("{s:?} is not an IP address or CIDR"))
+    }
+}
+
+impl<'de> Deserialize<'de> for ProxyNet {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageConfig {
+    /// `sqlite:///absolute/path.db` or `sqlite:relative.db`.
+    pub url: String,
+    /// Apply pending migrations on `serve`.
+    #[serde(default = "d_true")]
+    pub auto_migrate: bool,
+    #[serde(default = "d_busy_timeout")]
+    pub busy_timeout_ms: u64,
+    #[serde(default = "d_max_conn")]
+    pub max_connections: u32,
+}
+
+fn d_true() -> bool {
+    true
+}
+fn d_busy_timeout() -> u64 {
+    5000
+}
+fn d_max_conn() -> u32 {
+    8
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CryptoConfig {
+    pub primary: String,
+    /// TOML file `{ <key_id> = "base64:..." }`, mode 0400.
+    #[serde(default, deserialize_with = "empty_path_as_none")]
+    pub key_file: Option<PathBuf>,
+    /// Env var holding `id=base64:...,id2=base64:...` (alternative to `key_file`).
+    #[serde(default, deserialize_with = "empty_string_as_none")]
+    pub keys_env: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcConfig {
+    pub issuer: Url,
+    pub client_id: String,
+    #[serde(default, deserialize_with = "empty_string_as_none")]
+    pub client_secret_env: Option<String>,
+    #[serde(default = "d_scopes")]
+    pub scopes: Vec<String>,
+    #[serde(default = "d_groups_claim")]
+    pub groups_claim: String,
+    #[serde(default = "d_username_claim")]
+    pub username_claim: String,
+    #[serde(default)]
+    pub admin_groups: Vec<String>,
+}
+
+fn d_scopes() -> Vec<String> {
+    ["openid", "email", "profile"].map(String::from).to_vec()
+}
+fn d_groups_claim() -> String {
+    "groups".into()
+}
+fn d_username_claim() -> String {
+    "preferred_username".into()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VpnConfig {
+    /// Domain part of login names.
+    pub domain: String,
+    pub server_address: String,
+    pub remote_identifier: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PolicyConfig {
+    pub approval_hours: u32,
+    pub credential_days: u32,
+    pub rotation_grace_days: u32,
+    pub max_devices_per_user: u32,
+    pub issue_grants_approval: bool,
+    pub require_admin_approval: bool,
+    /// 0 = `prompt=login`.
+    pub issuance_max_age_secs: u32,
+    pub approval_max_age_secs: u32,
+    pub acr_values: Vec<String>,
+    /// Empty = refuse issuance when no `class_map` rule matches.
+    pub default_class: String,
+}
+
+impl Default for PolicyConfig {
+    fn default() -> Self {
+        Self {
+            approval_hours: 9,
+            credential_days: 180,
+            rotation_grace_days: 7,
+            max_devices_per_user: 5,
+            issue_grants_approval: true,
+            require_admin_approval: false,
+            issuance_max_age_secs: 0,
+            approval_max_age_secs: 0,
+            acr_values: Vec::new(),
+            default_class: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassRule {
+    pub idp_group: String,
+    pub class: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RadiusConfig {
+    /// Env var holding the HTTP Basic password used by rlm_rest.
+    pub token_env: String,
+    /// HTTP Basic user name used by rlm_rest.
+    pub username: String,
+}
+
+impl Default for RadiusConfig {
+    fn default() -> Self {
+        Self {
+            token_env: "IKEPASS_RADIUS_TOKEN".into(),
+            username: "freeradius".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NasConfig {
+    pub name: String,
+    pub nas_identifier: String,
+    pub dae_address: SocketAddr,
+    pub dae_secret_env: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyEvent {
+    DeviceIssued,
+    DeviceRevoked,
+    CredentialExpiring,
+    PendingAdmin,
+    ApprovalCreated,
+    FlagRaised,
+    DaeFailed,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct NotifyConfig {
+    pub notify_user_on: Vec<NotifyEvent>,
+    pub notify_admin_on: Vec<NotifyEvent>,
+    pub admin_emails: Vec<String>,
+    pub smtp: Option<SmtpConfig>,
+    pub webhook: Vec<WebhookConfig>,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        use NotifyEvent::*;
+        Self {
+            notify_user_on: vec![DeviceIssued, DeviceRevoked, CredentialExpiring, PendingAdmin],
+            notify_admin_on: vec![PendingAdmin, FlagRaised, DaeFailed],
+            admin_emails: Vec::new(),
+            smtp: None,
+            webhook: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmtpConfig {
+    pub host: String,
+    #[serde(default = "d_smtp_port")]
+    pub port: u16,
+    /// STARTTLS on `port` (true) or implicit TLS / SMTPS (false).
+    #[serde(default = "d_true")]
+    pub starttls: bool,
+    pub from: String,
+    #[serde(default, deserialize_with = "empty_string_as_none")]
+    pub username: Option<String>,
+    #[serde(default, deserialize_with = "empty_string_as_none")]
+    pub password_env: Option<String>,
+}
+
+fn d_smtp_port() -> u16 {
+    587
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookConfig {
+    pub url: Url,
+    pub secret_env: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GeoConfig {
+    pub enabled: bool,
+    #[serde(deserialize_with = "empty_path_as_none")]
+    pub country_mmdb: Option<PathBuf>,
+    #[serde(deserialize_with = "empty_path_as_none")]
+    pub asn_mmdb: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RetentionConfig {
+    pub audit_days: u32,
+    pub sessions_days: u32,
+    pub devices_days: u32,
+    pub approvals_days: u32,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            audit_days: 400,
+            sessions_days: 90,
+            devices_days: 400,
+            approvals_days: 400,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    #[default]
+    Text,
+    Json,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LogConfig {
+    pub format: LogFormat,
+    /// `tracing_subscriber::EnvFilter` directive; `RUST_LOG` wins when set.
+    pub level: String,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            format: LogFormat::Text,
+            level: "info".into(),
+        }
+    }
+}
+
+fn empty_path_as_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from))
+}
+
+fn empty_string_as_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|s| !s.is_empty()))
+}

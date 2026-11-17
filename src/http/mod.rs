@@ -1,0 +1,139 @@
+//! HTTP listeners (design §4.1): public, internal and metrics.
+
+pub mod client_ip;
+pub mod i18n;
+mod internal;
+mod public;
+pub mod readiness;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Router;
+use axum::extract::{MatchedPath, Request, State};
+use axum::http::{HeaderValue, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use metrics_exporter_prometheus::PrometheusHandle;
+use secrecy::SecretString;
+use sqlx::SqlitePool;
+use tower_http::set_header::SetResponseHeaderLayer;
+
+use crate::config::Config;
+use crate::crypto::Keyring;
+use crate::telemetry::names;
+pub use readiness::Readiness;
+
+/// Shared state for all listeners.
+#[derive(Clone)]
+pub struct AppState(Arc<Inner>);
+
+pub struct Inner {
+    pub config: Arc<Config>,
+    pub pool: SqlitePool,
+    pub keyring: Arc<Keyring>,
+    pub radius_token: SecretString,
+    pub readiness: Readiness,
+    pub metrics: PrometheusHandle,
+}
+
+impl AppState {
+    pub fn new(inner: Inner) -> Self {
+        Self(Arc::new(inner))
+    }
+}
+
+impl std::ops::Deref for AppState {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Listener {
+    Public,
+    Internal,
+    Metrics,
+}
+
+impl Listener {
+    fn as_str(self) -> &'static str {
+        match self {
+            Listener::Public => "public",
+            Listener::Internal => "internal",
+            Listener::Metrics => "metrics",
+        }
+    }
+}
+
+pub fn public_router(state: AppState) -> Router {
+    with_common_layers(public::router(state), Listener::Public)
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            ),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+}
+
+pub fn internal_router(state: AppState) -> Router {
+    with_common_layers(internal::router(state), Listener::Internal)
+}
+
+pub fn metrics_router(state: AppState) -> Router {
+    let r = Router::new().route("/metrics", get(metrics)).with_state(state);
+    with_common_layers(r, Listener::Metrics)
+}
+
+async fn metrics(State(state): State<AppState>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+        state.metrics.render(),
+    )
+        .into_response()
+}
+
+fn with_common_layers(router: Router, listener: Listener) -> Router {
+    router.layer(axum::middleware::from_fn(move |req: Request, next: Next| {
+        observe(listener, req, next)
+    }))
+}
+
+/// Records request metrics and a debug log line keyed by the route template, never the raw URI.
+async fn observe(listener: Listener, req: Request, next: Next) -> Response {
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_else(|| "unmatched".to_owned());
+    let method = req.method().clone();
+    let started = Instant::now();
+    let resp = next.run(req).await;
+    let elapsed = started.elapsed();
+    let status = resp.status().as_u16().to_string();
+    metrics::counter!(names::HTTP_REQUESTS_TOTAL,
+        "listener" => listener.as_str(), "route" => route.clone(), "status" => status.clone())
+    .increment(1);
+    metrics::histogram!(names::HTTP_REQUEST_SECONDS, "listener" => listener.as_str(), "route" => route.clone())
+        .record(elapsed.as_secs_f64());
+    tracing::debug!(listener = listener.as_str(), %method, route, status, elapsed_ms = elapsed.as_millis() as u64, "request");
+    resp
+}

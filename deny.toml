@@ -1,0 +1,55 @@
+# cargo-deny configuration. Run: cargo deny check
+
+[graph]
+all-features = false
+
+[advisories]
+# RustSec advisories; unmaintained crates are reported for direct and transitive deps.
+unmaintained = "all"
+yanked = "deny"
+ignore = [
+    # SQLite < 3.54 with a crafted db + -wal pair. sqlx-sqlite 0.9.0 pins
+    # libsqlite3-sys < 0.38 (no fixed version reachable). ikepass only opens its
+    # own database under /var/lib/ikepass, writable only by the service user.
+    # Remove when sqlx allows libsqlite3-sys >= 0.39.
+    { id = "RUSTSEC-2026-0459", reason = "local-only; no fixed version reachable through sqlx 0.9.0; see comment" },
+    # basic-toml is a build-time dependency of askama_derive (reads askama.toml);
+    # it never parses runtime input.
+    { id = "RUSTSEC-2026-0374", reason = "compile-time only via askama_derive" },
+]
+
+[licenses]
+# Compatible with distributing ikepass under MIT OR Apache-2.0.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+    "MPL-2.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# rustls only: no OpenSSL / native-tls anywhere in the graph.
+deny = [
+    { crate = "openssl" },
+    { crate = "openssl-sys" },
+    { crate = "native-tls" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

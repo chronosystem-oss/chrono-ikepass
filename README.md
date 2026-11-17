@@ -1,6 +1,42 @@
 # ikepass
 
-設計の段階。公開の前。設計は docs/design.md・脅威の分析は docs/threat-model.md・既存の調査は docs/prior-art.md。
+M0 (骨組み) の段階。公開の前。設計は docs/design.md・脅威の分析は docs/threat-model.md・既存の調査は docs/prior-art.md・M0 で決めたことと先送りは docs/dev-notes.md。
+
+## 開発
+
+必要なもの: Rust 1.95 以上 (stable)。C コンパイラ (同梱の SQLite と ring のビルドに使う)。OpenSSL は使わない。
+
+```sh
+cargo build                                   # ビルド
+cargo test                                    # 単体 + 結合 (一時ディレクトリの SQLite と空きポートで起動)
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo deny check                              # cargo-deny が入っていれば。設定は deny.toml
+```
+
+手元で動かす。
+
+```sh
+cp examples/config.example.toml ./config.toml   # 値を手元向けに直す (tls.mode = "proxy" なら証明書は要らない)
+printf 'k1 = "base64:%s"\n' "$(head -c32 /dev/urandom | base64)" > keys.toml && chmod 400 keys.toml
+export IKEPASS_RADIUS_TOKEN="$(head -c32 /dev/urandom | base64)"
+
+cargo run -- config check --config ./config.toml   # 不正なら終了コード 78
+cargo run -- migrate --config ./config.toml
+cargo run -- serve --config ./config.toml          # SIGINT / SIGTERM で停止
+cargo run -- gen-secret --count 3                  # 端末の秘密の形式の確認用
+```
+
+| リスナー | 既定 | M0 の中身 |
+|---|---|---|
+| public | 0.0.0.0:443 | `/` 仮の画面 (ja / en)・`/healthz`・`/readyz` |
+| internal | 127.0.0.1:8443 | `/healthz` のみ。HTTP Basic (`radius.username` + `radius.token_env` の値) 必須。準備前は 503 |
+| metrics | 127.0.0.1:9464 | `/metrics` (Prometheus) |
+
+- 設定ファイルは `--config`・`IKEPASS_CONFIG`・`/etc/ikepass/config.toml` の順で決まる
+- 個々の値は `IKEPASS__POLICY__APPROVAL_HOURS=12` の形で上書きできる
+- 秘密は設定ファイルに書かず `*_env` が指す環境変数に置く
+- 配置用の雛形: packaging/ikepass.service (systemd)・Dockerfile (distroless static)
 
 ## License
 

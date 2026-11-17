@@ -1,0 +1,122 @@
+# ikepass example configuration (design §6.1).
+# Copy to /etc/ikepass/config.toml. Validate with: ikepass config check --config <path>
+#
+# Any key can be overridden with IKEPASS__<SECTION>__<KEY>, e.g.
+#   IKEPASS__POLICY__APPROVAL_HOURS=12
+# Secrets are never written here: *_env fields name environment variables
+# (put them in /etc/ikepass/env, mode 0600).
+
+[server]
+public_listen = "0.0.0.0:443"
+internal_listen = "127.0.0.1:8443"
+metrics_listen = "127.0.0.1:9464"
+public_url = "https://vpn.example.com"
+default_locale = "ja"            # ja | en
+shutdown_grace_secs = 10
+
+[tls]
+mode = "rustls"                  # rustls | proxy
+cert_file = "/etc/ikepass/tls/fullchain.pem"
+key_file = "/etc/ikepass/tls/privkey.pem"
+# Behind a reverse proxy instead:
+#   mode = "proxy"
+#   trusted_proxies = ["127.0.0.1", "192.0.2.0/24"]
+# and remove cert_file / key_file.
+
+# Optional. Without this section the internal listener is plain HTTP and must be loopback.
+[internal_tls]
+cert_file = "/etc/ikepass/tls/internal.pem"
+key_file = "/etc/ikepass/tls/internal.key"
+client_ca_file = ""              # empty = no mTLS
+
+[storage]
+url = "sqlite:///var/lib/ikepass/ikepass.db"
+auto_migrate = true
+busy_timeout_ms = 5000
+max_connections = 8
+
+[crypto]
+primary = "k2026a"
+key_file = "/etc/ikepass/keys.toml"   # k2026a = "base64:<32 random bytes>"  (mode 0400)
+# keys_env = "IKEPASS_KEYS"           # alternative: "k2026a=base64:...,k2025b=base64:..."
+
+[oidc]
+issuer = "https://idp.example.com/realms/example"
+client_id = "ikepass"
+client_secret_env = "IKEPASS_OIDC_CLIENT_SECRET"
+scopes = ["openid", "email", "profile", "groups"]
+groups_claim = "groups"
+username_claim = "preferred_username"
+admin_groups = ["vpn-admins"]
+
+[vpn]
+domain = "vpn.example.com"
+server_address = "vpn.example.com"
+remote_identifier = "vpn.example.com"
+display_name = "Example VPN"
+
+[policy]
+approval_hours = 9               # 1..=24
+credential_days = 180            # 1..=730
+rotation_grace_days = 7          # 0..=90, shorter than credential_days
+max_devices_per_user = 5         # 1..=20
+issue_grants_approval = true
+require_admin_approval = false
+issuance_max_age_secs = 0        # 0 = prompt=login
+approval_max_age_secs = 0
+acr_values = []                  # e.g. ["phr"]; IdP dependent
+default_class = ""               # empty = refuse issuance when no class_map rule matches
+
+# First matching rule wins.
+[[class_map]]
+idp_group = "vpn-admins"
+class = "vg:admin"
+
+[[class_map]]
+idp_group = "staff"
+class = "vg:staff"
+
+[[class_map]]
+idp_group = "contractors"
+class = "vg:contractor"
+
+[radius]
+token_env = "IKEPASS_RADIUS_TOKEN"   # >= 32 characters
+username = "freeradius"
+
+[[nas]]
+name = "gw1"
+nas_identifier = "gw1"
+dae_address = "127.0.0.1:3799"
+dae_secret_env = "IKEPASS_DAE_SECRET_GW1"   # >= 16 characters
+
+[notify]
+notify_user_on = ["device_issued", "device_revoked", "credential_expiring"]
+notify_admin_on = ["device_issued"]
+admin_emails = ["vpn-admin@example.com"]
+
+[notify.smtp]
+host = "smtp.example.com"
+port = 587
+starttls = true
+from = "ikepass@example.com"
+password_env = "IKEPASS_SMTP_PASSWORD"
+
+[[notify.webhook]]
+url = "https://hooks.example.com/vpn"
+secret_env = "IKEPASS_WEBHOOK_SECRET"
+
+[geo]
+enabled = false
+country_mmdb = "/var/lib/ikepass/geo/country.mmdb"
+asn_mmdb = "/var/lib/ikepass/geo/asn.mmdb"
+
+[retention]
+audit_days = 400
+sessions_days = 90
+devices_days = 400
+approvals_days = 400
+
+[log]
+format = "text"                  # text | json
+level = "info"                   # RUST_LOG overrides
