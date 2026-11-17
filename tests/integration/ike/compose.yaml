@@ -1,0 +1,49 @@
+# IKE integration test (design §10.3). Run through scripts/it-ike.sh.
+#
+#   client (strongSwan, eap-mschapv2) --IKEv2--> gw (strongSwan, eap-radius, DAE)
+#   gw --RADIUS 127.0.0.1--> freeradius (shares gw's network namespace, like one host)
+#   freeradius --rlm_rest TLS--> ikepass on the Docker host (host.docker.internal:18443)
+#   ikepass --DAE UDP--> 127.0.0.1:13799 published to gw:3799
+#
+# The files under ${IKEPASS_IT_WORK} are written by tests/it_ike.rs from contrib/strongswan.
+name: ikepass-it-ike
+
+services:
+  gw:
+    build: strongswan
+    image: ikepass-it-strongswan:6.0.1
+    cap_add: [NET_ADMIN]
+    volumes:
+      - ${IKEPASS_IT_WORK:?}/gw/strongswan.conf:/etc/strongswan.conf:ro
+      - ${IKEPASS_IT_WORK:?}/gw/eap-radius.conf:/etc/ikepass-it/eap-radius.conf:ro
+      - ${IKEPASS_IT_WORK:?}/gw/swanctl:/etc/swanctl:ro
+    ports:
+      - "127.0.0.1:13799:3799/udp"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [ike]
+
+  freeradius:
+    build:
+      context: ../../..
+      dockerfile: tests/integration/radius/freeradius/Dockerfile
+    image: ikepass-it-freeradius:3.2.10
+    command: ["-X"]
+    network_mode: "service:gw"
+    environment:
+      IKEPASS_RADIUS_TOKEN: ${IKEPASS_IT_RADIUS_TOKEN:?}
+    volumes:
+      - ${IKEPASS_IT_WORK:?}/ikepass-ca.pem:/etc/freeradius/certs/ikepass-ca.pem:ro
+    depends_on: [gw]
+
+  client:
+    image: ikepass-it-strongswan:6.0.1
+    cap_add: [NET_ADMIN]
+    volumes:
+      - ${IKEPASS_IT_WORK:?}/client/strongswan.conf:/etc/strongswan.conf:ro
+      - ${IKEPASS_IT_WORK:?}/client/swanctl:/etc/swanctl:ro
+    networks: [ike]
+    depends_on: [gw]
+
+networks:
+  ike: {}

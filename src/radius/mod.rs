@@ -48,6 +48,8 @@ pub enum Reason {
     NoClass,
     NasDenied,
     MissingUserName,
+    /// Too many accepts in a short time: a reauthentication loop ([`memo::ACCEPT_BURST`]).
+    ReauthLoop,
     /// Rejected after authorize said yes: wrong secret or an aborted EAP exchange.
     AuthenticationFailed,
 }
@@ -64,6 +66,7 @@ impl Reason {
             Reason::NoClass => "no_class",
             Reason::NasDenied => "nas_denied",
             Reason::MissingUserName => "missing_user_name",
+            Reason::ReauthLoop => "reauth_loop",
             Reason::AuthenticationFailed => "authentication_failed",
         }
     }
@@ -348,6 +351,10 @@ async fn post_auth_inner(
             return Ok(PostAuth::Reject(reason));
         }
     };
+    if !state.memo.allow_accept(login) {
+        refuse(state, Some(login), Reason::ReauthLoop);
+        return Ok(PostAuth::Reject(Reason::ReauthLoop));
+    }
 
     sqlx::query(
         "UPDATE devices SET first_connect_at = COALESCE(first_connect_at, ?2), last_connect_at = ?2 WHERE id = ?1",

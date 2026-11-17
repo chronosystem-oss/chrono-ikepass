@@ -268,7 +268,7 @@ mod tests {
         }
     }
 
-    /// Independent computation (Python hashlib/hmac, see docs/dev-notes.md M3) of `sample()`.
+    /// `sample()` computed independently with Python's hashlib / hmac.
     const SAMPLE_HEX: &str = concat!(
         "282a005b",
         "ffd525ce22a353798ed5b42dc28261bc",
@@ -277,6 +277,25 @@ mod tests {
         "37066afd86c0",
         "50128f7db4b44848560e31a917e80636a769",
     );
+
+    /// The same request sent by FreeRADIUS 3.2.10 `radclient -i 42 ... disconnect` with the
+    /// secret `it-dae-secret-0123456789` (captured in the M3 IKE integration test).
+    const RADCLIENT_HEX: &str = concat!(
+        "282a005b",
+        "e9c0ff8ddd53df7f648df62a595c172a",
+        "011c616c6963652b6b376d714076706e2e6578616d706c652e636f6d",
+        "2c1335663361306237632d3030303030303031",
+        "37066afd86c0",
+        "5012103c96cc3aa281fc142aec9075ef341f",
+    );
+
+    #[test]
+    fn matches_radclient() {
+        let theirs = unhex(RADCLIENT_HEX);
+        let secret = b"it-dae-secret-0123456789";
+        assert_eq!(verify_request(&theirs, secret), Ok(true));
+        assert_eq!(build_disconnect(&sample(), secret).unwrap(), theirs);
+    }
 
     fn unhex(s: &str) -> Vec<u8> {
         hex::decode(s.replace(' ', "")).unwrap()
