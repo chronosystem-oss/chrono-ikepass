@@ -1,6 +1,6 @@
 # ikepass
 
-M1 (OIDC・端末発行・mobileconfig) の段階。公開の前。設計は docs/design.md・脅威の分析は docs/threat-model.md・既存の調査は docs/prior-art.md・各段階で決めたことと先送りは docs/dev-notes.md。
+M2 (rlm_rest の内部 API・RADIUS の結合試験) の段階。公開の前。設計は docs/design.md・脅威の分析は docs/threat-model.md・既存の調査は docs/prior-art.md・各段階で決めたことと先送りは docs/dev-notes.md。
 
 ## 開発
 
@@ -12,6 +12,7 @@ cargo test                                    # 単体 + 結合 (一時ディレ
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo deny check                              # cargo-deny が入っていれば。設定は deny.toml
+scripts/it-radius.sh                          # RADIUS の結合試験 (Docker が要る。cargo test だけでは動かない)
 ```
 
 手元で動かす。
@@ -28,16 +29,16 @@ cargo run -- serve --config ./config.toml          # SIGINT / SIGTERM で停止�
 cargo run -- gen-secret --count 3                  # 端末の秘密の形式の確認用
 ```
 
-| リスナー | 既定 | M1 の中身 |
+| リスナー | 既定 | M2 の中身 |
 |---|---|---|
 | public | 0.0.0.0:443 | `/` (ja / en)・`/login`・`/oidc/callback`・`/logout`・`/devices` 一式・`/p/{token}` 受け取り・`/healthz`・`/readyz` |
-| internal | 127.0.0.1:8443 | `/healthz` のみ。HTTP Basic (`radius.username` + `radius.token_env` の値) 必須。準備前は 503 |
+| internal | 127.0.0.1:8443 | `/internal/v1/radius/{authorize,post-auth,post-auth-reject,accounting}`・`/healthz`。HTTP Basic (`radius.username` + `radius.token_env` の値) 必須。準備前は 503 |
 | metrics | 127.0.0.1:9464 | `/metrics` (Prometheus) |
 
 - 設定ファイルは `--config`・`IKEPASS_CONFIG`・`/etc/ikepass/config.toml` の順で決まる
 - 個々の値は `IKEPASS__POLICY__APPROVAL_HOURS=12` の形で上書きできる
 - 秘密は設定ファイルに書かず `*_env` が指す環境変数に置く
-- 配置用の雛形: packaging/ikepass.service (systemd)・Dockerfile (distroless static)
+- 配置用の雛形: packaging/ikepass.service (systemd)・Dockerfile (distroless static)・contrib/freeradius/ (FreeRADIUS 3.2 の設定)
 
 ## License
 

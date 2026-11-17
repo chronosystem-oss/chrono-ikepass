@@ -86,10 +86,14 @@ class = "vg:contractor"
 [radius]
 token_env = "IKEPASS_RADIUS_TOKEN"   # >= 32 characters
 username = "freeradius"
+acct_interim_secs = 300              # Acct-Interim-Interval on Access-Accept (60..=3600)
 
+# Requests must come from a listed NAS (NAS-Identifier, and NAS-IP-Address when set).
+# With no [[nas]] at all, any NAS is accepted (with a startup warning).
 [[nas]]
 name = "gw1"
 nas_identifier = "gw1"
+# nas_ip_address = "127.0.0.1"
 dae_address = "127.0.0.1:3799"
 dae_secret_env = "IKEPASS_DAE_SECRET_GW1"   # >= 16 characters
 

@@ -393,3 +393,29 @@ fn env_override_array() {
     let s = f.load(&f.base()).unwrap();
     assert_eq!(s.config.policy.acr_values, ["phr", "phrh"]);
 }
+
+#[test]
+fn radius_m2_settings() {
+    let f = Fixture::new();
+    let s = f.load(&f.base()).unwrap();
+    assert_eq!(s.config.radius.acct_interim_secs, 300);
+    assert!(s.config.nas.iter().all(|n| n.nas_ip_address.is_none()));
+
+    let toml = format!(
+        "{}\n[[nas]]\nname = \"gw2\"\nnas_identifier = \"gw2\"\nnas_ip_address = \"192.0.2.20\"\n\
+         dae_address = \"192.0.2.20:3799\"\ndae_secret_env = \"IKEPASS_DAE_SECRET_GW1\"\n",
+        f.base()
+    );
+    let s = f.load(&toml).unwrap();
+    assert_eq!(
+        s.config.nas[1].nas_ip_address,
+        Some("192.0.2.20".parse().unwrap())
+    );
+
+    let bad = format!("{}\n[radius]\nacct_interim_secs = 30\n", f.base());
+    assert!(
+        has(&f.errors(&bad), "radius.acct_interim_secs = 30"),
+        "{:?}",
+        f.errors(&bad)
+    );
+}

@@ -76,7 +76,7 @@ async fn authorize(State(state): State<AppState>, body: Bytes) -> Response {
         Err(code) => code.into_response(),
         Ok(a) => {
             let req = radius::Request::from_attrs(&state.config, &a);
-            match radius::authorize(&state.pool, &state.config, &state.keyring, &state.radius, &req).await {
+            match radius::authorize(&state.pool, &state.keyring, &state.radius, &req).await {
                 Ok(Authorized::Accept(nt)) => json(serde_json::json!({ "control:NT-Password": nt.as_str() })),
                 Ok(Authorized::Reject(Reason::Unknown)) => StatusCode::NOT_FOUND.into_response(),
                 Ok(Authorized::Reject(_)) => StatusCode::UNAUTHORIZED.into_response(),

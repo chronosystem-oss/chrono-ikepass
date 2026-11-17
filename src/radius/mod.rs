@@ -225,12 +225,11 @@ fn refuse(state: &RadiusState, login: Option<&str>, reason: Reason) {
 /// authorize: read only and idempotent (called on every EAP round).
 pub async fn authorize(
     pool: &SqlitePool,
-    cfg: &Config,
     keyring: &Keyring,
     state: &RadiusState,
     req: &Request,
 ) -> Result<Authorized, RadiusError> {
-    let outcome = authorize_inner(pool, cfg, keyring, state, req).await;
+    let outcome = authorize_inner(pool, keyring, state, req).await;
     let label = match &outcome {
         Ok(Authorized::Accept(_)) => "ok",
         Ok(Authorized::Reject(r)) => r.as_str(),
@@ -242,7 +241,6 @@ pub async fn authorize(
 
 async fn authorize_inner(
     pool: &SqlitePool,
-    _cfg: &Config,
     keyring: &Keyring,
     state: &RadiusState,
     req: &Request,

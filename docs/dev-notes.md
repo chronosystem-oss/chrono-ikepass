@@ -195,3 +195,129 @@ design.md は直していない (誤りとまでは言えない例示の差は�
 
 - cargo deny: advisories / bans / licenses / sources とも ok。重複の警告は tower-http (reqwest の 0.6 と 0.7) が増えた
 - rustls-platform-verifier は Linux では rustls-native-certs で /etc/ssl/certs を読む。distroless static に CA の束があるかは未確認 (推測: ある)。無ければ `oidc.ca_file`
+
+## M2
+
+rlm_rest の内部 API (authorize・post-auth・post-auth-reject・accounting) と RADIUS の結合試験。
+
+### 決めたこと
+
+| 項目 | 決定 | 理由 |
+|---|---|---|
+| 置き場 | 判断は src/radius/ (attrs・nas・memo・geo)。HTTP は src/http/internal.rs | HTTP と DB の判断を分けて単体で試せるようにする |
+| 本文の解析 | UTF-8 として不正なバイトは置き換えてから JSON として読む。属性名は大小を区別しない。`{"type","value":[...]}` の他に裸の値と配列も受ける | 3.2.10 の実物は octets (EAP-Message・Message-Authenticator) を生のバイトで送る。厳密に読むと毎回 400 になる |
+| User-Name | 小文字にして照合 | ログイン名は小文字だけで作る。MSCHAPv2 の計算は端末が送った名前で FreeRADIUS が行うので影響しない |
+| authorize | 読むだけ (DB に書かない)。拒否は 401・不明な利用者だけ 404。本文なし | 1 接続で 3 回呼ばれる (3.2.10 で確認)。404 は rlm_rest の notfound で 監査の理由を分けられる |
+| 時間の均し | 拒否のたびに起動時に作った囮の値を AES-GCM で 1 回開く。DB の問い合わせは全経路で同じ 1 回 | 成功と同じく 1 回の復号をして 不明・失効・成功の応答時間の差を小さくする |
+| post-auth | `BEGIN IMMEDIATE` の中で authorize と同じ照合をやり直す。Session-Timeout = min(承認の終わり, 資格情報の期限) − 今 (秒・切り捨て)。60 秒未満は拒否。Class は承認の行の vpn_class (無ければ拒否 `no_class`)。Acct-Interim-Interval は `radius.acct_interim_secs` (既定 300) | 設計 §4.2。受け入れのときだけ first_connect_at / last_connect_at と radius.accept を書く |
+| 拒否の記録 | radius.reject は post-auth-reject だけが書く。authorize / post-auth の理由はプロセス内に 30 秒覚えて引き継ぐ。無ければ `authentication_failed` | 1 回の拒否に監査 1 行。秘密の誤りは authorize では分からず FreeRADIUS が mschap で判定する |
+| 失敗の警告 | 同じログイン名の拒否が 10 分で 10 回に達したら警告ログ。ロックアウトしない | 設計 §4.6。覚える数は 1 万件まで |
+| NAS の照合 | `[[nas]]` があれば NAS-Identifier が一致し `nas_ip_address` を書いた項目は NAS-IP-Address も一致。無ければ全て受け付け 起動時に警告 | FreeRADIUS の共有秘密で NAS は認証済み。ikepass 側は誤った NAS 名での記録を防ぐ多重化 |
+| sessions.nas_id | 設定の `[[nas]].name` | NAS-Identifier の生の値ではなく 設定の名前で DAE の送り先と結び付ける |
+| accounting | (NAS, Acct-Session-Id) ごとの状態で冪等。Start の重複は無視。Start の無い Interim / Stop は Acct-Session-Time から行を作る。Stop の後の Interim / Stop は無視。Accounting-On / Off はその NAS の開いたセッションを閉じる | 設計 §4.7 の「重複を吸収」を状態で行う |
+| accounting の時刻 | 受け取った時刻 − Acct-Delay-Time。Event-Timestamp は使わない | rlm_rest は date を FreeRADIUS の時間帯の文字列で送る (`Nov 18 2026 11:06:40 UTC`)。時間帯に依存して読みたくない |
+| accounting の無視 | 設定に無い NAS・不明な利用者・Acct-Session-Id の無いもの・別の端末の Acct-Session-Id・対応しない種別は 204 を返して記録しない | 4xx / 5xx は NAS が再送し続ける。メトリクスの result で見分ける |
+| 不一致の検知 | `GeoLookup` trait。既定は何も返さない `NoGeo`。`geo.enabled` かつ lookup があるときだけ 承認の行の国・ASN (無ければ承認時の IP を引く) と Calling-Station-Id を比べ 違えば sessions.flags・flag.raise・outbox (FlagRaised)・`ikepass_flags_total` | 設計 §8.4。MMDB の読み込みは未実装で `geo.enabled = true` でも起動時に警告して検知しない |
+| 更新の旧端末 | 新端末の post-auth で受け入れたとき 旧端末を `system` として失効 (`revoke_reason = rotated`・NT ハッシュ削除・本人への通知を outbox に積む)。DAE は `dae::on_device_revoked` (記録だけ) | 秘密が確かめられた後に失効させる。authorize の時点では秘密を確かめていない |
+| 失効の主体 | `devices::revoke_as` と `Revoker::{User, System}` を追加。`revoke` は User のまま | 回転の自動失効と M3 / M5 の管理者の失効で使う |
+| エラー | DB・暗号の失敗は 500 (本文なし)。本文が JSON のオブジェクトでないものは 400。64 KiB を超える本文は 413 | rlm_rest は 5xx を fail・他の 4xx を invalid にし どちらも Reject |
+| メトリクス | §8.1 の authorize / postauth の result は ok と理由。`ikepass_radius_rejects_total{reason}`・`ikepass_radius_accounting_total{status,result}` を追加。`ikepass_radius_request_seconds{endpoint}`・`ikepass_sessions_active{nas}` (accounting で記録したときに数え直す) | ラベルに利用者名と IP を入れない (試験で確認) |
+| 承認 | M1 の発行時の承認 (`issue_grants_approval`) をそのまま使う。承認の画面・API は作らない | M3 の範囲。試験は DB に直接行を入れる (tests/support/seed.rs) |
+
+### 設計書との差
+
+design.md を直したもの (§3 は実物の FreeRADIUS 3.2.10 で誤りを確かめた)。
+
+| 項目 | 設計書 (M1 まで) | M2 (design.md も修正) | 理由 |
+|---|---|---|---|
+| §3.1 CA の指定 | `ca_file` | `ca_info_file` | rlm_rest の `ca_file` は CURLOPT_ISSUERCERT。信頼の起点にならず 私設 CA の証明書で `60 - SSL peer certificate ... was not OK` になった |
+| §3.1 ikepass_reject の tls | 1 行に `{ ... }` | 複数行 | `項目 }` を同じ行に書くと設定の読み込みで `Parse error ... unexpected token "}"` |
+| §3.1 ikepass_reject の pool | 無し | `start = 0 / min = 0 / max = 32` | 既定の start は起動時に接続し ikepass が止まっていると FreeRADIUS が起動しない |
+| §3.1 HTTP 状態の対応 | 要実機試験 | 実測の表。post-auth の 401 は invalid | rlm_rest の post-auth の表に 401 は無い。結果はどちらも Access-Reject |
+| §3.3 authenticate | `eap` だけ | `Auth-Type MS-CHAP { mschap }` を追加 | 無いと `Failed to find 'Auth-Type MS-CHAP' section` で eap モジュールが読み込めず起動しない |
+| §2.6 post-auth の拒否 | 要実機試験 | Access-Reject になることを確認 | 結合試験の「承認の残り 60 秒未満」 |
+| §2.9 旧端末の失効の契機 | 図は Accounting Start・文は初回接続成功 | post-auth で受け入れたとき | 秘密を確かめた後。accounting を切った NAS でも動く |
+| §4.2 拒否の応答 | 401 / 404 | 404 は不明な利用者だけ。本文の誤りは 400・大き過ぎは 413。accounting は無視するものも 204 | 上の表 |
+| §6.1 `[radius]` | token_env | `acct_interim_secs` (既定 300・60..=3600) | Acct-Interim-Interval の値 |
+| §6.1 `[[nas]]` | nas_identifier | `nas_ip_address` (任意) | 依頼の「NAS-Identifier / NAS-IP-Address で照合」 |
+| §6.3 FreeRADIUS | 3.2.7 (仮)・`/etc/raddb` | 3.2.10・`/etc/freeradius` (Ubuntu 版) | 着手時の最新。公式の Ubuntu 版イメージの置き場 |
+| §8.1 メトリクス | 9 個 | `ikepass_radius_rejects_total`・`ikepass_radius_accounting_total` を追加 | post-auth-reject と accounting の結果 |
+
+design.md を直していないもの。
+
+| 項目 | 設計書 | M2 | 理由 |
+|---|---|---|---|
+| §4.7 accounting の重複 | Acct-Session-Id + Acct-Status-Type + Event-Timestamp | (NAS, Acct-Session-Id) の状態 | 上の表。結果は同じ |
+| §8.3 radius.reject | 拒否のたび | post-auth-reject が 1 回の拒否に 1 行 | authorize は 1 接続で 3 回呼ばれ 読むだけにしたい |
+
+### 先送り
+
+| 項目 | 時期 |
+|---|---|
+| IKE の結合試験 (strongSwan のサーバーとクライアント・Class でのプールの選択・AUTH_LIFETIME・DAE) | M3 (DAE と一緒に) |
+| 承認の画面と API・Session-Timeout の延長・DAE の送信 | M3 |
+| 期限切れの端末の掃除 (status を expired にして NT ハッシュを消す)・Interim の途絶 (interval × 3) でセッションを閉じる | M3 (スケジューラ)。今は authorize / post-auth が期限で拒否するだけ |
+| `ikepass_devices`・`ikepass_approvals_active` のゲージ | M5 |
+| flag の通知の送信 | M5 (今は outbox に積むだけ) |
+| GeoIP の MMDB (`[geo]`・N-9) | 後続 |
+| FreeRADIUS の rlm_cache (5 秒) | 後続 |
+| post-auth で拒否したときの Access-Reject の中の EAP-Success を EAP-Failure に置き換えるか | IKE の結合試験の結果で決める (下の既知の注意) |
+| 結合試験の CI | M6 |
+
+### 既知の注意
+
+- post-auth で拒否すると EAP はもう完了しているため Access-Reject の EAP-Message が EAP-Success (code 3) のままになる。MS-MPPE の鍵は attr_filter.access_reject で消える。eapol_test は Access-Reject として失敗にした。strongSwan も RADIUS の種別で判定するはず (推測・IKE の結合試験で確認する)
+- `radiusd -X` は展開後の Basic のパスワード (内部 API のトークン) を出力する。結合試験のログ (target/it-radius/freeradius.log) にも出るので試験用の値しか使わない
+- 存在しないログイン名での IKE の試行も radius.reject を 1 行ずつ書く。監査ログの増加の上限は NAS 側の IKE の制限に頼る (threat-model §5)。必要なら集約を後続で考える
+- 結合試験は Docker Desktop (macOS) で確かめた。Linux では ikepass の internal を 0.0.0.0:18443 で待ち受け `host-gateway` で届かせる形にしてあるが未確認 (推測: 動く)
+
+### 試験
+
+| 種類 | 数 | 内容 |
+|---|---|---|
+| 単体 (src) | 113 (M1 から +15) | 本文の解析 (3.2.10 で取った実物の本文・生のバイト・裸の値・長さ)・NAS の照合・理由の引き継ぎと上限・GeoIP の差・端末の判定・Acct-Status-Type・`[radius]` / `[[nas]]` の設定・Debug の伏せ字 |
+| 結合 tests/m2.rs | 14 | internal の router に rlm_rest の形の本文を流す。NT ハッシュの値・拒否 7 種と 404・NAS・Basic と 503・400 / 413・Session-Timeout / Class / Interim と上限・60 秒未満と Class なし・拒否の理由の監査・回転の自動失効・accounting の重複 / 抜け / Accounting-On / 無視・GeoIP の flag・DB と暗号の失敗で 500・応答時間の粗い比較・メトリクスに利用者名と IP が無いこと・監査の連鎖 |
+| 結合 tests/it_radius.rs | 1 (`#[ignore]`) | 下の結合試験 |
+
+### RADIUS の結合試験
+
+```sh
+scripts/it-radius.sh                  # イメージを作り 試験を流し コンテナとネットワークを消す
+IKEPASS_IT_KEEP=1 scripts/it-radius.sh  # 失敗の調査用にコンテナを残す (後で docker compose -f tests/integration/radius/compose.yaml down)
+```
+
+```mermaid
+flowchart LR
+  T[cargo test --ignored<br/>ikepass を同じプロセスで起動<br/>DB に端末を直接入れる] -->|TLS 18443| F
+  subgraph docker compose
+    F[FreeRADIUS 3.2.10<br/>contrib/freeradius そのまま]
+    E[eapol_test 2.12<br/>FreeRADIUS と同じネットワーク名前空間]
+  end
+  E -->|127.0.0.1:1812 EAP-MSCHAPv2| F
+  F -->|host.docker.internal:18443| T
+```
+
+- ikepass はホストで動かす。DB に端末と承認を直接入れて試せ (tests/support/seed.rs)、Linux 向けのビルドをコンテナでしない分 速い。FreeRADIUS からは本番と同じく TLS (`[internal_tls]`・試験用の CA) と Basic で届く
+- eapol_test は FreeRADIUS のネットワーク名前空間を共有し clients.conf の 127.0.0.1 のまま。strongSwan が同じホストにいる形と同じ
+- EAP の方式は PEAP ではなく EAP-MSCHAPv2 そのもの。strongSwan の eap-radius が端末の EAP をそのまま中継する形
+- FreeRADIUS のイメージは contrib/freeradius の 5 つのファイルをそのまま入れ 試験のために connect_uri と clients.conf の秘密だけを sed で変える
+- 各ケースの eapol_test のログと FreeRADIUS の -X の出力は target/it-radius/ に残る
+- 使うイメージ: `freeradius/freeradius-server:3.2.10` (公式)・`debian:trixie-slim` (eapol_test のビルド)。作るイメージ: `ikepass-it-freeradius:3.2.10`・`ikepass-it-eapol:2.12` (wpa_supplicant 2.12 を sha256 で確かめてビルド)
+
+| ケース | 期待 | 結果 |
+|---|---|---|
+| 承認済みの端末・正しい秘密 | Accept・Session-Timeout 約 32400・Class vg:staff・Acct-Interim-Interval 300・MPPE の鍵が一致 | PASS |
+| 秘密の誤り | Reject・理由 authentication_failed | PASS |
+| 失効した端末 | Reject・理由 revoked | PASS |
+| 承認の期限切れ | Reject・理由 no_approval | PASS |
+| 不明な利用者 | Reject・理由 unknown | PASS |
+| 資格情報の期限切れ | Reject・理由 expired | PASS |
+| 承認の残り 60 秒未満 (MSCHAPv2 は通り post-auth が 401) | Reject・理由 approval_too_short | PASS |
+| 更新した新端末の初回接続 | Accept・Class vg:contractor・旧端末が失効し旧端末は Reject | PASS |
+| accounting の Start・同じ Start・Interim・Stop (radclient) | 4 回とも Accounting-Response・セッション 1 行が User-Request で閉じる | PASS |
+| ikepass が準備前 (503) | Reject | PASS |
+| ikepass が停止 | Reject・accounting は応答なし | PASS |
+
+### 新しい crate
+
+なし (`hex`・`rcgen` は既存)。cargo deny は advisories / bans / licenses / sources とも ok。
