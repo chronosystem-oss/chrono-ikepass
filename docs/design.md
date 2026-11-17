@@ -1,7 +1,7 @@
-# vpn-gate 設計書 (初版)
+# ikepass 設計書 (初版)
 
 - 状態: 草案 v0.1
-- 名称: vpn-gate は仮称 (N-1)
+- 名称: ikepass は仮称 (N-1)
 - ライセンス: 未定 (N-2)。決まるまでリポジトリは非公開
 - 表記: 推測 = 一次資料で裏付けていない判断。要実機試験 = 実機で確かめるまで確定しない項目
 - 例示: ドメインは example.com (RFC 2606)、IP は RFC 5737 (192.0.2.0/24 ほか) と RFC 1918
@@ -12,7 +12,7 @@
 
 - MDM の無い中小組織が OS 標準の IKEv2 クライアントで安全に VPN を使えるようにする
 - 利用者はブラウザで既存の OIDC IdP にログインし 端末ごとに期限付きで VPN 利用を承認する
-- MFA は IdP の責務。vpn-gate は IdP の認証結果 (auth_time / acr / amr) を検証して使う
+- MFA は IdP の責務。ikepass は IdP の認証結果 (auth_time / acr / amr) を検証して使う
 - VPN ゲートウェイ (NAS) からは FreeRADIUS 経由で「承認が生きている端末だけ認証が通る」ように見える
 
 ### 1.2 対象
@@ -41,7 +41,7 @@
 | サーバー認証 | 公的 CA のサーバー証明書。PSK・クライアント証明書は使わない |
 | 承認単位 | 端末ごと。既定 9 時間 (設定可) |
 | 資格情報の期限 | 既定 180 日 (設定可) |
-| RADIUS 連携 | FreeRADIUS rlm_rest から vpn-gate の HTTP API を呼ぶ |
+| RADIUS 連携 | FreeRADIUS rlm_rest から ikepass の HTTP API を呼ぶ |
 | authorize の返却 | control:NT-Password (16 byte の NT ハッシュ)。Cleartext-Password は返さない |
 | 切断 | Session-Timeout + RFC 5176 Disconnect-Request (DAE) |
 | 権限分離 | IdP グループ → RADIUS Class → NAS がグループ別アドレスプールを割当 |
@@ -66,7 +66,7 @@ flowchart LR
   end
   subgraph Ctl[制御ホスト]
     FR[FreeRADIUS 3.2<br/>rlm_eap / rlm_mschap / rlm_rest]
-    VG[vpn-gate<br/>Rust 単一バイナリ]
+    VG[ikepass<br/>Rust 単一バイナリ]
     DB[(SQLite / PostgreSQL)]
   end
   N[メール / Webhook]
@@ -119,7 +119,7 @@ stateDiagram-v2
 sequenceDiagram
   autonumber
   actor U as 利用者 (対象端末のブラウザ)
-  participant VG as vpn-gate
+  participant VG as ikepass
   participant IdP as OIDC IdP
   participant N as 通知
   U->>VG: GET /devices/new
@@ -145,7 +145,7 @@ sequenceDiagram
 sequenceDiagram
   autonumber
   actor U as 利用者 (任意のブラウザ)
-  participant VG as vpn-gate
+  participant VG as ikepass
   participant IdP as OIDC IdP
   U->>VG: GET /devices
   VG->>IdP: 認可要求 (approval.max_age_secs により prompt=login / max_age)
@@ -167,7 +167,7 @@ sequenceDiagram
   participant C as 端末
   participant NAS as strongSwan
   participant FR as FreeRADIUS
-  participant VG as vpn-gate
+  participant VG as ikepass
   C->>NAS: IKE_SA_INIT
   C->>NAS: IKE_AUTH (IDi, AUTH なし = EAP 要求)
   NAS-->>C: IDr + サーバー証明書 + EAP-Request/Identity
@@ -205,7 +205,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   participant NAS as strongSwan
-  participant VG as vpn-gate
+  participant VG as ikepass
   participant C as 端末
   Note over NAS: Session-Timeout を IKE の認証寿命に設定 (RFC 4478 AUTH_LIFETIME)
   NAS-->>C: AUTH_LIFETIME 通知
@@ -224,7 +224,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   actor A as 利用者 / 管理者
-  participant VG as vpn-gate
+  participant VG as ikepass
   participant NAS as strongSwan
   participant N as 通知
   A->>VG: POST /devices/{id}/revoke
@@ -247,7 +247,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   actor U as 利用者
-  participant VG as vpn-gate
+  participant VG as ikepass
   U->>VG: POST /devices/{old}/rotate (fresh MFA)
   VG->>VG: 新端末 (replaces_device_id = old) を発行
   VG-->>U: 新しいプロファイル
@@ -503,9 +503,9 @@ pools {
 ```
 
 - 接続設定はまず先頭の rw-staff が選ばれ EAP 後の groups 照合で合わなければ別の設定へ切り替える動作を前提にしている (要実機試験)
-- 失敗時の代替案: 1 接続 + `pools = radius` で Framed-IP-Address を vpn-gate が払い出す (後続)
+- 失敗時の代替案: 1 接続 + `pools = radius` で Framed-IP-Address を ikepass が払い出す (後続)
 - Framed-Pool を strongSwan が解釈するかは未確認 (推測: 解釈しない)。v0.1 は Class を使う
-- プールごとのフィルタ (nftables など) は NAS 側の運用。vpn-gate は関与しない
+- プールごとのフィルタ (nftables など) は NAS 側の運用。ikepass は関与しない
 
 ### 3.7 参照
 
@@ -601,7 +601,7 @@ pools {
 | POST /api/v1/devices/{id}/revoke | JSON。Bearer トークン |
 | GET /api/v1/audit?since= | JSON。Bearer トークン |
 
-- 管理者 = IdP グループ (`admin_groups`) の所属者。管理 API のトークンは CLI (`vpn-gate admin token create`) で発行し SHA-256 で保存
+- 管理者 = IdP グループ (`admin_groups`) の所属者。管理 API のトークンは CLI (`ikepass admin token create`) で発行し SHA-256 で保存
 
 ### 4.5 エラー形式
 
@@ -754,7 +754,7 @@ erDiagram
 - 保存: AES-256-GCM。nonce 96 bit ランダム。AAD = `device_id || login_name || key_id`
 - 鍵の置き場: 設定の `crypto.keys` (環境変数) か 鍵ファイル (0400)。KMS は鍵ファイルを外部で復号して置く形で対応 (v0.1)
 - 鍵リング: `primary` で新規暗号化。旧鍵は復号だけに使う
-- 鍵の更新: `vpn-gate keys rotate --to <new_id>` が全行を再暗号化。完了後に旧鍵を外す
+- 鍵の更新: `ikepass keys rotate --to <new_id>` が全行を再暗号化。完了後に旧鍵を外す
 - NT ハッシュ・秘密・トークン・cookie は `secrecy` 型で扱い Debug / ログに出ない。使用後 zeroize
 - 失効・期限切れでは NT ハッシュの列を即時削除 (行と監査は残す)
 
@@ -791,7 +791,7 @@ class = "vg:contractor"
 
 ## 6. 設定と配置
 
-### 6.1 設定ファイル (/etc/vpn-gate/config.toml)
+### 6.1 設定ファイル (/etc/ikepass/config.toml)
 
 ```toml
 [server]
@@ -802,25 +802,25 @@ public_url = "https://vpn.example.com"
 default_locale = "ja"
 
 [tls]
-cert_file = "/etc/vpn-gate/tls/fullchain.pem"
-key_file = "/etc/vpn-gate/tls/privkey.pem"
+cert_file = "/etc/ikepass/tls/fullchain.pem"
+key_file = "/etc/ikepass/tls/privkey.pem"
 # リバースプロキシ配下なら mode = "proxy" と trusted_proxies
 
 [internal_tls]
-cert_file = "/etc/vpn-gate/tls/internal.pem"
-key_file = "/etc/vpn-gate/tls/internal.key"
+cert_file = "/etc/ikepass/tls/internal.pem"
+key_file = "/etc/ikepass/tls/internal.key"
 client_ca_file = ""  # 空なら mTLS なし
 
 [storage]
-url = "sqlite:///var/lib/vpn-gate/vpn-gate.db"
+url = "sqlite:///var/lib/ikepass/ikepass.db"
 
 [crypto]
 primary = "k2026a"
-key_file = "/etc/vpn-gate/keys.toml"  # { k2026a = "base64:..." }
+key_file = "/etc/ikepass/keys.toml"  # { k2026a = "base64:..." }
 
 [oidc]
 issuer = "https://idp.example.com/realms/example"
-client_id = "vpn-gate"
+client_id = "ikepass"
 client_secret_env = "VPNGATE_OIDC_CLIENT_SECRET"
 scopes = ["openid", "email", "profile", "groups"]
 groups_claim = "groups"
@@ -863,7 +863,7 @@ admin_emails = ["vpn-admin@example.com"]
 host = "smtp.example.com"
 port = 587
 starttls = true
-from = "vpn-gate@example.com"
+from = "ikepass@example.com"
 password_env = "VPNGATE_SMTP_PASSWORD"
 
 [[notify.webhook]]
@@ -872,8 +872,8 @@ secret_env = "VPNGATE_WEBHOOK_SECRET"
 
 [geo]
 enabled = false
-country_mmdb = "/var/lib/vpn-gate/geo/country.mmdb"
-asn_mmdb = "/var/lib/vpn-gate/geo/asn.mmdb"
+country_mmdb = "/var/lib/ikepass/geo/country.mmdb"
+asn_mmdb = "/var/lib/ikepass/geo/asn.mmdb"
 
 [retention]
 audit_days = 400
@@ -882,29 +882,29 @@ sessions_days = 90
 
 - 環境変数は `VPNGATE__POLICY__APPROVAL_HOURS=12` の形で上書き (区切り `__`)
 - 秘密は `*_env` で環境変数名を指す。設定ファイルに直書きしない
-- 起動時に設定を検証し 不正なら起動しない (`vpn-gate config check`)
+- 起動時に設定を検証し 不正なら起動しない (`ikepass config check`)
 
 ### 6.2 systemd
 
 ```ini
 [Unit]
-Description=vpn-gate
+Description=ikepass
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=notify
-ExecStart=/usr/bin/vpn-gate serve --config /etc/vpn-gate/config.toml
-EnvironmentFile=/etc/vpn-gate/env
-User=vpn-gate
-Group=vpn-gate
+ExecStart=/usr/bin/ikepass serve --config /etc/ikepass/config.toml
+EnvironmentFile=/etc/ikepass/env
+User=ikepass
+Group=ikepass
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-ReadWritePaths=/var/lib/vpn-gate
+ReadWritePaths=/var/lib/ikepass
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 SystemCallFilter=@system-service
 MemoryDenyWriteExecute=yes
@@ -918,13 +918,13 @@ WantedBy=multi-user.target
 
 ```yaml
 services:
-  vpn-gate:
-    image: ghcr.io/OWNER/vpn-gate:0.1.0
-    command: ["serve", "--config", "/etc/vpn-gate/config.toml"]
+  ikepass:
+    image: ghcr.io/OWNER/ikepass:0.1.0
+    command: ["serve", "--config", "/etc/ikepass/config.toml"]
     ports: ["443:443"]
     volumes:
-      - ./config:/etc/vpn-gate:ro
-      - data:/var/lib/vpn-gate
+      - ./config:/etc/ikepass:ro
+      - data:/var/lib/ikepass
     env_file: ./env
     read_only: true
     user: "65532:65532"
@@ -943,7 +943,7 @@ volumes:
 
 ### 6.4 TLS
 
-- public: 公的 CA (ACME) の証明書。vpn-gate 自身の ACME は後続。v0.1 は certbot 等の出力ファイルを読む + SIGHUP で再読込
+- public: 公的 CA (ACME) の証明書。ikepass 自身の ACME は後続。v0.1 は certbot 等の出力ファイルを読む + SIGHUP で再読込
 - TLS 1.2 / 1.3 のみ (RFC 9325)。rustls の既定スイート
 - IKE のサーバー証明書と Web の証明書は同じ FQDN で共用してよい。NAS 側の更新は NAS の運用
 - HSTS (max-age 1 年)、CSP `default-src 'self'`、Referrer-Policy no-referrer、受け取り画面は Cache-Control no-store
@@ -1148,7 +1148,7 @@ Remove-Variable secret
 | flag.raise | 種類 (承認時と接続時の国・ASN の差など) |
 | admin.config_reload | 差分の要約 |
 
-- 各行に `prev_hash` と `hash = SHA-256(prev_hash || 行)`。`vpn-gate audit verify` で改ざん検出
+- 各行に `prev_hash` と `hash = SHA-256(prev_hash || 行)`。`ikepass audit verify` で改ざん検出
 - 書き出し先: DB + 任意で JSON Lines を stdout / syslog
 
 ### 8.4 不一致の検知 (IP 束縛の代わり)
@@ -1233,7 +1233,7 @@ Remove-Variable secret
 | 管理者承認ワークフロー | 設定での ON/OFF のみ | 承認者の割当・期限・理由入力 |
 | SQLite | ○ | |
 | PostgreSQL | | ○ |
-| passkey での step-up (vpn-gate 側 WebAuthn) | | ○ |
+| passkey での step-up (ikepass 側 WebAuthn) | | ○ |
 | RADIUS サーバーの内蔵 | | ○ |
 | EAP-TLS 用の証明書発行 | | ○ |
 | ACME 内蔵 | | ○ |
@@ -1265,9 +1265,9 @@ gantt
 | 単体 | DAE パケットの組み立てと Authenticator 計算 | 固定ベクタ + radclient との突き合わせ |
 | 単体 | mobileconfig / ps1 の生成結果のスナップショット | insta |
 | API | OIDC をモック IdP (Keycloak コンテナ) で通す。CSRF・レート制限・冪等性 | reqwest + testcontainers |
-| 結合 (RADIUS) | FreeRADIUS + vpn-gate。EAP-MSCHAPv2 を eapol_test で流し Accept / Reject / Session-Timeout / Class を確認 | wpa_supplicant の eapol_test |
-| 結合 (IKE) | strongSwan (サーバー) + strongSwan (クライアント・eap-mschapv2) + FreeRADIUS + vpn-gate をコンテナで。接続・プール割当・Session-Timeout 後の再認証・DAE 切断 | docker compose |
-| 障害 | vpn-gate 停止・DB 読み取り専用・鍵なし → Reject (fail-closed) を確認 | 同上 |
+| 結合 (RADIUS) | FreeRADIUS + ikepass。EAP-MSCHAPv2 を eapol_test で流し Accept / Reject / Session-Timeout / Class を確認 | wpa_supplicant の eapol_test |
+| 結合 (IKE) | strongSwan (サーバー) + strongSwan (クライアント・eap-mschapv2) + FreeRADIUS + ikepass をコンテナで。接続・プール割当・Session-Timeout 後の再認証・DAE 切断 | docker compose |
+| 障害 | ikepass 停止・DB 読み取り専用・鍵なし → Reject (fail-closed) を確認 | 同上 |
 | 実機 | 下の表 | 手動 + 手順書 |
 
 実機の組み合わせ (要実機試験)。
@@ -1283,7 +1283,7 @@ gantt
 
 | ID | 問い | 案 |
 |---|---|---|
-| N-1 | 名称 | vpn-gate のまま / 別名 |
+| N-1 | 名称 | ikepass のまま / 別名 |
 | N-2 | ライセンスと公開時期 | Apache-2.0 / MIT / AGPL-3.0 / 非公開のまま |
 | N-3 | 承認の既定時間 | 9 時間 / グループごとに変える |
 | N-4 | 発行・承認時の再認証の既定 | 毎回 prompt=login / max_age 10 分 |

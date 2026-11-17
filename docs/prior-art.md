@@ -169,3 +169,5 @@
 出典
 - https://www.vpngate.net/en/about_overview.aspx
 - https://crates.io/crates/vpngate
+
+名前は ikepass に決めた (2026-11-17)。

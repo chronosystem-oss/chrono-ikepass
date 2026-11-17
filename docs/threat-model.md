@@ -1,4 +1,4 @@
-# vpn-gate 脅威モデル (初版)
+# ikepass 脅威モデル (初版)
 
 - 対象: design.md v0.1 の構成
 - 手法: STRIDE (S なりすまし / T 改ざん / R 否認 / I 情報漏えい / D サービス拒否 / E 権限昇格)
@@ -15,12 +15,12 @@ flowchart LR
   end
   IdP[(OIDC IdP<br/>信頼する。MFA の責務)]
   subgraph DMZ[公開面]
-    WEB[vpn-gate public :443]
+    WEB[ikepass public :443]
     NAS[strongSwan :500/4500]
   end
   subgraph Mgmt["管理網 / ループバック"]
     FR[FreeRADIUS]
-    INT[vpn-gate internal :8443]
+    INT[ikepass internal :8443]
     DAE[NAS DAE :3799]
     DB[(DB + 鍵ファイル)]
   end
@@ -41,8 +41,8 @@ flowchart LR
 | B2 端末 ↔ NAS | EAP-MSCHAPv2 | IKEv2 の暗号化 + サーバー証明書の検証 |
 | B3 NAS ↔ FreeRADIUS | EAP・MSK | 共有秘密 + Message-Authenticator 必須・ループバック or 管理網 |
 | B4 FreeRADIUS ↔ internal | NT ハッシュ | TLS + Basic (+ mTLS)・ループバック |
-| B5 vpn-gate ↔ NAS (DAE) | 切断要求 | DAE 専用の共有秘密・管理網 |
-| B6 vpn-gate ↔ IdP | ID トークン | TLS・PKCE・nonce・state |
+| B5 ikepass ↔ NAS (DAE) | 切断要求 | DAE 専用の共有秘密・管理網 |
+| B6 ikepass ↔ IdP | ID トークン | TLS・PKCE・nonce・state |
 
 ## 2. 資産
 
@@ -52,15 +52,15 @@ flowchart LR
 | A2 | 端末の秘密 (平文) | A1 の元 | 発行時の応答・端末のキーチェーン / 資格情報ストア |
 | A3 | 承認 (approvals) | 接続可否を決める | DB |
 | A4 | 暗号鍵 (crypto.keys) | A1 をすべて復号できる | 鍵ファイル / 環境変数 |
-| A5 | 内部 API トークン | 承認中の端末の A1 を取得できる | FreeRADIUS 設定・vpn-gate の環境変数 |
-| A6 | DAE の共有秘密 | 任意の端末を切断できる | vpn-gate・NAS |
+| A5 | 内部 API トークン | 承認中の端末の A1 を取得できる | FreeRADIUS 設定・ikepass の環境変数 |
+| A6 | DAE の共有秘密 | 任意の端末を切断できる | ikepass・NAS |
 | A7 | RADIUS の共有秘密 | NAS へのなりすまし・応答の偽造 | NAS・FreeRADIUS |
 | A8 | OIDC のトークンと Web セッション | 利用者として発行・承認できる | 認可コードは一時。ID トークンは検証後に破棄。セッションは DB |
 | A9 | 受け取り URL のトークン | A2 を 1 回だけ取得できる | DB (SHA-256)・利用者のブラウザ |
 | A10 | 監査ログ | 事後の追跡 | DB (+ 外部転送) |
 | A11 | 個人データ (氏名・メール・IP・位置) | プライバシー | DB・ログ |
 
-- vpn-gate は access token / refresh token を保存しない
+- ikepass は access token / refresh token を保存しない
 
 ## 3. 攻撃者
 
@@ -70,7 +70,7 @@ flowchart LR
 | T2 | 中継型フィッシング (AitM) | 偽サイトで IdP のログインと MFA を中継し セッションを奪う | フィッシング耐性のある認証器 (passkey) は中継できない |
 | T3 | 端末の窃盗犯 | 承認済みかもしれない端末を物理的に持つ | IdP の MFA |
 | T4 | 悪意ある内部者 | 利用者 / 管理者 / サーバー運用者のいずれか | 権限に応じて異なる |
-| T5 | NAS / FreeRADIUS の侵害 | そのホストで任意のコード実行 | vpn-gate の DB と鍵 (別ホストの場合) |
+| T5 | NAS / FreeRADIUS の侵害 | そのホストで任意のコード実行 | ikepass の DB と鍵 (別ホストの場合) |
 | T6 | 経路上の攻撃者 | 公衆 Wi-Fi など。偽の VPN サーバー・偽の Web | 正規 FQDN の証明書 |
 
 ## 4. STRIDE
@@ -81,7 +81,7 @@ flowchart LR
 |---|---|---|---|---|---|---|
 | public (Web UI) | セッション奪取 (T2) | CSRF | 発行の否認 | 秘密の受け取り画面の漏えい | ログイン連打 | 他人の端末操作 (IDOR) |
 | internal API | FreeRADIUS へのなりすまし | 応答の改ざん | - | A1 の取得 | 大量 authorize | - |
-| FreeRADIUS | NAS へのなりすまし (A7) | Access-Accept 偽造 (BlastRADIUS) | - | A1 がメモリに載る | vpn-gate 停止で全拒否 | - |
+| FreeRADIUS | NAS へのなりすまし (A7) | Access-Accept 偽造 (BlastRADIUS) | - | A1 がメモリに載る | ikepass 停止で全拒否 | - |
 | NAS (strongSwan) | 偽 VPN サーバー (T6) | - | - | EAP の中身が NAS で復号される | IKE の大量要求 | 他グループのプールを得る |
 | DAE | 偽の Disconnect | - | - | - | 全員切断 | - |
 | DB / 鍵 | - | 承認の行を直接追加 | 監査の改ざん | A1・A4 の窃取 | 破損 | - |
@@ -99,7 +99,7 @@ flowchart LR
 | BlastRADIUS (CVE-2024-3596) | FreeRADIUS 3.2.5 以上・`require_message_authenticator = yes`・ループバック / 管理網 | v0.1 |
 | 偽 VPN サーバー | プロファイルに RemoteIdentifier (FQDN) を固定。公的 CA の検証。CAA と CT 監視を推奨 | v0.1 (CT 監視は運用) |
 | 偽の Disconnect | DAE は管理網 / ループバックのみ・専用の長い秘密・Message-Authenticator | v0.1 |
-| グループの昇格 | Class は vpn-gate が IdP グループから決める。端末側の申告は使わない | v0.1 |
+| グループの昇格 | Class は ikepass が IdP グループから決める。端末側の申告は使わない | v0.1 |
 | 監査の改ざん | ハッシュ連鎖 + 外部転送 | v0.1 |
 | 承認の直接追加 (DB 改ざん) | 承認行に auth_time / acr を記録し 監査の行と突合 (`audit verify`) | v0.1 は検出のみ |
 
@@ -112,7 +112,7 @@ sequenceDiagram
   actor V as 利用者
   participant P as 偽サイト (AitM)
   participant IdP as IdP
-  participant VG as vpn-gate
+  participant VG as ikepass
   V->>P: 偽リンクを開く
   P->>IdP: ログイン + MFA を中継 (prompt=login も中継される)
   IdP-->>P: セッション
@@ -133,7 +133,7 @@ sequenceDiagram
 | 新しい端末の待機時間 (案) | 通知を見て取り消す時間を作る | 未決 (N-13) |
 | 承認のたびの再認証 | 攻撃者は毎日フィッシングをやり直す必要 | ON |
 
-- 最も効くのは IdP 側で passkey を必須にし acr で検証すること。vpn-gate 単体では中継を止められない
+- 最も効くのは IdP 側で passkey を必須にし acr で検証すること。ikepass 単体では中継を止められない
 
 ### P2 承認済みの端末の盗難
 
@@ -151,7 +151,7 @@ sequenceDiagram
 | 立場 | できること | 対策 | 残る危険 |
 |---|---|---|---|
 | 一般利用者 | 自分の端末の範囲だけ | 所有者検査・Class は IdP が決める | - |
-| vpn-gate 管理者 (UI) | 他人の端末の失効・許可 | 監査ログ・管理者操作の通知 | 失効による業務妨害 |
+| ikepass 管理者 (UI) | 他人の端末の失効・許可 | 監査ログ・管理者操作の通知 | 失効による業務妨害 |
 | サーバー運用者 (root) | DB と鍵を読み 承認行を偽造して他人として接続 | 鍵を別ファイル・別権限。監査のハッシュ連鎖と外部転送 | root には防げない (残存) |
 | IdP 管理者 | 利用者を作ってグループを付ける | IdP の監査 | IdP の信頼が前提 |
 
@@ -162,7 +162,7 @@ sequenceDiagram
   - authorize の呼び出しを監視し 接続を伴わない authorize の急増を警告 (後続)
 - NAS が侵害されると EAP-MSCHAPv2 の中身 (チャレンジと応答) が見える。MSCHAPv2 を解いて NT ハッシュを得られる (§7)
   - NAS が侵害された時点で VPN 自体が信頼できない。NT ハッシュの漏えいは 9 時間と 180 日の期限に縛られる
-- 対策: NAS・FreeRADIUS・vpn-gate を同じホストまたは管理網に置く。ホストの硬化と更新は運用
+- 対策: NAS・FreeRADIUS・ikepass を同じホストまたは管理網に置く。ホストの硬化と更新は運用
 
 ### P5 偽の VPN サーバー (T6)
 
@@ -176,25 +176,25 @@ sequenceDiagram
 | 対象 | 方法 | 対策 |
 |---|---|---|
 | public | ログイン・発行の連打 | レート制限・リバースプロキシ |
-| RADIUS | 存在しない利用者の大量 EAP | NAS 側の IKE の制限 (cookie・半開 SA 制限)。vpn-gate はロックアウトしない |
+| RADIUS | 存在しない利用者の大量 EAP | NAS 側の IKE の制限 (cookie・半開 SA 制限)。ikepass はロックアウトしない |
 | 特定利用者 | パスワードの誤りを繰り返しロックさせる | ロックアウトしない。警告だけ |
 | DAE | 偽の Disconnect | 管理網・秘密・Message-Authenticator |
-| vpn-gate 停止 | 落とす・DB を壊す | fail-closed (§6)・systemd の再起動・バックアップ |
+| ikepass 停止 | 落とす・DB を壊す | fail-closed (§6)・systemd の再起動・バックアップ |
 
 ## 6. fail-closed と非常時の入口
 
-- vpn-gate・DB・鍵のいずれかが使えないと FreeRADIUS は fail → Access-Reject。新規の接続はできない
+- ikepass・DB・鍵のいずれかが使えないと FreeRADIUS は fail → Access-Reject。新規の接続はできない
 - 既存のセッションは NAS 上で Session-Timeout まで続く (最大 9 時間)
 - 非常時の入口は文書で定め v0.1 では実装しない (N-8)
 
 | 案 | 内容 | 長所 | 短所 |
 |---|---|---|---|
-| E1 証明書認証の管理者接続 | strongSwan に RADIUS を通らない別接続 (クライアント証明書・管理者 2〜3 名) | vpn-gate に依存しない | 管理者端末だけ PKI が要る |
+| E1 証明書認証の管理者接続 | strongSwan に RADIUS を通らない別接続 (クライアント証明書・管理者 2〜3 名) | ikepass に依存しない | 管理者端末だけ PKI が要る |
 | E2 FreeRADIUS の静的利用者 | `files` に長いランダムの管理者用秘密。既定は無効。有効化は手作業 | 追加の道具が要らない | 無期限の資格情報が残る。承認の仕組みを迂回する |
 | E3 帯域外のみ | コンソール・管理網の踏み台・クラウドのシリアル | 攻撃面が増えない | 復旧に現地 / 別経路が要る |
 
 - 推奨は E1 + E3 (推測)。E2 を採るなら秘密を封筒で保管し 使用後に必ず入れ替え 監査に記録
-- 非常時の入口の利用は IdP と vpn-gate の監査とは別の記録 (NAS のログ) で追う
+- 非常時の入口の利用は IdP と ikepass の監査とは別の記録 (NAS のログ) で追う
 
 ## 7. IKEv2 の中の EAP-MSCHAPv2
 
@@ -235,7 +235,7 @@ sequenceDiagram
 | R4 | 塩なし NT ハッシュ (800-63B からの逸脱) | - | 中 | MSCHAPv2 の制約。ランダム 119 bit と暗号化で補う |
 | R5 | サーバー運用者 (root) による偽造 | 低 | 高 | root は防げない。監査の外部転送で事後に追う |
 | R6 | FreeRADIUS 侵害で承認中の端末の NT ハッシュが漏れる | 低 | 中 | 同居・管理網・期限で範囲を絞る |
-| R7 | vpn-gate 停止で新規の VPN が全滅 (fail-closed) | 中 | 中 | 意図した挙動。非常時の入口 (§6) と再起動で対処 |
+| R7 | ikepass 停止で新規の VPN が全滅 (fail-closed) | 中 | 中 | 意図した挙動。非常時の入口 (§6) と再起動で対処 |
 | R8 | IdP で無効化しても承認の期限まで接続が続く | 中 | 中 | v0.1 は IdP を問い合わせない。SCIM / 管理者失効で対処 (後続) |
 | R9 | Android のコピーで秘密がクリップボードに残る | 中 | 低 | Android 10 以降は背景アプリのクリップボード読み取りを制限 (推測: 機種差あり)。画面で消去を案内 |
 | R10 | 端末が AUTH_LIFETIME / DAE に応じず期限後も残る | 低 | 中 | NAS が IKE_SA を削除する。要実機試験 |
