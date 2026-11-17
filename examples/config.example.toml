@@ -45,15 +45,18 @@ issuer = "https://idp.example.com/realms/example"
 client_id = "ikepass"
 client_secret_env = "IKEPASS_OIDC_CLIENT_SECRET"
 scopes = ["openid", "email", "profile", "groups"]
-groups_claim = "groups"
-username_claim = "preferred_username"
+groups_claim = "groups"               # exact claim name, or a dotted path such as "realm_access.roles"
+username_claim = "preferred_username"  # falls back to the local part of "email"
 admin_groups = ["vpn-admins"]
+# ca_file = "/etc/ikepass/tls/idp-ca.pem"  # trust only this CA for the IdP (private PKI); default = system roots
 
 [vpn]
 domain = "vpn.example.com"
 server_address = "vpn.example.com"
 remote_identifier = "vpn.example.com"
 display_name = "Example VPN"
+on_demand = false                # Apple OnDemandEnabled (connect automatically)
+include_all_networks = false     # Apple IncludeAllNetworks (full tunnel)
 
 [policy]
 approval_hours = 9               # 1..=24

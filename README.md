@@ -1,6 +1,6 @@
 # ikepass
 
-M0 (骨組み) の段階。公開の前。設計は docs/design.md・脅威の分析は docs/threat-model.md・既存の調査は docs/prior-art.md・M0 で決めたことと先送りは docs/dev-notes.md。
+M1 (OIDC・端末発行・mobileconfig) の段階。公開の前。設計は docs/design.md・脅威の分析は docs/threat-model.md・既存の調査は docs/prior-art.md・各段階で決めたことと先送りは docs/dev-notes.md。
 
 ## 開発
 
@@ -20,16 +20,17 @@ cargo deny check                              # cargo-deny が入っていれば
 cp examples/config.example.toml ./config.toml   # 値を手元向けに直す (tls.mode = "proxy" なら証明書は要らない)
 printf 'k1 = "base64:%s"\n' "$(head -c32 /dev/urandom | base64)" > keys.toml && chmod 400 keys.toml
 export IKEPASS_RADIUS_TOKEN="$(head -c32 /dev/urandom | base64)"
+export IKEPASS_OIDC_CLIENT_SECRET='...'          # [oidc] を使うとき。IdP の redirect URI は <public_url>/oidc/callback
 
 cargo run -- config check --config ./config.toml   # 不正なら終了コード 78
 cargo run -- migrate --config ./config.toml
-cargo run -- serve --config ./config.toml          # SIGINT / SIGTERM で停止
+cargo run -- serve --config ./config.toml          # SIGINT / SIGTERM で停止・SIGHUP で TLS 証明書を読み直す
 cargo run -- gen-secret --count 3                  # 端末の秘密の形式の確認用
 ```
 
-| リスナー | 既定 | M0 の中身 |
+| リスナー | 既定 | M1 の中身 |
 |---|---|---|
-| public | 0.0.0.0:443 | `/` 仮の画面 (ja / en)・`/healthz`・`/readyz` |
+| public | 0.0.0.0:443 | `/` (ja / en)・`/login`・`/oidc/callback`・`/logout`・`/devices` 一式・`/p/{token}` 受け取り・`/healthz`・`/readyz` |
 | internal | 127.0.0.1:8443 | `/healthz` のみ。HTTP Basic (`radius.username` + `radius.token_env` の値) 必須。準備前は 503 |
 | metrics | 127.0.0.1:9464 | `/metrics` (Prometheus) |
 

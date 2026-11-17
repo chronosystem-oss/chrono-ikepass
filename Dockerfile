@@ -8,6 +8,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY migrations ./migrations
 COPY templates ./templates
+COPY static ./static
 RUN cargo build --release --locked --target x86_64-unknown-linux-musl \
  && mkdir -p /out/var/lib/ikepass \
  && cp target/x86_64-unknown-linux-musl/release/ikepass /out/ikepass
