@@ -633,7 +633,9 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
         .map(str::to_owned);
     let ended_short = wait_until("d-short SA gone", 130, || !has_sa("d-short"));
     let after_short = t0.elapsed().as_secs();
-    let ended_storm = wait_until("d-storm SA gone", 30, || !has_sa("d-storm"));
+    // Measured from t0, not from d-short's end: d-short can finish early and leave too little time.
+    let storm_wait = 115u64.saturating_sub(t0.elapsed().as_secs());
+    let ended_storm = wait_until("d-storm SA gone", storm_wait, || !has_sa("d-storm"));
     let after_storm = t0.elapsed().as_secs();
     let reason_short = last_reject_reason(&pool, &short.login).await;
     let reason_storm = last_reject_reason(&pool, &storm.login).await;
