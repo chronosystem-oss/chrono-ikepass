@@ -399,6 +399,38 @@ fn cli_config_check_and_gen_secret() {
     assert!(String::from_utf8_lossy(&version.stdout).starts_with("ikepass "));
 }
 
+/// S-3: a configuration without any `[[nas]]` is refused (exit 78), not accepted with a warning.
+#[test]
+fn cli_without_nas_exits_78() {
+    let bin = env!("CARGO_BIN_EXE_ikepass");
+    let env = Env::new();
+    let path = env.config(PROXY_TLS);
+    let toml = std::fs::read_to_string(&path).unwrap();
+    let cut = toml.find("[[nas]]").unwrap();
+    std::fs::write(&path, &toml[..cut]).unwrap();
+    let out = std::process::Command::new(bin)
+        .args(["config", "check", "--config", path.to_str().unwrap()])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("IKEPASS_RADIUS_TOKEN", TOKEN)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("at least one [[nas]] is required"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let serve = std::process::Command::new(bin)
+        .args(["serve", "--config", path.to_str().unwrap()])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("IKEPASS_RADIUS_TOKEN", TOKEN)
+        .output()
+        .unwrap();
+    assert_eq!(serve.status.code(), Some(78));
+}
+
 async fn presented_cert(addr: std::net::SocketAddr, root: &[u8]) -> Result<Vec<u8>, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots

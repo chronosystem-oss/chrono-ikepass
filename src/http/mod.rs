@@ -27,6 +27,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::config::Config;
 use crate::crypto::Keyring;
+use crate::dae::Dae;
 use crate::oidc::OidcClient;
 use crate::radius::RadiusState;
 use crate::telemetry::names;
@@ -48,6 +49,7 @@ pub struct Inner {
     pub oidc: Option<Arc<OidcClient>>,
     pub limits: RateLimits,
     pub radius: Arc<RadiusState>,
+    pub dae: Arc<Dae>,
 }
 
 impl AppState {

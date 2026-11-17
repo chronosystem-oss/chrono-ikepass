@@ -375,7 +375,7 @@ async fn post_auth_inner(
     let retired = retire_replaced(&mut tx, cfg, &row).await?;
     tx.commit().await?;
     if let Some(old) = retired {
-        crate::dae::on_device_revoked(old);
+        tracing::info!(device = %old, "rotation: the replaced device was revoked");
     }
     state.memo.forget(login);
     Ok(PostAuth::Accept {

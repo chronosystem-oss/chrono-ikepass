@@ -46,7 +46,7 @@ impl Limiter {
     }
 }
 
-/// The limits of design §4.6 that apply to M1 routes.
+/// The limits of design §4.6.
 #[derive(Debug)]
 pub struct RateLimits {
     /// `/login` and `/oidc/callback`, per client IP.
@@ -55,6 +55,8 @@ pub struct RateLimits {
     pub issue: Limiter,
     /// `GET /p/{token}`, per client IP.
     pub pickup: Limiter,
+    /// `POST /devices/{id}/approve`, per user.
+    pub approve: Limiter,
 }
 
 impl Default for RateLimits {
@@ -63,6 +65,7 @@ impl Default for RateLimits {
             login: Limiter::new(20, Duration::from_secs(60)),
             issue: Limiter::new(5, Duration::from_secs(3600)),
             pickup: Limiter::new(10, Duration::from_secs(60)),
+            approve: Limiter::new(30, Duration::from_secs(3600)),
         }
     }
 }

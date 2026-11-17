@@ -70,6 +70,9 @@ pub mod names {
     pub const SESSIONS_ACTIVE: &str = "ikepass_sessions_active";
     pub const FLAGS_TOTAL: &str = "ikepass_flags_total";
     pub const NOTIFY_FAILURES_TOTAL: &str = "ikepass_notify_failures_total";
+    // Added in M3.
+    pub const SCHEDULER_RUNS_TOTAL: &str = "ikepass_scheduler_runs_total";
+    pub const SCHEDULER_ACTIONS_TOTAL: &str = "ikepass_scheduler_actions_total";
 }
 
 fn describe_metrics() {
@@ -94,11 +97,16 @@ fn describe_metrics() {
         RADIUS_ACCOUNTING_TOTAL,
         "rlm_rest accounting requests by status and result"
     );
-    describe_counter!(DAE_TOTAL, "Disconnect-Request results");
+    describe_counter!(DAE_TOTAL, "Disconnect-Request results (ack, nak, timeout, error)");
     describe_gauge!(DEVICES, "Devices by status");
     describe_gauge!(APPROVALS_ACTIVE, "Approvals currently valid");
     describe_gauge!(SESSIONS_ACTIVE, "Open RADIUS sessions by NAS");
     describe_counter!(FLAGS_TOTAL, "Mismatch flags raised");
     describe_counter!(NOTIFY_FAILURES_TOTAL, "Notification delivery failures");
+    describe_counter!(SCHEDULER_RUNS_TOTAL, "Scheduler passes by result");
+    describe_counter!(
+        SCHEDULER_ACTIONS_TOTAL,
+        "Scheduler work done (device_expired, rotation_revoked, dae_queued, session_closed, purged)"
+    );
     metrics::gauge!(BUILD_INFO, "version" => env!("CARGO_PKG_VERSION")).set(1.0);
 }

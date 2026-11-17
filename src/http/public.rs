@@ -30,6 +30,8 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/devices/{id}", get(ui::detail))
         .route("/devices/{id}/rename", post(ui::rename))
         .route("/devices/{id}/revoke", post(ui::revoke))
+        .route("/devices/{id}/approve", post(ui::approve))
+        .route("/devices/{id}/approval/revoke", post(ui::revoke_approval))
         .route("/devices/{id}/rotate", post(ui::rotate))
         .route("/p/{token}", get(ui::pickup_page))
         .route("/p/{token}/profile.mobileconfig", get(ui::pickup_mobileconfig))

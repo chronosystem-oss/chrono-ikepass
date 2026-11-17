@@ -2,6 +2,7 @@
 //!
 //! See docs/design.md for the overall design.
 
+pub mod approvals;
 pub mod audit;
 pub mod cli;
 pub mod config;
@@ -14,6 +15,7 @@ pub mod oidc;
 pub mod outbox;
 pub mod profile;
 pub mod radius;
+pub mod scheduler;
 pub mod server;
 pub mod storage;
 pub mod telemetry;

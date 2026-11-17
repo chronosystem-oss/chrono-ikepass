@@ -184,6 +184,42 @@ fn class_map_rules() {
 }
 
 #[test]
+fn nas_is_required() {
+    let f = Fixture::new();
+    let base = f.base();
+    let without = &base[..base.find("[[nas]]").unwrap()];
+    let e = f.errors(without);
+    assert!(has(&e, "at least one [[nas]] is required"), "{e:?}");
+}
+
+#[test]
+fn scheduler_settings() {
+    let f = Fixture::new();
+    let s = f.load(&f.base()).unwrap();
+    assert_eq!(s.config.scheduler.interval_secs, 60);
+    assert_eq!(s.config.scheduler.expiry_grace_secs, 120);
+    let bad = format!(
+        "{}\n[scheduler]\ninterval_secs = 0\nexpiry_grace_secs = 7200\n",
+        f.base()
+    );
+    let e = f.errors(&bad);
+    assert!(has(&e, "scheduler.interval_secs = 0"), "{e:?}");
+    assert!(has(&e, "scheduler.expiry_grace_secs = 7200"), "{e:?}");
+    let loose = format!(
+        "{}\n[policy]\nissuance_max_age_secs = 900\napproval_max_age_secs = 300\n",
+        f.base()
+    );
+    let s = f.load(&loose).unwrap();
+    assert!(
+        s.warnings
+            .iter()
+            .any(|w| w.contains("issue_grants_approval has no effect")),
+        "{:?}",
+        s.warnings
+    );
+}
+
+#[test]
 fn nas_entries() {
     let f = Fixture::new();
     let toml = format!(

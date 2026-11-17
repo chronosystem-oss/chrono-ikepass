@@ -58,6 +58,12 @@ pub(crate) fn validate(c: &Config, r: &mut Report) {
     notify(&c.notify, r);
     geo(&c.geo, r);
     retention(&c.retention, r);
+    r.range("scheduler.interval_secs", c.scheduler.interval_secs, 1..=3600);
+    r.range(
+        "scheduler.expiry_grace_secs",
+        c.scheduler.expiry_grace_secs,
+        0..=3600,
+    );
     if c.log.level.trim().is_empty() {
         r.error("log.level must not be empty");
     }
@@ -230,6 +236,12 @@ fn policy(p: &PolicyConfig, r: &mut Report) {
     if p.acr_values.iter().any(|a| a.trim().is_empty()) {
         r.error("policy.acr_values must not contain empty values");
     }
+    if p.issue_grants_approval && !crate::approvals::issuance_covers_approval(p) {
+        r.warn(
+            "policy.issue_grants_approval has no effect: issuance_max_age_secs is looser than \
+             approval_max_age_secs, so devices are issued without an approval",
+        );
+    }
     if !p.default_class.is_empty() && !is_valid_class(&p.default_class) {
         r.error("policy.default_class must match [A-Za-z0-9:._-]{1,64}");
     }
@@ -273,8 +285,9 @@ fn radius(c: &RadiusConfig, r: &mut Report) {
 }
 
 fn nas(list: &[NasConfig], r: &mut Report) {
+    // S-3 (product owner): an empty list would accept every NAS and leave DAE without a target.
     if list.is_empty() {
-        r.warn("no [[nas]] configured: the internal API accepts requests from any NAS");
+        r.error("at least one [[nas]] is required (name, nas_identifier, dae_address, dae_secret_env)");
     }
     let mut names = BTreeSet::new();
     let mut ids = BTreeSet::new();

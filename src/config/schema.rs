@@ -36,6 +36,8 @@ pub struct Config {
     #[serde(default)]
     pub retention: RetentionConfig,
     #[serde(default)]
+    pub scheduler: SchedulerConfig,
+    #[serde(default)]
     pub log: LogConfig,
 }
 
@@ -393,6 +395,25 @@ impl Default for RetentionConfig {
             sessions_days: 90,
             devices_days: 400,
             approvals_days: 400,
+        }
+    }
+}
+
+/// Periodic jobs (design §2.7, §2.9, §5.5).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SchedulerConfig {
+    /// Seconds between passes.
+    pub interval_secs: u32,
+    /// An open session is disconnected (DAE) this long after its approval or credential ended.
+    pub expiry_grace_secs: u32,
+}
+
+impl Default for SchedulerConfig {
+    fn default() -> Self {
+        Self {
+            interval_secs: 60,
+            expiry_grace_secs: 120,
         }
     }
 }

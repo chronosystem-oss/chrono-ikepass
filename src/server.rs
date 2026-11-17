@@ -14,14 +14,14 @@ use axum_server::tls_rustls::RustlsConfig;
 use tokio::task::JoinSet;
 
 use crate::config::{Settings, TlsMode};
+use crate::dae::{self, Dae};
 use crate::http::{self, AppState, Inner, RateLimits, Readiness};
 use crate::oidc::OidcClient;
 use crate::radius::RadiusState;
-use crate::{storage, telemetry, tls};
+use crate::{scheduler, storage, telemetry, tls};
 
 const READINESS_INTERVAL: Duration = Duration::from_secs(5);
 const METRICS_UPKEEP_INTERVAL: Duration = Duration::from_secs(5);
-const HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(60);
 
 struct Bound {
     name: &'static str,
@@ -145,6 +145,7 @@ impl Server {
         };
 
         let radius = Arc::new(RadiusState::new(&keyring).context("preparing the internal API")?);
+        let dae = Arc::new(Dae::new(&config.nas, &secrets.dae));
         if config.geo.enabled {
             tracing::warn!("geo.enabled: GeoIP lookup is not implemented yet; mismatch flags stay off");
         }
@@ -158,6 +159,7 @@ impl Server {
             oidc,
             limits: RateLimits::default(),
             radius,
+            dae,
         });
         state
             .readiness
@@ -287,18 +289,17 @@ impl Server {
         }
         #[cfg(not(unix))]
         let _ = reloader;
-        {
-            let pool = state.pool.clone();
-            background.spawn(async move {
-                let mut tick = tokio::time::interval(HOUSEKEEPING_INTERVAL);
-                loop {
-                    tick.tick().await;
-                    if let Err(e) = storage::purge_expired(&pool).await {
-                        tracing::warn!(error = %e, "housekeeping failed");
-                    }
-                }
-            });
-        }
+        // DAE sending and the periodic jobs (which also purge short-lived rows).
+        background.spawn(dae::run_worker(
+            state.dae.clone(),
+            state.pool.clone(),
+            state.config.clone(),
+        ));
+        background.spawn(scheduler::run(
+            state.pool.clone(),
+            state.config.clone(),
+            state.dae.clone(),
+        ));
         {
             let metrics = state.metrics.clone();
             background.spawn(async move {

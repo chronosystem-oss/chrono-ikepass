@@ -21,7 +21,11 @@
 <td>{{ d.os_name }}</td>
 <td>{{ d.status }}</td>
 <td><code>{{ d.login_name }}</code></td>
-<td>{{ d.approval }}</td>
+<td>{% if let Some(left) = d.approval_left %}{{ d.approval }} <small>({{ t.remaining }} {{ left }})</small>{% else %}{{ t.not_approved }}{% endif %}
+{% if d.can_approve %}<form method="post" action="/devices/{{ d.id }}/approve" class="inline">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit">{% if d.approved %}{{ t.extend_approval }}{% else %}{{ t.approve }}{% endif %}</button>
+</form>{% endif %}</td>
 <td>{{ d.expires }}</td>
 <td><a href="/devices/{{ d.id }}">{{ t.details }}</a></td>
 </tr>

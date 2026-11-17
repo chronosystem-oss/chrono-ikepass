@@ -26,12 +26,14 @@ pub const FLOW_COOKIE: &str = "__Host-ikepass-flow";
 pub const SESSION_ABSOLUTE_MS: i64 = 8 * 3600 * 1000;
 /// Idle timeout. Not in the design; see docs/dev-notes.md (M1).
 pub const SESSION_IDLE_MS: i64 = 3600 * 1000;
-/// A step-up login allows issuance for this long.
+/// A step-up login allows issuance (or approval) for this long.
 pub const FRESH_WINDOW_MS: i64 = 10 * 60 * 1000;
 pub const FLOW_TTL_SECS: i64 = 600;
 const TOUCH_AFTER_MS: i64 = 60 * 1000;
 
 pub const PURPOSE_ISSUE: &str = "issue";
+/// Step-up before approving a device (design §2.5).
+pub const PURPOSE_APPROVE: &str = "approve";
 
 /// 32 random bytes, base64url.
 pub fn random_token() -> Result<String, AppError> {

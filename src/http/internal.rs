@@ -100,11 +100,15 @@ async fn post_auth(State(state): State<AppState>, body: Bytes) -> Response {
                     session_timeout,
                     class,
                     interim,
-                }) => json(serde_json::json!({
+                }) => {
+                    // A rotation may have queued a disconnect for the replaced device.
+                    state.dae.wake();
+                    json(serde_json::json!({
                     "reply:Session-Timeout": session_timeout,
                     "reply:Class": class,
                     "reply:Acct-Interim-Interval": interim,
-                })),
+                    }))
+                }
                 Ok(PostAuth::Reject(_)) => StatusCode::UNAUTHORIZED.into_response(),
                 Err(e) => server_error(EP, &e),
             }

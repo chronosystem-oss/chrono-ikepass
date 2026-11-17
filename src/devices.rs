@@ -11,9 +11,11 @@ use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
+use crate::approvals;
 use crate::audit::{self, Actor, Entry};
 use crate::config::{Config, NotifyEvent};
 use crate::crypto::{CryptoError, Keyring, Sealed, nonce_from_slice};
+use crate::dae::{self, Cause};
 use crate::domain::login::{LoginBase, LoginName};
 use crate::domain::nthash::NtHash;
 use crate::domain::secret::{DeviceSecret, generate_suffix};
@@ -307,41 +309,10 @@ pub async fn issue(
     )
     .await?;
 
-    if status == "active" && policy.issue_grants_approval {
-        let approval_until = (now + i64::from(policy.approval_hours) * 3_600_000).min(expires_at);
-        let approval_id = Uuid::now_v7();
-        let amr = serde_json::to_string(&ctx.amr).unwrap_or_else(|_| "[]".into());
-        sqlx::query(
-            "INSERT INTO approvals (id, device_id, created_at, expires_at, auth_time, acr, amr, vpn_class, ip) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        )
-        .bind(approval_id)
-        .bind(device_id)
-        .bind(now)
-        .bind(approval_until)
-        .bind(ctx.auth_time.map(|t| t * 1000))
-        .bind(&ctx.acr)
-        .bind(&amr)
-        .bind(&vpn_class)
-        .bind(&ctx.ip)
-        .execute(&mut *conn)
-        .await?;
-        audit::append(
-            conn,
-            &Entry::new(Actor::User, "approval.create", "ok")
-                .actor(user.id.to_string())
-                .target(device_id.to_string())
-                .ip(ctx.ip.clone())
-                .details(json!({
-                    "device_id": device_id.to_string(),
-                    "approval_id": approval_id.to_string(),
-                    "expires_at": approval_until,
-                    "auth_time": ctx.auth_time,
-                    "acr": ctx.acr,
-                    "vpn_class": vpn_class,
-                })),
-        )
-        .await?;
+    // Design §2.4: issuance may grant the first approval, but only when its step-up also
+    // satisfies the approval policy (otherwise the user approves separately).
+    if status == "active" && policy.issue_grants_approval && approvals::issuance_covers_approval(policy) {
+        approvals::grant(conn, cfg, ctx, device_id, expires_at, &vpn_class, now).await?;
     }
 
     let token = PickupToken::generate()?;
@@ -542,8 +513,9 @@ impl Revoker {
 }
 
 /// Revokes a device: status, crypto-shred of the NT hash and pending pickup payloads,
-/// end of every approval. Idempotent: returns false when it was already inactive.
-/// The caller triggers DAE after commit ([`crate::dae::on_device_revoked`]).
+/// end of every approval, and a queued Disconnect-Request for each open session.
+/// Idempotent: returns false when it was already inactive. The caller wakes the DAE
+/// worker after commit ([`crate::dae::Dae::wake`]).
 pub async fn revoke(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -597,6 +569,12 @@ pub async fn revoke_as(
     .bind(id)
     .execute(&mut *conn)
     .await?;
+    let cause = if reason.starts_with("rotat") {
+        Cause::Rotated
+    } else {
+        Cause::DeviceRevoked
+    };
+    let dae_queued = dae::enqueue_device(conn, id, cause).await?;
     audit::append(
         conn,
         &Entry {
@@ -617,6 +595,7 @@ pub async fn revoke_as(
             "login_name": login_name,
             "actor": by.label(),
             "reason": reason,
+            "dae_queued": dae_queued,
         })),
     )
     .await?;

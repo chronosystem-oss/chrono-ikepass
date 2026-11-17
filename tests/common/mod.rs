@@ -476,6 +476,12 @@ class = "vg:staff"
 idp_group = "contractors"
 class = "vg:contractor"
 
+[[nas]]
+name = "gw1"
+nas_identifier = "gw1"
+dae_address = "127.0.0.1:3799"
+dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
+
 [notify]
 notify_user_on = ["device_issued", "device_revoked"]
 notify_admin_on = []
@@ -492,6 +498,7 @@ notify_admin_on = []
         let env = EnvMap::from_pairs([
             ("IKEPASS_RADIUS_TOKEN", RADIUS_TOKEN),
             ("IKEPASS_OIDC_CLIENT_SECRET", CLIENT_SECRET),
+            ("IKEPASS_DAE_SECRET_GW1", "dae-secret-0123456789"),
         ]);
         let settings = Settings::load(&path, &env).unwrap();
         let srv = Server::prepare(settings).await.unwrap();

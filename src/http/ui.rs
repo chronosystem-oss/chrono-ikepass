@@ -1,4 +1,5 @@
-//! Signed-in user pages: device list, issuance, detail, rename, revoke, rotate, pickup (design §4.3).
+//! Signed-in user pages: device list, issuance, detail, rename, approve, revoke, rotate,
+//! pickup (design §4.3).
 
 use askama::Template;
 use axum::extract::{Path, State};
@@ -14,6 +15,7 @@ use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
 use super::i18n::{self, Ui};
 use super::session::{self, Authed, PURPOSE_ISSUE};
+use crate::approvals::{self, ApprovalError};
 use crate::devices::{self, Device, DeviceError, IssueRequest, PickupError, PickupStep};
 use crate::profile::{self, Format};
 use crate::storage::now_ms;
@@ -29,6 +31,16 @@ fn fmt_ms(ms: i64) -> String {
             t.minute()
         ),
         Err(_) => "-".into(),
+    }
+}
+
+/// Remaining time, rounded down to minutes: `8h 12m`, `45m`, `<1m`.
+fn fmt_left(ms: i64) -> String {
+    let mins = ms.max(0) / 60_000;
+    match (mins / 60, mins % 60) {
+        (0, 0) => "<1m".into(),
+        (0, m) => format!("{m}m"),
+        (h, m) => format!("{h}h {m:02}m"),
     }
 }
 
@@ -67,24 +79,30 @@ pub(super) struct DeviceView {
     created: String,
     expires: String,
     approval: String,
+    /// Time left on the approval, e.g. `8h 12m`.
+    approval_left: Option<String>,
+    approved: bool,
+    /// Active with a valid credential: may be (re-)approved.
+    can_approve: bool,
     live: bool,
     replaces: Option<Uuid>,
 }
 
 impl DeviceView {
-    fn new(t: &Ui, d: Device) -> Self {
+    fn new(t: &Ui, d: Device, now: i64) -> Self {
         let live = d.status == "active" || d.status == "pending_admin";
+        let can_approve = d.status == "active" && d.expires_at > now;
+        let until = d.approval_until.filter(|u| can_approve && *u > now);
         Self {
+            approval_left: until.map(|u| fmt_left(u - now)),
+            approved: until.is_some(),
+            can_approve,
             id: d.id,
             os_name: t.os_name(&d.os),
             status: t.status(&d.status),
             created: fmt_ms(d.created_at),
             expires: fmt_ms(d.expires_at),
-            approval: d
-                .approval_until
-                .filter(|_| live)
-                .map(fmt_ms)
-                .unwrap_or_else(|| t.none.into()),
+            approval: until.map(fmt_ms).unwrap_or_else(|| t.none.into()),
             label: d.label,
             login_name: d.login_name,
             live,
@@ -109,6 +127,7 @@ pub(super) async fn list(State(state): State<AppState>, auth: Authed) -> Result<
     let t = i18n::ui();
     let mut conn = state.pool.acquire().await?;
     let rows = devices::list(&mut conn, auth.user.id).await?;
+    let now = now_ms();
     let live = rows
         .iter()
         .filter(|d| d.status == "active" || d.status == "pending_admin")
@@ -120,7 +139,7 @@ pub(super) async fn list(State(state): State<AppState>, auth: Authed) -> Result<
         has_class: auth.user.vpn_class.is_some(),
         at_limit: live >= state.config.policy.max_devices_per_user as usize,
         any_live: live > 0,
-        devices: rows.into_iter().map(|d| DeviceView::new(t, d)).collect(),
+        devices: rows.into_iter().map(|d| DeviceView::new(t, d, now)).collect(),
     })
 }
 
@@ -229,14 +248,7 @@ async fn issue_common(
         .issue
         .check(&auth.user.id.to_string())
         .map_err(AppError::rate_limited)?;
-    let ctx = devices::Context {
-        user: &auth.user,
-        session_id: auth.session.id,
-        ip: auth.ip.clone(),
-        auth_time: auth.session.auth_time,
-        acr: auth.session.acr.clone(),
-        amr: auth.session.amr_list(),
-    };
+    let ctx = context(auth);
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let issued = devices::issue(&mut tx, &state.config, &state.keyring, &ctx, &req, key)
         .await
@@ -292,7 +304,7 @@ pub(super) async fn detail(
         t,
         signed_in: true,
         csrf: &auth.session.csrf_token,
-        d: DeviceView::new(t, d),
+        d: DeviceView::new(t, d, now_ms()),
         idempotency_key: Uuid::now_v7().to_string(),
     })
 }
@@ -341,7 +353,7 @@ pub(super) async fn revoke(
         .map_err(device_error)?;
     tx.commit().await?;
     if changed {
-        crate::dae::on_device_revoked(id);
+        state.dae.wake();
     }
     Ok(see_other("/devices"))
 }
@@ -358,8 +370,8 @@ pub(super) async fn revoke_all(
         .await
         .map_err(device_error)?;
     tx.commit().await?;
-    for id in ids {
-        crate::dae::on_device_revoked(id);
+    if !ids.is_empty() {
+        state.dae.wake();
     }
     Ok(see_other("/devices"))
 }
@@ -394,6 +406,76 @@ pub(super) async fn rotate(
         replaces: Some(id),
     };
     issue_common(&state, &auth, req, &key).await
+}
+
+fn approval_error(e: ApprovalError) -> AppError {
+    match e {
+        ApprovalError::NotFound => Code::DeviceNotFound.into(),
+        ApprovalError::NotActive => Code::DeviceNotActive.into(),
+        ApprovalError::NoVpnClass => Code::NoVpnClass.into(),
+        ApprovalError::Db(e) => AppError::internal(e),
+    }
+}
+
+fn context(auth: &Authed) -> devices::Context<'_> {
+    devices::Context {
+        user: &auth.user,
+        session_id: auth.session.id,
+        ip: auth.ip.clone(),
+        auth_time: auth.session.auth_time,
+        acr: auth.session.acr.clone(),
+        amr: auth.session.amr_list(),
+    }
+}
+
+/// Design §2.5: approves one device after a fresh sign-in (`approval_max_age_secs` /
+/// `acr_values`). Without one the browser is sent to sign in again and comes back here.
+pub(super) async fn approve(
+    State(state): State<AppState>,
+    auth: Authed,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(f): Form<RevokeForm>,
+) -> Result<Response, AppError> {
+    session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
+    if !approvals::session_may_approve(&auth.session, &state.config.policy, now_ms()) {
+        // The device must exist and be the caller's before sending them to the IdP.
+        owned(&state, &auth, id).await?;
+        let next = format!("/devices/{id}");
+        return Ok(see_other(&format!("/login?purpose=approve&next={next}")));
+    }
+    state
+        .limits
+        .approve
+        .check(&auth.user.id.to_string())
+        .map_err(AppError::rate_limited)?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let created = approvals::approve(&mut tx, &state.config, &context(&auth), id)
+        .await
+        .map_err(approval_error)?;
+    tx.commit().await?;
+    tracing::info!(device = %id, user = %auth.user.id, until = created.expires_at, "device approved");
+    Ok(see_other(&format!("/devices/{id}")))
+}
+
+/// Design §2.8: ends the approval and disconnects the device; the device stays active.
+pub(super) async fn revoke_approval(
+    State(state): State<AppState>,
+    auth: Authed,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(f): Form<RevokeForm>,
+) -> Result<Response, AppError> {
+    session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let ended = approvals::revoke(&mut tx, &context(&auth), id)
+        .await
+        .map_err(approval_error)?;
+    tx.commit().await?;
+    if ended > 0 {
+        state.dae.wake();
+    }
+    Ok(see_other(&format!("/devices/{id}")))
 }
 
 #[derive(Template)]
@@ -540,5 +622,13 @@ mod tests {
     fn time_format() {
         assert_eq!(fmt_ms(0), "1970-01-01 00:00 UTC");
         assert_eq!(fmt_ms(1_800_000_000_000), "2027-01-15 08:00 UTC");
+    }
+
+    #[test]
+    fn remaining_time() {
+        assert_eq!(fmt_left(-5), "<1m");
+        assert_eq!(fmt_left(59_999), "<1m");
+        assert_eq!(fmt_left(45 * 60_000 + 30_000), "45m");
+        assert_eq!(fmt_left((8 * 60 + 2) * 60_000), "8h 02m");
     }
 }

@@ -63,10 +63,10 @@ approval_hours = 9               # 1..=24
 credential_days = 180            # 1..=730
 rotation_grace_days = 7          # 0..=90, shorter than credential_days
 max_devices_per_user = 5         # 1..=20
-issue_grants_approval = true
+issue_grants_approval = true    # only when issuance re-authenticates at least as strictly as approval
 require_admin_approval = false
 issuance_max_age_secs = 0        # 0 = prompt=login
-approval_max_age_secs = 0
+approval_max_age_secs = 0        # 0 = prompt=login before POST /devices/{id}/approve
 acr_values = []                  # e.g. ["phr"]; IdP dependent
 default_class = ""               # empty = refuse issuance when no class_map rule matches
 
@@ -88,8 +88,8 @@ token_env = "IKEPASS_RADIUS_TOKEN"   # >= 32 characters
 username = "freeradius"
 acct_interim_secs = 300              # Acct-Interim-Interval on Access-Accept (60..=3600)
 
-# Requests must come from a listed NAS (NAS-Identifier, and NAS-IP-Address when set).
-# With no [[nas]] at all, any NAS is accepted (with a startup warning).
+# Required: at least one NAS. Requests must come from a listed NAS (NAS-Identifier, and
+# NAS-IP-Address when set); Disconnect-Requests (RFC 5176) go to its dae_address.
 [[nas]]
 name = "gw1"
 nas_identifier = "gw1"
@@ -123,6 +123,10 @@ audit_days = 400
 sessions_days = 90
 devices_days = 400
 approvals_days = 400
+
+[scheduler]
+interval_secs = 60               # 1..=3600
+expiry_grace_secs = 120          # DAE this long after an approval / credential ended (0..=3600)
 
 [log]
 format = "text"                  # text | json

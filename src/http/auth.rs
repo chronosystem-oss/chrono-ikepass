@@ -12,7 +12,7 @@ use subtle::ConstantTimeEq;
 use super::AppState;
 use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
-use super::session::{self, Authed, FLOW_COOKIE, PURPOSE_ISSUE, SESSION_COOKIE};
+use super::session::{self, Authed, FLOW_COOKIE, PURPOSE_APPROVE, PURPOSE_ISSUE, SESSION_COOKIE};
 use crate::audit::{self, Actor, Entry};
 use crate::oidc::{self, AuthRequest, Expect, OidcError};
 use crate::storage::now_ms;
@@ -50,24 +50,35 @@ pub(super) async fn login(
     let oidc = state.oidc.as_ref().ok_or(Code::Unavailable)?;
     oidc.refresh().await.map_err(oidc_unavailable)?;
 
-    let issue = q.purpose.as_deref() == Some(PURPOSE_ISSUE);
+    let purpose = match q.purpose.as_deref() {
+        Some(PURPOSE_ISSUE) => PURPOSE_ISSUE,
+        Some(PURPOSE_APPROVE) => PURPOSE_APPROVE,
+        _ => "login",
+    };
     let return_to = q
         .next
         .filter(|n| session::safe_return_path(n))
         .unwrap_or_else(|| {
-            if issue {
+            if purpose == PURPOSE_ISSUE {
                 "/devices/new".into()
             } else {
                 "/devices".into()
             }
         });
     let policy = &state.config.policy;
-    // Issuance re-authenticates: prompt=login, or max_age when configured (design §2.4).
-    let (prompt_login, max_age, acr_values) = if issue {
-        let max_age = (policy.issuance_max_age_secs > 0).then_some(policy.issuance_max_age_secs);
-        (max_age.is_none(), max_age, policy.acr_values.clone())
-    } else {
-        (false, None, Vec::new())
+    // Issuance and approval re-authenticate: prompt=login, or max_age when configured
+    // (design §2.4, §2.5).
+    let step_up_max_age = match purpose {
+        PURPOSE_ISSUE => Some(policy.issuance_max_age_secs),
+        PURPOSE_APPROVE => Some(policy.approval_max_age_secs),
+        _ => None,
+    };
+    let (prompt_login, max_age, acr_values) = match step_up_max_age {
+        Some(secs) => {
+            let max_age = (secs > 0).then_some(secs);
+            (max_age.is_none(), max_age, policy.acr_values.clone())
+        }
+        None => (false, None, Vec::new()),
     };
 
     let state_param = session::random_token()?;
@@ -81,7 +92,7 @@ pub(super) async fn login(
     .bind(session::sha256(&state_param).as_slice())
     .bind(&nonce)
     .bind(&verifier)
-    .bind(if issue { PURPOSE_ISSUE } else { "login" })
+    .bind(purpose)
     .bind(&return_to)
     .bind(max_age)
     .bind(prompt_login)
@@ -183,10 +194,10 @@ pub(super) async fn callback(
         audit_login_failure(&state, client_ip, "unknown_or_expired_state").await;
         return Err(AppError::new(Code::Csrf).with_action("/login"));
     };
-    let retry = if flow.purpose == PURPOSE_ISSUE {
-        "/login?purpose=issue"
-    } else {
-        "/login"
+    let retry = match flow.purpose.as_str() {
+        PURPOSE_ISSUE => "/login?purpose=issue",
+        PURPOSE_APPROVE => "/login?purpose=approve",
+        _ => "/login",
     };
     if let Some(err) = &q.error {
         audit_login_failure(
@@ -307,7 +318,11 @@ pub(super) async fn callback(
         session::delete_by_token(&mut tx, old).await?;
     }
     let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
-    let fresh = (flow.purpose == PURPOSE_ISSUE).then_some(PURPOSE_ISSUE);
+    let fresh = match flow.purpose.as_str() {
+        PURPOSE_ISSUE => Some(PURPOSE_ISSUE),
+        PURPOSE_APPROVE => Some(PURPOSE_APPROVE),
+        _ => None,
+    };
     let (session_id, token) = session::create(
         &mut tx,
         &session::NewSession {

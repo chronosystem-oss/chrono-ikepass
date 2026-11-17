@@ -9,23 +9,16 @@ use crate::config::NasConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Nas {
-    /// Configured entry name (or the presented identity when no `[[nas]]` is configured).
+    /// Configured entry name.
     Allowed(String),
     Denied,
 }
 
-/// - No `[[nas]]` entries: every NAS is accepted (a startup warning says so).
-/// - Otherwise `NAS-Identifier` must equal an entry's `nas_identifier`, and when that
+/// - Configuration refuses an empty list (S-3); an empty list here denies everything.
+/// - `NAS-Identifier` must equal an entry's `nas_identifier`, and when that
 ///   entry sets `nas_ip_address`, `NAS-IP-Address` must equal it too.
 /// - Without `NAS-Identifier`, only entries with a matching `nas_ip_address` qualify.
 pub fn identify(list: &[NasConfig], identifier: Option<&str>, ip: Option<IpAddr>) -> Nas {
-    if list.is_empty() {
-        let name = identifier
-            .map(str::to_owned)
-            .or_else(|| ip.map(|i| i.to_string()))
-            .unwrap_or_else(|| "unknown".into());
-        return Nas::Allowed(name);
-    }
     let found = match identifier {
         Some(id) => list
             .iter()
@@ -53,13 +46,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_list_accepts_any() {
-        assert_eq!(identify(&[], Some("gw9"), None), Nas::Allowed("gw9".into()));
+    fn empty_list_denies() {
+        assert_eq!(identify(&[], Some("gw9"), None), Nas::Denied);
         assert_eq!(
             identify(&[], None, Some("192.0.2.1".parse().unwrap())),
-            Nas::Allowed("192.0.2.1".into())
+            Nas::Denied
         );
-        assert_eq!(identify(&[], None, None), Nas::Allowed("unknown".into()));
+        assert_eq!(identify(&[], None, None), Nas::Denied);
     }
 
     #[test]
