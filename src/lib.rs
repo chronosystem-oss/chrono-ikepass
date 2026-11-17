@@ -13,6 +13,7 @@ pub mod http;
 pub mod oidc;
 pub mod outbox;
 pub mod profile;
+pub mod radius;
 pub mod server;
 pub mod storage;
 pub mod telemetry;

@@ -279,6 +279,8 @@ pub struct RadiusConfig {
     pub token_env: String,
     /// HTTP Basic user name used by rlm_rest.
     pub username: String,
+    /// `Acct-Interim-Interval` returned on Access-Accept (seconds).
+    pub acct_interim_secs: u32,
 }
 
 impl Default for RadiusConfig {
@@ -286,6 +288,7 @@ impl Default for RadiusConfig {
         Self {
             token_env: "IKEPASS_RADIUS_TOKEN".into(),
             username: "freeradius".into(),
+            acct_interim_secs: 300,
         }
     }
 }
@@ -295,6 +298,9 @@ impl Default for RadiusConfig {
 pub struct NasConfig {
     pub name: String,
     pub nas_identifier: String,
+    /// When set, `NAS-IP-Address` must also match.
+    #[serde(default)]
+    pub nas_ip_address: Option<IpAddr>,
     pub dae_address: SocketAddr,
     pub dae_secret_env: String,
 }

@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 use crate::config::{Settings, TlsMode};
 use crate::http::{self, AppState, Inner, RateLimits, Readiness};
 use crate::oidc::OidcClient;
+use crate::radius::RadiusState;
 use crate::{storage, telemetry, tls};
 
 const READINESS_INTERVAL: Duration = Duration::from_secs(5);
@@ -143,6 +144,10 @@ impl Server {
             None => None,
         };
 
+        let radius = Arc::new(RadiusState::new(&keyring).context("preparing the internal API")?);
+        if config.geo.enabled {
+            tracing::warn!("geo.enabled: GeoIP lookup is not implemented yet; mismatch flags stay off");
+        }
         let state = AppState::new(Inner {
             config: config.clone(),
             pool,
@@ -152,6 +157,7 @@ impl Server {
             metrics: telemetry::metrics_handle(),
             oidc,
             limits: RateLimits::default(),
+            radius,
         });
         state
             .readiness

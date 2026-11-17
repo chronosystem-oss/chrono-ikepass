@@ -524,6 +524,23 @@ pub async fn rename(
     Ok(())
 }
 
+/// Who revokes a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revoker {
+    User(Uuid),
+    /// ikepass itself, e.g. the replaced device after a rotation (design §2.9).
+    System,
+}
+
+impl Revoker {
+    fn label(self) -> String {
+        match self {
+            Revoker::User(id) => format!("user:{id}"),
+            Revoker::System => "system".into(),
+        }
+    }
+}
+
 /// Revokes a device: status, crypto-shred of the NT hash and pending pickup payloads,
 /// end of every approval. Idempotent: returns false when it was already inactive.
 /// The caller triggers DAE after commit ([`crate::dae::on_device_revoked`]).
@@ -533,6 +550,19 @@ pub async fn revoke(
     user: &User,
     id: Uuid,
     reason: &str,
+    ip: Option<String>,
+) -> Result<bool, DeviceError> {
+    revoke_as(conn, cfg, user, id, reason, Revoker::User(user.id), ip).await
+}
+
+/// [`revoke`] on behalf of `by`. `user` is the owner of the device.
+pub async fn revoke_as(
+    conn: &mut SqliteConnection,
+    cfg: &Config,
+    user: &User,
+    id: Uuid,
+    reason: &str,
+    by: Revoker,
     ip: Option<String>,
 ) -> Result<bool, DeviceError> {
     let now = now_ms();
@@ -552,7 +582,7 @@ pub async fn revoke(
     )
     .bind(id)
     .bind(now)
-    .bind(format!("user:{}", user.id))
+    .bind(by.label())
     .bind(reason)
     .execute(&mut *conn)
     .await?;
@@ -569,16 +599,25 @@ pub async fn revoke(
     .await?;
     audit::append(
         conn,
-        &Entry::new(Actor::User, "device.revoke", "ok")
-            .actor(user.id.to_string())
-            .target(id.to_string())
-            .ip(ip)
-            .details(json!({
-                "device_id": id.to_string(),
-                "login_name": login_name,
-                "actor": format!("user:{}", user.id),
-                "reason": reason,
-            })),
+        &Entry {
+            actor_type: match by {
+                Revoker::User(_) => Actor::User,
+                Revoker::System => Actor::System,
+            },
+            actor_id: match by {
+                Revoker::User(uid) => Some(uid.to_string()),
+                Revoker::System => None,
+            },
+            ..Entry::new(Actor::System, "device.revoke", "ok")
+        }
+        .target(id.to_string())
+        .ip(ip)
+        .details(json!({
+            "device_id": id.to_string(),
+            "login_name": login_name,
+            "actor": by.label(),
+            "reason": reason,
+        })),
     )
     .await?;
     let note = json!({

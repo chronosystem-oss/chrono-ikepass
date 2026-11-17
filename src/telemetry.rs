@@ -57,10 +57,13 @@ pub mod names {
     pub const READY: &str = "ikepass_ready";
     pub const HTTP_REQUESTS_TOTAL: &str = "ikepass_http_requests_total";
     pub const HTTP_REQUEST_SECONDS: &str = "ikepass_http_request_seconds";
-    // Design §8.1; recorded from M2 onwards.
+    // Design §8.1.
     pub const RADIUS_AUTHORIZE_TOTAL: &str = "ikepass_radius_authorize_total";
     pub const RADIUS_POSTAUTH_TOTAL: &str = "ikepass_radius_postauth_total";
     pub const RADIUS_REQUEST_SECONDS: &str = "ikepass_radius_request_seconds";
+    // Added in M2 (see docs/dev-notes.md).
+    pub const RADIUS_REJECTS_TOTAL: &str = "ikepass_radius_rejects_total";
+    pub const RADIUS_ACCOUNTING_TOTAL: &str = "ikepass_radius_accounting_total";
     pub const DAE_TOTAL: &str = "ikepass_dae_total";
     pub const DEVICES: &str = "ikepass_devices";
     pub const APPROVALS_ACTIVE: &str = "ikepass_approvals_active";
@@ -82,6 +85,14 @@ fn describe_metrics() {
         RADIUS_REQUEST_SECONDS,
         Unit::Seconds,
         "Internal RADIUS API latency"
+    );
+    describe_counter!(
+        RADIUS_REJECTS_TOTAL,
+        "Access-Rejects recorded by post-auth-reject, by reason"
+    );
+    describe_counter!(
+        RADIUS_ACCOUNTING_TOTAL,
+        "rlm_rest accounting requests by status and result"
     );
     describe_counter!(DAE_TOTAL, "Disconnect-Request results");
     describe_gauge!(DEVICES, "Devices by status");

@@ -269,9 +269,13 @@ fn radius(c: &RadiusConfig, r: &mut Report) {
     if c.username.is_empty() || c.username.contains(':') {
         r.error("radius.username must be non-empty and must not contain ':'");
     }
+    r.range("radius.acct_interim_secs", c.acct_interim_secs, 60..=3600);
 }
 
 fn nas(list: &[NasConfig], r: &mut Report) {
+    if list.is_empty() {
+        r.warn("no [[nas]] configured: the internal API accepts requests from any NAS");
+    }
     let mut names = BTreeSet::new();
     let mut ids = BTreeSet::new();
     for (i, n) in list.iter().enumerate() {

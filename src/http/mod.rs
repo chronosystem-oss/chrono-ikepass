@@ -28,6 +28,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::config::Config;
 use crate::crypto::Keyring;
 use crate::oidc::OidcClient;
+use crate::radius::RadiusState;
 use crate::telemetry::names;
 pub use ratelimit::RateLimits;
 pub use readiness::Readiness;
@@ -46,6 +47,7 @@ pub struct Inner {
     /// `None` when `[oidc]` is not configured (sign-in disabled).
     pub oidc: Option<Arc<OidcClient>>,
     pub limits: RateLimits,
+    pub radius: Arc<RadiusState>,
 }
 
 impl AppState {

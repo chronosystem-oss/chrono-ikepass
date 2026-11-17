@@ -1,27 +1,153 @@
-//! Internal listener for FreeRADIUS rlm_rest (design §4.2). M0 only serves `/healthz`.
+//! Internal listener for FreeRADIUS rlm_rest (design §4.2).
 //!
 //! Every request needs HTTP Basic with the shared token; while not ready the
-//! listener answers 503 so FreeRADIUS fails closed.
+//! listener answers 503 so FreeRADIUS fails closed. Any database or crypto error is a
+//! 500 (rlm_rest `fail`, so Access-Reject). Refusal reasons stay in the audit log.
+//!
+//! | endpoint | accept | refuse | rlm_rest |
+//! |---|---|---|---|
+//! | authorize | 200 `control:NT-Password` | 404 unknown user, 401 otherwise | notfound / reject |
+//! | post-auth | 200 Session-Timeout, Class, Acct-Interim-Interval | 401 | invalid (Reject) |
+//! | post-auth-reject | 204 | - | ok |
+//! | accounting | 204 | - | ok |
+//!
+//! A body that is not a JSON object is 400 (rlm_rest `invalid`).
+
+use std::time::Instant;
 
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use base64::Engine as _;
 use secrecy::ExposeSecret;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::AppState;
+use crate::radius::attrs::Attrs;
+use crate::radius::{self, Accounted, Authorized, PostAuth, RadiusError, Reason};
+use crate::telemetry::names;
+
+/// rlm_rest bodies are a few hundred bytes; EAP-Message adds at most a few KiB.
+const BODY_LIMIT: usize = 64 * 1024;
 
 pub(super) fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(super::public::healthz))
+        .route("/internal/v1/radius/authorize", post(authorize))
+        .route("/internal/v1/radius/post-auth", post(post_auth))
+        .route("/internal/v1/radius/post-auth-reject", post(post_auth_reject))
+        .route("/internal/v1/radius/accounting", post(accounting))
         .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(axum::middleware::from_fn_with_state(state.clone(), gate))
         .with_state(state)
+}
+
+fn timed(endpoint: &'static str, started: Instant) {
+    metrics::histogram!(names::RADIUS_REQUEST_SECONDS, "endpoint" => endpoint)
+        .record(started.elapsed().as_secs_f64());
+}
+
+fn parse(endpoint: &'static str, body: &[u8]) -> Result<Attrs, StatusCode> {
+    Attrs::parse(body).map_err(|e| {
+        tracing::warn!(endpoint, error = %e, "internal API: malformed rlm_rest body");
+        StatusCode::BAD_REQUEST
+    })
+}
+
+fn server_error(endpoint: &'static str, e: &RadiusError) -> Response {
+    tracing::error!(endpoint, error = %e, "internal API failed; answering 500 (FreeRADIUS rejects)");
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+fn json(body: serde_json::Value) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(body)).into_response()
+}
+
+async fn authorize(State(state): State<AppState>, body: Bytes) -> Response {
+    const EP: &str = "authorize";
+    let started = Instant::now();
+    let resp = match parse(EP, &body) {
+        Err(code) => code.into_response(),
+        Ok(a) => {
+            let req = radius::Request::from_attrs(&state.config, &a);
+            match radius::authorize(&state.pool, &state.config, &state.keyring, &state.radius, &req).await {
+                Ok(Authorized::Accept(nt)) => json(serde_json::json!({ "control:NT-Password": nt.as_str() })),
+                Ok(Authorized::Reject(Reason::Unknown)) => StatusCode::NOT_FOUND.into_response(),
+                Ok(Authorized::Reject(_)) => StatusCode::UNAUTHORIZED.into_response(),
+                Err(e) => server_error(EP, &e),
+            }
+        }
+    };
+    timed(EP, started);
+    resp
+}
+
+async fn post_auth(State(state): State<AppState>, body: Bytes) -> Response {
+    const EP: &str = "post-auth";
+    let started = Instant::now();
+    let resp = match parse(EP, &body) {
+        Err(code) => code.into_response(),
+        Ok(a) => {
+            let req = radius::Request::from_attrs(&state.config, &a);
+            match radius::post_auth(&state.pool, &state.config, &state.radius, &req).await {
+                Ok(PostAuth::Accept {
+                    session_timeout,
+                    class,
+                    interim,
+                }) => json(serde_json::json!({
+                    "reply:Session-Timeout": session_timeout,
+                    "reply:Class": class,
+                    "reply:Acct-Interim-Interval": interim,
+                })),
+                Ok(PostAuth::Reject(_)) => StatusCode::UNAUTHORIZED.into_response(),
+                Err(e) => server_error(EP, &e),
+            }
+        }
+    };
+    timed(EP, started);
+    resp
+}
+
+async fn post_auth_reject(State(state): State<AppState>, body: Bytes) -> Response {
+    const EP: &str = "post-auth-reject";
+    let started = Instant::now();
+    let resp = match parse(EP, &body) {
+        Err(code) => code.into_response(),
+        Ok(a) => {
+            let req = radius::Request::from_attrs(&state.config, &a);
+            match radius::post_auth_reject(&state.pool, &state.radius, &req).await {
+                Ok(_) => StatusCode::NO_CONTENT.into_response(),
+                Err(e) => server_error(EP, &e),
+            }
+        }
+    };
+    timed(EP, started);
+    resp
+}
+
+async fn accounting(State(state): State<AppState>, body: Bytes) -> Response {
+    const EP: &str = "accounting";
+    let started = Instant::now();
+    let resp = match parse(EP, &body) {
+        Err(code) => code.into_response(),
+        Ok(a) => {
+            let req = radius::Request::from_attrs(&state.config, &a);
+            match radius::accounting(&state.pool, &state.config, &state.radius, &req, &a).await {
+                Ok(Accounted::Recorded | Accounted::Duplicate | Accounted::Ignored(_)) => {
+                    StatusCode::NO_CONTENT.into_response()
+                }
+                Err(e) => server_error(EP, &e),
+            }
+        }
+    };
+    timed(EP, started);
+    resp
 }
 
 async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
