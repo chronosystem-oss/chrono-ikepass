@@ -64,6 +64,16 @@ pub(crate) fn validate(c: &Config, r: &mut Report) {
         c.scheduler.expiry_grace_secs,
         0..=3600,
     );
+    r.range("session.absolute_secs", c.session.absolute_secs, 300..=7 * 86400);
+    r.range(
+        "session.admin_absolute_secs",
+        c.session.admin_absolute_secs,
+        300..=7 * 86400,
+    );
+    r.range("session.idle_secs", c.session.idle_secs, 60..=7 * 86400);
+    if c.session.admin_absolute_secs > c.session.absolute_secs {
+        r.error("session.admin_absolute_secs must not exceed session.absolute_secs");
+    }
     if c.log.level.trim().is_empty() {
         r.error("log.level must not be empty");
     }

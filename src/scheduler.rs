@@ -73,7 +73,7 @@ pub async fn run_once(pool: &SqlitePool, cfg: &Config, now: i64) -> Result<Repor
         ..Report::default()
     };
     retention(pool, cfg, now, &mut r).await?;
-    if let Err(e) = storage::purge_expired(pool).await {
+    if let Err(e) = storage::purge_expired(pool, cfg.session.idle_secs).await {
         tracing::warn!(error = %e, "purging short-lived rows failed");
     }
     gauges(pool, now).await?;

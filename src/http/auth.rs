@@ -324,6 +324,7 @@ pub(super) async fn callback(
         PURPOSE_APPROVE => Some(PURPOSE_APPROVE),
         _ => None,
     };
+    let lifetime_ms = session::absolute_ms(&state.config.session, is_admin);
     let (session_id, token) = session::create(
         &mut tx,
         &session::NewSession {
@@ -336,6 +337,7 @@ pub(super) async fn callback(
             ip: client_ip.clone(),
             user_agent: ua,
         },
+        lifetime_ms,
     )
     .await?;
     audit::append(
@@ -363,7 +365,7 @@ pub(super) async fn callback(
     let h = resp.headers_mut();
     h.append(
         header::SET_COOKIE,
-        session::set_cookie(SESSION_COOKIE, &token, session::SESSION_ABSOLUTE_MS / 1000),
+        session::set_cookie(SESSION_COOKIE, &token, lifetime_ms / 1000),
     );
     h.append(header::SET_COOKIE, session::clear_cookie(FLOW_COOKIE));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

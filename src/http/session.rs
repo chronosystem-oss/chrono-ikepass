@@ -17,15 +17,12 @@ use uuid::Uuid;
 use super::AppState;
 use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
+use crate::config::SessionConfig;
 use crate::storage::now_ms;
 use crate::users::{self, User};
 
 pub const SESSION_COOKIE: &str = "__Host-ikepass-session";
 pub const FLOW_COOKIE: &str = "__Host-ikepass-flow";
-/// Absolute lifetime (design §4.3: 8 hours).
-pub const SESSION_ABSOLUTE_MS: i64 = 8 * 3600 * 1000;
-/// Idle timeout. Not in the design; see docs/dev-notes.md (M1).
-pub const SESSION_IDLE_MS: i64 = 3600 * 1000;
 /// A step-up login allows issuance (or approval) for this long.
 pub const FRESH_WINDOW_MS: i64 = 10 * 60 * 1000;
 pub const FLOW_TTL_SECS: i64 = 600;
@@ -117,8 +114,22 @@ pub struct NewSession<'a> {
     pub user_agent: Option<&'a str>,
 }
 
+/// Absolute lifetime for a new session: admins get the shorter `[session] admin_absolute_secs` (S-6).
+pub fn absolute_ms(cfg: &SessionConfig, is_admin: bool) -> i64 {
+    let secs = if is_admin {
+        cfg.admin_absolute_secs
+    } else {
+        cfg.absolute_secs
+    };
+    i64::from(secs) * 1000
+}
+
 /// Inserts a session and returns its id and the cookie token (only the hash is stored).
-pub async fn create(conn: &mut SqliteConnection, s: &NewSession<'_>) -> Result<(Uuid, String), AppError> {
+pub async fn create(
+    conn: &mut SqliteConnection,
+    s: &NewSession<'_>,
+    absolute_ms: i64,
+) -> Result<(Uuid, String), AppError> {
     let now = now_ms();
     let id = Uuid::now_v7();
     let token = random_token()?;
@@ -142,7 +153,7 @@ pub async fn create(conn: &mut SqliteConnection, s: &NewSession<'_>) -> Result<(
     .bind(&s.ip)
     .bind(ua)
     .bind(now)
-    .bind(now + SESSION_ABSOLUTE_MS)
+    .bind(now + absolute_ms)
     .execute(&mut *conn)
     .await?;
     Ok((id, token))
@@ -180,7 +191,8 @@ async fn load(state: &AppState, parts: &Parts) -> Result<Option<Authed>, AppErro
     let Some(session) = session else {
         return Ok(None);
     };
-    if session.expires_at <= now || session.last_seen_at + SESSION_IDLE_MS <= now {
+    let idle_ms = i64::from(state.config.session.idle_secs) * 1000;
+    if session.expires_at <= now || session.last_seen_at + idle_ms <= now {
         sqlx::query("DELETE FROM web_sessions WHERE id = ?1")
             .bind(session.id)
             .execute(&mut *conn)
@@ -358,6 +370,18 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
         assert!(verify_csrf(&h, &url, &s, "csrf-value").is_err());
+    }
+
+    #[test]
+    fn admin_sessions_are_shorter() {
+        let cfg = SessionConfig::default();
+        assert_eq!(absolute_ms(&cfg, false), 8 * 3600 * 1000);
+        assert_eq!(absolute_ms(&cfg, true), 3600 * 1000);
+        let cfg = SessionConfig {
+            admin_absolute_secs: 900,
+            ..SessionConfig::default()
+        };
+        assert_eq!(absolute_ms(&cfg, true), 900 * 1000);
     }
 
     #[test]

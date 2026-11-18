@@ -513,7 +513,7 @@ async fn session_idle_and_absolute_expiry() {
 
     // Idle timeout.
     sqlx::query("UPDATE web_sessions SET last_seen_at = last_seen_at - ?1")
-        .bind(ikepass::http::session::SESSION_IDLE_MS + 1000)
+        .bind(i64::from(app.state.config.session.idle_secs) * 1000 + 1000)
         .execute(&app.state.pool)
         .await
         .unwrap();
@@ -667,7 +667,9 @@ async fn pickup_token_expiry_session_binding_and_no_profile_os() {
     assert_eq!(html_code(&r), "E_TOKEN_EXPIRED");
     let r = app.get(&format!("{pickup}/profile.mobileconfig")).await;
     assert_eq!(html_code(&r), "E_TOKEN_EXPIRED");
-    ikepass::storage::purge_expired(&app.state.pool).await.unwrap();
+    ikepass::storage::purge_expired(&app.state.pool, 3600)
+        .await
+        .unwrap();
     let payloads: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM download_tokens WHERE payload_ct IS NOT NULL")
             .fetch_one(&app.state.pool)

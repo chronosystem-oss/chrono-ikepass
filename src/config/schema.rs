@@ -38,6 +38,8 @@ pub struct Config {
     #[serde(default)]
     pub scheduler: SchedulerConfig,
     #[serde(default)]
+    pub session: SessionConfig,
+    #[serde(default)]
     pub audit: AuditConfig,
     #[serde(default)]
     pub log: LogConfig,
@@ -458,6 +460,29 @@ impl Default for SchedulerConfig {
         Self {
             interval_secs: 60,
             expiry_grace_secs: 120,
+        }
+    }
+}
+
+/// Browser sign-in sessions (design §4.3).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SessionConfig {
+    /// Absolute lifetime of a non-admin session.
+    pub absolute_secs: u32,
+    /// Absolute lifetime of a session that signed in as an admin (S-6). Group membership is
+    /// read only at sign-in, so this bounds how long a removed admin keeps admin rights.
+    pub admin_absolute_secs: u32,
+    /// A session unused for this long ends.
+    pub idle_secs: u32,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            absolute_secs: 8 * 3600,
+            admin_absolute_secs: 3600,
+            idle_secs: 3600,
         }
     }
 }

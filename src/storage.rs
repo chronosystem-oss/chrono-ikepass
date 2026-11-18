@@ -91,10 +91,11 @@ pub async fn probe_write(pool: &SqlitePool) -> Result<(), StorageError> {
 }
 
 /// Removes expired short-lived rows and destroys unclaimed pickup payloads (design §5.5).
-pub async fn purge_expired(pool: &SqlitePool) -> Result<(), StorageError> {
+/// `session_idle_secs` is `[session] idle_secs`.
+pub async fn purge_expired(pool: &SqlitePool, session_idle_secs: u32) -> Result<(), StorageError> {
     let now = now_ms();
     let day = 86_400_000;
-    let idle = crate::http::session::SESSION_IDLE_MS;
+    let idle = i64::from(session_idle_secs) * 1000;
     sqlx::query("DELETE FROM oidc_flows WHERE expires_at <= ?1")
         .bind(now)
         .execute(pool)

@@ -220,6 +220,24 @@ fn scheduler_settings() {
 }
 
 #[test]
+fn session_settings() {
+    let f = Fixture::new();
+    let s = f.load(&f.base()).unwrap();
+    assert_eq!(s.config.session.absolute_secs, 8 * 3600);
+    assert_eq!(s.config.session.admin_absolute_secs, 3600);
+    assert_eq!(s.config.session.idle_secs, 3600);
+    let bad = format!(
+        "{}\n[session]\nabsolute_secs = 1800\nadmin_absolute_secs = 3600\nidle_secs = 10\n",
+        f.base()
+    );
+    let e = f.errors(&bad);
+    assert!(has(&e, "session.admin_absolute_secs must not exceed"), "{e:?}");
+    assert!(has(&e, "session.idle_secs = 10"), "{e:?}");
+    let e = f.errors(&format!("{}\n[session]\nadmin_absolute_secs = 0\n", f.base()));
+    assert!(has(&e, "session.admin_absolute_secs = 0"), "{e:?}");
+}
+
+#[test]
 fn nas_entries() {
     let f = Fixture::new();
     let toml = format!(
