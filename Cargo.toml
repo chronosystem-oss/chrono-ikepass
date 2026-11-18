@@ -89,7 +89,8 @@ FreeRADIUS asks ikepass over rlm_rest whether a device is approved; the VPN gate
 and the operating systems' built-in IKEv2 clients do the rest."""
 section = "net"
 priority = "optional"
-depends = ""
+# Static binary: no shared libraries. passwd provides useradd for the postinst fallback.
+depends = "passwd"
 recommends = "freeradius (>= 3.2.5), freeradius-rest"
 suggests = "strongswan-swanctl, charon-systemd"
 conf-files = ["/etc/ikepass/config.toml"]
@@ -116,6 +117,7 @@ assets = [
 summary = "Per-device, time-limited IKEv2 VPN approval via OIDC"
 license = "MIT OR Apache-2.0"
 url = "https://github.com/OWNER/ikepass"
+auto-req = "no"
 post_install_script = "packaging/rpm/post.sh"
 pre_uninstall_script = "packaging/rpm/preun.sh"
 post_uninstall_script = "packaging/rpm/postun.sh"

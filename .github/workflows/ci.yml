@@ -4,9 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -33,11 +38,21 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
 
   test:
+    name: test (${{ matrix.toolchain }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.95 = rust-version in Cargo.toml (MSRV).
+        toolchain: [stable, "1.95"]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.toolchain }}
       - run: cargo test --locked
 
   deny:
@@ -48,20 +63,93 @@ jobs:
         with:
           command: check
 
-  musl:
-    # Optional: static binary for packaging. Does not gate merges.
+  audit:
     runs-on: ubuntu-latest
-    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Exceptions live in .cargo/audit.toml (the same as deny.toml).
+      - run: cargo audit
+
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --locked --release --target x86_64-unknown-linux-musl
-      - run: file target/x86_64-unknown-linux-musl/release/ikepass
+        with:
+          key: ${{ matrix.target }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - run: pip install ziglang
+      - run: cargo zigbuild --locked --release --target ${{ matrix.target }}
+      - run: file target/${{ matrix.target }}/release/ikepass
+      - name: Smoke test (x86_64 runs on the runner)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          bin=target/${{ matrix.target }}/release/ikepass
+          "$bin" version
+          # The example needs keys and secrets that do not exist here: expect EX_CONFIG.
+          set +e
+          "$bin" config check --config examples/config.example.toml
+          test $? -eq 78
       - uses: actions/upload-artifact@v4
         with:
-          name: ikepass-x86_64-unknown-linux-musl
-          path: target/x86_64-unknown-linux-musl/release/ikepass
+          name: ikepass-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/ikepass
+          retention-days: 7
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ikepass:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test (/healthz, /readyz, HEALTHCHECK)
+        run: scripts/container-smoke.sh ikepass:ci
+
+  it-radius:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/it-radius.sh
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: it-radius-logs
+          path: target/it-radius/
+          retention-days: 7
+
+  it-ike:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # charon uses kernel IPsec (kernel-netlink); the containers cannot load modules.
+      - run: sudo modprobe -a xfrm_user xfrm_algo esp4 esp6 xfrm4_tunnel
+      - run: scripts/it-ike.sh
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: it-ike-logs
+          path: target/it-ike/
+          retention-days: 7

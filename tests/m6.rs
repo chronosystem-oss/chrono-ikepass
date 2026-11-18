@@ -170,6 +170,8 @@ async fn security_headers_on_every_public_response() {
         let r = app.get(&path).await;
         assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.text());
         assert_security_headers(&path, &r);
+        // Pages with secrets or personal data are never cached (design §6.4).
+        assert_eq!(r.headers["cache-control"], "no-store", "{path}");
     }
     let r = app.get(&pickup).await;
     assert_security_headers("used pickup", &r);

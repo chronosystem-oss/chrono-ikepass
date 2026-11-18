@@ -1,4 +1,6 @@
 systemd-sysusers /usr/lib/sysusers.d/ikepass.conf || :
+getent passwd ikepass >/dev/null || useradd --system --user-group --home-dir /var/lib/ikepass \
+    --no-create-home --shell /usr/sbin/nologin ikepass || :
 chgrp ikepass /etc/ikepass /etc/ikepass/config.toml || :
 chmod 0750 /etc/ikepass || :
 chmod 0640 /etc/ikepass/config.toml || :

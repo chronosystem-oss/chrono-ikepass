@@ -1,54 +1,97 @@
 # ikepass
 
-M4 (Windows のスクリプト・Android のコピー画面・ja / en の切り替え) の段階。公開の前。設計は docs/design.md・脅威の分析は docs/threat-model.md・既存の調査は docs/prior-art.md・各段階で決めたことと先送りは docs/dev-notes.md。
+Per-device, time-limited VPN access for the operating systems' built-in IKEv2 clients,
+approved through your existing OpenID Connect login. No MDM, no client app, no PKI for devices.
 
-## 開発
+**Status: pre-release (v0.1.0 in preparation).** The server side is tested end to end with
+FreeRADIUS and strongSwan in containers; tests on real devices are pending
+(docs/real-device-tests.md). Not yet recommended for production.
 
-必要なもの: Rust 1.95 以上 (stable)。C コンパイラ (同梱の SQLite と ring のビルドに使う)。OpenSSL は使わない。
+## Features
 
-```sh
-cargo build                                   # ビルド
-cargo test                                    # 単体 + 結合 (一時ディレクトリの SQLite と空きポートで起動)
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo deny check                              # cargo-deny が入っていれば。設定は deny.toml
-scripts/it-radius.sh                          # RADIUS の結合試験 (Docker が要る。cargo test だけでは動かない)
-scripts/it-ike.sh                             # IKE の結合試験 (strongSwan 2 台 + FreeRADIUS。約 2 分)
+- Users sign in with your IdP (Keycloak, Microsoft Entra ID, Okta, Google via a broker, any OIDC
+  provider) and add each device once; MFA stays with the IdP
+- Each device gets its own random credential, delivered once as an Apple `.mobileconfig`, a
+  PowerShell script for Windows (no administrator rights) or an Android copy screen
+- A device connects only while approved: an approval is per device and time-limited (9 hours by
+  default) and needs a fresh sign-in
+- Revocation and approval end disconnect immediately (RFC 5176 Disconnect-Request)
+- IdP groups map to RADIUS Class, so the gateway can assign group-specific address pools
+- Fail-closed: if ikepass is down, new VPN logins are rejected
+- Email and signed webhook notifications (new device, revocation, expiry reminders, admin events)
+- Admin UI and API, hash-chained audit log with export and verification, Prometheus metrics
+- English and Japanese UI
+- One static binary (Rust, rustls, SQLite); container image, .deb / .rpm, hardened systemd unit
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph user [User]
+    browser[Browser]
+    device[Device<br/>built-in IKEv2 client]
+  end
+  idp[OIDC identity provider]
+  subgraph host [VPN host]
+    ikepass[ikepass]
+    fr[FreeRADIUS<br/>rlm_rest]
+    swan[strongSwan<br/>eap-radius]
+  end
+  browser -- 1. sign in, add device, approve --> ikepass
+  ikepass -- OIDC --> idp
+  device -- 2. IKEv2 + EAP-MSCHAPv2 --> swan
+  swan -- RADIUS --> fr
+  fr -- 3. is this device approved? --> ikepass
+  ikepass -- 4. Disconnect-Request on revoke / expiry --> swan
 ```
 
-手元で動かす。
+1. The user signs in and adds a device; ikepass creates a login name such as
+   `alice+k7mq@vpn.example.com` and a random password and hands them over once
+2. The device connects with the OS's IKEv2 client; the gateway relays EAP-MSCHAPv2 to FreeRADIUS
+3. FreeRADIUS asks ikepass: the NT hash is returned only for an active device with a valid
+   approval; the Access-Accept carries Session-Timeout = the approval's remaining time and Class
+4. When the approval ends or the device is revoked, ikepass disconnects the session
+
+The VPN server itself (IKE, ESP, routing, firewall) stays with the gateway; ikepass decides only
+who may connect and for how long. See docs/design.md for the full design and
+docs/threat-model.md for the security analysis.
+
+## Quick start
+
+On a Linux host with a public name `vpn.example.com`, its certificate, FreeRADIUS 3.2.5+ and
+strongSwan:
 
 ```sh
-cp examples/config.example.toml ./config.toml   # 値を手元向けに直す (tls.mode = "proxy" なら証明書は要らない)
-printf 'k1 = "base64:%s"\n' "$(head -c32 /dev/urandom | base64)" > keys.toml && chmod 400 keys.toml
-export IKEPASS_RADIUS_TOKEN="$(head -c32 /dev/urandom | base64)"
-export IKEPASS_DAE_SECRET_GW1="$(head -c24 /dev/urandom | base64)"   # [[nas]] は 1 つ以上必須
-export IKEPASS_OIDC_CLIENT_SECRET='...'          # [oidc] を使うとき。IdP の redirect URI は <public_url>/oidc/callback
-
-cargo run -- config check --config ./config.toml   # 不正なら終了コード 78
-cargo run -- migrate --config ./config.toml
-cargo run -- serve --config ./config.toml          # SIGINT / SIGTERM で停止・SIGHUP で TLS 証明書と GeoIP の MMDB を読み直す
-cargo run -- gen-secret --count 3                  # 端末の秘密の形式の確認用
-cargo run -- admin token create --name siem --config ./config.toml   # 管理 API のトークン (1 回だけ表示)
-cargo run -- admin token list --config ./config.toml
-cargo run -- admin token revoke siem --config ./config.toml
-cargo run -- audit verify --config ./config.toml   # ハッシュ連鎖と端末・承認の突合。壊れていれば終了コード 1
-cargo run -- audit export --since 0 --config ./config.toml   # JSON Lines
+sudo apt install ./ikepass_0.1.0-1_amd64.deb      # or the static binary / container image
+sudoedit /etc/ikepass/config.toml                  # public_url, [oidc], [vpn], [[class_map]], [[nas]]
+printf 'k1 = "base64:%s"\n' "$(head -c32 /dev/urandom | base64)" \
+  | sudo install -m 0400 -o ikepass -g ikepass /dev/stdin /etc/ikepass/keys.toml
+sudo install -m 0600 /dev/null /etc/ikepass/env    # IKEPASS_RADIUS_TOKEN, IKEPASS_OIDC_CLIENT_SECRET, IKEPASS_DAE_SECRET_GW1
+sudo -u ikepass sh -c 'set -a; . /etc/ikepass/env; ikepass config check'
+sudo systemctl enable --now ikepass
 ```
 
-`admin` と `audit` は DB だけを開く (秘密の環境変数は要らない)。
+Then set up FreeRADIUS and strongSwan from `/usr/share/ikepass/contrib/`. The full walkthrough,
+including IdP examples, is docs/install.md.
 
-| リスナー | 既定 | M5 の中身 |
-|---|---|---|
-| public | 0.0.0.0:443 | `/` (ja / en)・`/login`・`/oidc/callback`・`/logout`・`/devices` 一式 (承認・承認の取り消し・発行の確認 `/devices/{id}/review` を含む)・`/p/{token}` 受け取り (OS 別の手順・`profile.mobileconfig`・`install.ps1`・Android のコピー画面)・`POST /lang` (ja / en の切り替え)・`/admin/*` (管理画面: 全端末・許可 / 却下・失効・接続中のセッションと切断・監査ログと CSV・設定の表示。`oidc.admin_groups` の所属者だけ)・`/api/v1/*` (管理 API。Bearer トークン)・`/healthz`・`/readyz` |
-| internal | 127.0.0.1:8443 | `/internal/v1/radius/{authorize,post-auth,post-auth-reject,accounting}`・`/healthz`。HTTP Basic (`radius.username` + `radius.token_env` の値) 必須。準備前は 503 |
-| metrics | 127.0.0.1:9464 | `/metrics` (Prometheus) |
+| Document | For |
+|---|---|
+| docs/install.md | Installation, configuration, IdP / FreeRADIUS / strongSwan set-up, TLS, backups, upgrades, troubleshooting |
+| docs/operations.md | Monitoring and alerts, audit, retention, key and secret rotation, incidents |
+| docs/user-guide.md | End users: adding, approving and connecting a device on each OS |
+| docs/real-device-tests.md | The real-device test plan for each OS |
+| docs/design.md, docs/threat-model.md, docs/dev-notes.md, docs/prior-art.md | Design, threat model, implementation notes, survey of existing tools (Japanese) |
+| CONTRIBUTING.md, SECURITY.md, CHANGELOG.md | Development, vulnerability reports, changes |
 
-- 設定ファイルは `--config`・`IKEPASS_CONFIG`・`/etc/ikepass/config.toml` の順で決まる
-- 個々の値は `IKEPASS__POLICY__APPROVAL_HOURS=12` の形で上書きできる
-- 秘密は設定ファイルに書かず `*_env` が指す環境変数に置く
-- 配置用の雛形: packaging/ikepass.service (systemd)・Dockerfile (distroless static)・contrib/freeradius/ (FreeRADIUS 3.2 の設定)・contrib/strongswan/ (strongSwan の eap-radius と swanctl)
-- 背景の処理: DAE の送信 (RFC 5176)・通知の送信 (メール / 署名付き Webhook・24 時間の再送)・60 秒ごとのスケジューラ (期限切れ・更新の猶予・期限後の切断・Interim の途絶・保持期間・期限 14 日前 / 3 日前の案内)・監査の JSON Lines 出力 (`[audit] export`)
+## Requirements
+
+| Component | Version |
+|---|---|
+| Linux | x86_64 or aarch64 (static musl binary) |
+| FreeRADIUS | 3.2.5 or later with rlm_rest |
+| VPN gateway | strongSwan 5.9+ (tested with 6.0.1) or another IKEv2 gateway with EAP-RADIUS and RFC 5176 |
+| Devices | iOS / iPadOS / macOS, Windows 10 / 11, Android 11+ built-in IKEv2 clients (real-device tests pending) |
+| Building | Rust 1.95+, a C compiler |
 
 ## License
 

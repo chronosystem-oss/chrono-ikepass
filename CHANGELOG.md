@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - unreleased
+
+First release.
+
+### Added
+
+- Browser sign-in with any OpenID Connect provider (authorization code + PKCE, `prompt=login` /
+  `max_age` / `acr_values` re-authentication before issuing or approving a device)
+- Per-device credentials (random 24-character secret, stored as an AES-256-GCM encrypted NT hash)
+  with a one-time, session-bound, 10-minute pickup page
+- Per-device, time-limited approvals (default 9 hours) and credential lifetimes (default 180 days),
+  renewal with automatic retirement of the old credential
+- Device settings: Apple `.mobileconfig` (iOS, iPadOS, macOS), a PowerShell script for Windows 10/11
+  without administrator rights (with or without the embedded password), and an Android copy screen
+- FreeRADIUS `rlm_rest` API (authorize, post-auth, post-auth-reject, accounting) with
+  Session-Timeout, Class (IdP group → address pool) and Acct-Interim-Interval
+- RFC 5176 Disconnect-Request (DAE) on revocation, on approval end and from the admin UI
+- Scheduler: expiry, post-expiry disconnects, stale sessions, retention, credential reminders
+- Notifications by email (SMTP STARTTLS / SMTPS) and signed webhooks (Standard Webhooks) with retries
+- Admin UI (devices, sessions, audit log and CSV, policy view) and admin API with scoped tokens
+- Hash-chained audit log with `audit verify`, JSON Lines export to stdout / syslog, `audit export`
+- Optional country / ASN mismatch flags from MMDB files
+- Prometheus metrics, `/healthz`, `/readyz`, `ikepass healthcheck`
+- `keys status` / `keys rotate` for data key rotation
+- English and Japanese user interface
+- Static musl binaries (x86_64, aarch64), container image (distroless, non-root), .deb and .rpm
+  packages, a hardened systemd unit, FreeRADIUS / strongSwan / Prometheus examples
+- Admin sessions end after 1 hour (`[session] admin_absolute_secs`), other sessions after 8 hours
+
+[Unreleased]: https://github.com/OWNER/ikepass/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/OWNER/ikepass/releases/tag/v0.1.0

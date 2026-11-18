@@ -5,7 +5,7 @@ if [ "$1" = "configure" ]; then
     if command -v systemd-sysusers >/dev/null 2>&1; then
         systemd-sysusers /usr/lib/sysusers.d/ikepass.conf
     elif ! getent passwd ikepass >/dev/null; then
-        adduser --system --group --home /var/lib/ikepass --no-create-home \
+        useradd --system --user-group --home-dir /var/lib/ikepass --no-create-home \
             --shell /usr/sbin/nologin ikepass
     fi
     install -d -m 0750 -o root -g ikepass /etc/ikepass
