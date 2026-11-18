@@ -268,27 +268,55 @@ pub fn safe_return_path(p: &str) -> bool {
             || p.starts_with("/admin/"))
 }
 
+/// Header values quoted in refusal logs: printable ASCII, at most 80 characters.
+fn loggable(v: &HeaderValue) -> String {
+    v.as_bytes()
+        .iter()
+        .take(80)
+        .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '?' })
+        .collect()
+}
+
 /// Origin check plus synchronizer token (design §4.3, threat-model §4.2).
+///
+/// `Origin: null` is accepted only with `Sec-Fetch-Site: same-origin`: a browser sends null for
+/// its own form posts when the page's referrer policy is `no-referrer` (Fetch, "serializing a
+/// request origin"), and Sec-Fetch-Site cannot be set by page script. The token is still required.
 pub fn verify_csrf(
     headers: &HeaderMap,
     public_url: &Url,
     session: &Session,
     form_token: &str,
 ) -> Result<(), AppError> {
-    if let Some(origin) = headers.get(header::ORIGIN) {
+    let origin = headers.get(header::ORIGIN);
+    let site = headers.get("sec-fetch-site");
+    let refuse = |check: &str| {
+        let shown = |v: Option<&HeaderValue>| v.map(loggable).unwrap_or_else(|| "-".into());
+        AppError::new(Code::Csrf).with_detail(format!(
+            "{check} origin={:?} sec_fetch_site={:?}",
+            shown(origin),
+            shown(site)
+        ))
+    };
+    let site_value = site.and_then(|v| v.to_str().ok());
+    if let Some(o) = origin {
         let expected = public_url.origin().ascii_serialization();
-        if origin.to_str().ok() != Some(expected.as_str()) {
-            return Err(Code::Csrf.into());
+        let same = o.to_str().ok() == Some(expected.as_str());
+        let null_same_origin = o.as_bytes() == b"null" && site_value == Some("same-origin");
+        if !same && !null_same_origin {
+            return Err(refuse("origin_mismatch"));
         }
     }
-    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok())
-        && site != "same-origin"
-        && site != "none"
-    {
-        return Err(Code::Csrf.into());
+    if site.is_some() && site_value != Some("same-origin") && site_value != Some("none") {
+        return Err(refuse("sec_fetch_site"));
     }
-    let ok = !form_token.is_empty() && bool::from(form_token.as_bytes().ct_eq(session.csrf_token.as_bytes()));
-    if ok { Ok(()) } else { Err(Code::Csrf.into()) }
+    if form_token.is_empty() {
+        return Err(refuse("token_missing"));
+    }
+    if !bool::from(form_token.as_bytes().ct_eq(session.csrf_token.as_bytes())) {
+        return Err(refuse("token_mismatch"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -370,6 +398,53 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
         assert!(verify_csrf(&h, &url, &s, "csrf-value").is_err());
+    }
+
+    fn detail(r: Result<(), AppError>) -> String {
+        r.unwrap_err().detail.unwrap_or_default()
+    }
+
+    /// What WebKit and Chromium send for a form post from a `no-referrer` page (e2e-browser).
+    #[test]
+    fn csrf_null_origin_from_the_same_origin() {
+        let url: Url = "https://vpn.example.com".parse().unwrap();
+        let s = session();
+        let mut h = HeaderMap::new();
+        h.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        h.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(verify_csrf(&h, &url, &s, "csrf-value").is_ok());
+        assert!(detail(verify_csrf(&h, &url, &s, "wrong")).starts_with("token_mismatch"));
+        for site in ["cross-site", "same-site", "none"] {
+            h.insert("sec-fetch-site", HeaderValue::from_str(site).unwrap());
+            let d = detail(verify_csrf(&h, &url, &s, "csrf-value"));
+            assert_eq!(
+                d,
+                format!("origin_mismatch origin=\"null\" sec_fetch_site=\"{site}\"")
+            );
+        }
+    }
+
+    #[test]
+    fn csrf_refusals_name_the_check_without_the_token() {
+        let url: Url = "https://vpn.example.com".parse().unwrap();
+        let s = session();
+        let mut h = HeaderMap::new();
+        assert_eq!(
+            detail(verify_csrf(&h, &url, &s, "")),
+            "token_missing origin=\"-\" sec_fetch_site=\"-\""
+        );
+        let d = detail(verify_csrf(&h, &url, &s, "guess"));
+        assert!(d.starts_with("token_mismatch") && !d.contains("guess") && !d.contains("csrf-value"));
+        h.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(detail(verify_csrf(&h, &url, &s, "csrf-value")).starts_with("sec_fetch_site"));
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_bytes(b"https://evil.example.net\xff").unwrap(),
+        );
+        assert_eq!(
+            detail(verify_csrf(&h, &url, &s, "csrf-value")),
+            "origin_mismatch origin=\"https://evil.example.net?\" sec_fetch_site=\"cross-site\""
+        );
     }
 
     #[test]

@@ -238,14 +238,68 @@ async fn callback_rejects_bad_state() {
     let r = app.get(&tampered).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert_eq!(html_code(&r), "E_CSRF");
-    // Without the flow cookie (another browser) the right state also fails.
+    // Without the flow cookie (another browser) the right state does not sign in: that browser
+    // is sent to start its own sign-in, and the code is dropped.
     let mut other = app.new_browser();
     let r = other.get(&cb).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location(), "/login?next=%2Fdevices&restart=1");
+    assert!(other.cookie("__Host-ikepass-session").is_none());
+    // The flow is used up: the browser that started it cannot finish with it either.
+    let r = app.get(&cb).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     // The token endpoint was never called.
     assert_eq!(idp.token_hits.load(Ordering::SeqCst), 0);
     let actions = app.audit_actions().await;
     assert!(actions.iter().all(|(a, r)| a == "login" && r == "fail"));
+}
+
+/// An older sign-in tab resumed after another tab replaced the flow cookie (seen on an iPhone):
+/// the sign-in restarts once with the same purpose instead of a 403, and never twice.
+#[tokio::test]
+async fn stale_sign_in_tab_restarts_once() {
+    let (idp, mut app) = setup().await;
+    let old_tab = app.get("/login?purpose=issue&next=/devices/new").await.location();
+    let _new_tab = app.get("/login?purpose=issue&next=/devices/new").await.location();
+    let cb = idp.authorize(&old_tab, "alice", |_, _| {});
+    let r = app.get(&cb).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
+    assert_eq!(
+        r.location(),
+        "/login?purpose=issue&next=%2Fdevices%2Fnew&restart=1"
+    );
+    assert_eq!(r.headers["cache-control"], "no-store");
+    assert_eq!(idp.token_hits.load(Ordering::SeqCst), 0);
+    // The restarted sign-in still asks the IdP to re-authenticate and finishes normally.
+    let r = app.get(&r.location()).await;
+    assert!(r.location().contains("prompt=login"), "{}", r.location());
+    let r = app.get(&idp.authorize(&r.location(), "alice", |_, _| {})).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
+    assert_eq!(r.location(), "/devices/new");
+    assert_eq!(app.get("/devices/new").await.status, StatusCode::OK);
+    let (details,): (String,) = sqlx::query_as(
+        "SELECT details FROM audit_log WHERE action = 'login' AND result = 'fail' ORDER BY seq LIMIT 1",
+    )
+    .fetch_one(&app.state.pool)
+    .await
+    .unwrap();
+    assert!(
+        details.contains("state_mismatch") && details.contains("\"restarted\":true"),
+        "{details}"
+    );
+
+    // A restarted sign-in that loses its flow cookie again gets the error page (no loop).
+    let mut b = app.new_browser();
+    let loc = b.get("/login?purpose=issue&restart=1").await.location();
+    let cb = idp.authorize(&loc, "bob", |_, _| {});
+    b.clear_cookies();
+    let r = b.get(&cb).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(html_code(&r), "E_CSRF");
+    assert!(
+        r.text().contains("/login?purpose=issue"),
+        "the page offers a fresh sign-in"
+    );
 }
 
 async fn rejected(edit: impl FnOnce(&mut serde_json::Value, &mut Sign)) -> (App, common::Resp) {

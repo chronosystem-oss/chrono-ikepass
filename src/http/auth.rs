@@ -24,6 +24,9 @@ pub(super) struct LoginQuery {
     purpose: Option<String>,
     #[serde(default)]
     next: Option<String>,
+    /// Set by the callback when it restarts a sign-in (once).
+    #[serde(default)]
+    restart: Option<String>,
 }
 
 fn ip_key(ip: &Option<axum::Extension<ClientIp>>) -> String {
@@ -87,7 +90,8 @@ pub(super) async fn login(
     let now = now_ms();
     sqlx::query(
         "INSERT INTO oidc_flows (state_sha256, nonce, pkce_verifier, purpose, return_to, max_age_secs, \
-         prompt_login, acr_values, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         prompt_login, acr_values, created_at, expires_at, restarted) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )
     .bind(session::sha256(&state_param).as_slice())
     .bind(&nonce)
@@ -99,6 +103,7 @@ pub(super) async fn login(
     .bind(serde_json::to_string(&acr_values).unwrap_or_else(|_| "[]".into()))
     .bind(now)
     .bind(now + session::FLOW_TTL_SECS * 1000)
+    .bind(q.restart.as_deref() == Some("1"))
     .execute(&state.pool)
     .await?;
 
@@ -143,6 +148,23 @@ struct Flow {
     acr_values: String,
     created_at: i64,
     expires_at: i64,
+    restarted: bool,
+}
+
+fn login_path(purpose: &str) -> &'static str {
+    match purpose {
+        PURPOSE_ISSUE => "/login?purpose=issue",
+        PURPOSE_APPROVE => "/login?purpose=approve",
+        _ => "/login",
+    }
+}
+
+/// `/login` again for the same purpose and return path, marked so it restarts only once.
+fn restart_path(flow: &Flow) -> String {
+    let base = login_path(&flow.purpose);
+    let sep = if base.contains('?') { '&' } else { '?' };
+    let next: String = url::form_urlencoded::byte_serialize(flow.return_to.as_bytes()).collect();
+    format!("{base}{sep}next={next}&restart=1")
 }
 
 async fn audit_login_failure(state: &AppState, ip: Option<String>, reason: &str) {
@@ -176,29 +198,58 @@ pub(super) async fn callback(
     let client_ip = ip.as_ref().map(|c| c.0.0.to_string());
     let oidc = state.oidc.as_ref().ok_or(Code::Unavailable)?;
 
-    // The state must match the cookie set on this browser by /login.
+    // The state must match the cookie set on this browser by /login. The flow it names is
+    // consumed either way, so its code is never redeemed after a refusal.
     let cookie_state = session::get_cookie(&headers, FLOW_COOKIE).unwrap_or_default();
     let query_state = q.state.as_deref().unwrap_or_default();
-    if cookie_state.is_empty() || !bool::from(cookie_state.as_bytes().ct_eq(query_state.as_bytes())) {
-        audit_login_failure(&state, client_ip, "state_mismatch").await;
-        return Err(AppError::new(Code::Csrf).with_action("/login"));
-    }
-    let flow: Option<Flow> = sqlx::query_as(
-        "DELETE FROM oidc_flows WHERE state_sha256 = ?1 RETURNING nonce, pkce_verifier, purpose, return_to, \
-         max_age_secs, prompt_login, acr_values, created_at, expires_at",
-    )
-    .bind(session::sha256(query_state).as_slice())
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some(flow) = flow.filter(|f| f.expires_at > now_ms()) else {
-        audit_login_failure(&state, client_ip, "unknown_or_expired_state").await;
-        return Err(AppError::new(Code::Csrf).with_action("/login"));
+    let cookie_ok =
+        !cookie_state.is_empty() && bool::from(cookie_state.as_bytes().ct_eq(query_state.as_bytes()));
+    let flow: Option<Flow> = if query_state.is_empty() {
+        None
+    } else {
+        sqlx::query_as(
+            "DELETE FROM oidc_flows WHERE state_sha256 = ?1 RETURNING nonce, pkce_verifier, purpose, \
+             return_to, max_age_secs, prompt_login, acr_values, created_at, expires_at, restarted",
+        )
+        .bind(session::sha256(query_state).as_slice())
+        .fetch_optional(&state.pool)
+        .await?
     };
-    let retry = match flow.purpose.as_str() {
-        PURPOSE_ISSUE => "/login?purpose=issue",
-        PURPOSE_APPROVE => "/login?purpose=approve",
-        _ => "/login",
+    let flow = match flow {
+        Some(f) if cookie_ok && f.expires_at > now_ms() => f,
+        flow => {
+            let reason = if cookie_ok {
+                "unknown_or_expired_state"
+            } else {
+                "state_mismatch"
+            };
+            // A sign-in this server started came back to an older tab (another tab replaced
+            // the flow cookie) or after the flow expired: start it again once without using
+            // the code. Someone else's state only sends this browser to its own sign-in.
+            if let Some(f) = flow.as_ref().filter(|f| !f.restarted) {
+                let e = Entry::new(Actor::User, "login", "fail")
+                    .ip(client_ip)
+                    .details(json!({ "reason": reason, "restarted": true }));
+                if let Err(err) = audit::record(&state.pool, &e).await {
+                    tracing::error!(error = %err, "audit write failed");
+                }
+                tracing::info!(reason, purpose = %f.purpose, "sign-in restarted");
+                let mut resp = Redirect::to(&restart_path(f)).into_response();
+                resp.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return Ok(resp);
+            }
+            audit_login_failure(&state, client_ip, reason).await;
+            let (action, why) = match &flow {
+                Some(f) => (login_path(&f.purpose), "already restarted once"),
+                None => ("/login", "no such sign-in flow"),
+            };
+            return Err(AppError::new(Code::Csrf)
+                .with_action(action)
+                .with_detail(format!("{reason} ({why})")));
+        }
     };
+    let retry = login_path(&flow.purpose);
     if let Some(err) = &q.error {
         audit_login_failure(
             &state,
@@ -313,7 +364,9 @@ pub(super) async fn callback(
         if let Err(err) = audit::record(&state.pool, &e).await {
             tracing::error!(error = %err, "audit write failed");
         }
-        return Err(AppError::new(Code::AccountNotAllowed).with_action(retry));
+        return Err(AppError::new(Code::AccountNotAllowed)
+            .with_action(retry)
+            .with_detail(denied.reason()));
     }
     let groups = oidc::claims::string_list(groups_value.as_ref());
     // Stored for notifications: an explicit email_verified=false drops it, a missing one keeps it.

@@ -414,6 +414,8 @@ pub struct App {
     cookies: HashMap<String, String>,
     pub ip: SocketAddr,
     pub origin: Option<String>,
+    /// `Sec-Fetch-Site` sent with form posts (browsers since 2023; absent by default).
+    pub fetch_site: Option<String>,
     _dir: Arc<tempfile::TempDir>,
 }
 
@@ -546,6 +548,7 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
             cookies: HashMap::new(),
             ip: "203.0.113.10:50000".parse().unwrap(),
             origin: Some(PUBLIC_URL.into()),
+            fetch_site: None,
             _dir: Arc::new(dir),
         }
     }
@@ -558,6 +561,7 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
             cookies: HashMap::new(),
             ip: self.ip,
             origin: self.origin.clone(),
+            fetch_site: self.fetch_site.clone(),
             _dir: self._dir.clone(),
         }
     }
@@ -632,6 +636,9 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
         if let Some(o) = &self.origin {
             b = b.header(header::ORIGIN, o);
         }
+        if let Some(s) = &self.fetch_site {
+            b = b.header("sec-fetch-site", s);
+        }
         self.send(b.body(Body::from(body)).unwrap()).await
     }
 
@@ -644,6 +651,9 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
             .header(header::ACCEPT, "application/problem+json");
         if let Some(o) = &self.origin {
             b = b.header(header::ORIGIN, o);
+        }
+        if let Some(s) = &self.fetch_site {
+            b = b.header("sec-fetch-site", s);
         }
         self.send(b.body(Body::from(body)).unwrap()).await
     }

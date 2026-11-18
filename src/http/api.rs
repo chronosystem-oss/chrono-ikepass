@@ -47,7 +47,7 @@ impl ApiAuth {
             Ok(())
         } else {
             count("forbidden");
-            Err(Code::Forbidden.into())
+            Err(AppError::new(Code::Forbidden).with_detail(format!("missing_scope scope={scope}")))
         }
     }
 }

@@ -130,6 +130,11 @@ fn assert_security_headers(path: &str, r: &Resp) {
     assert_eq!(h("x-content-type-options"), "nosniff", "{path}");
     assert_eq!(h("referrer-policy"), "same-origin", "{path}");
     assert_eq!(h("x-frame-options"), "DENY", "{path}");
+    // A <meta name="referrer"> would override the header for the page (HTML, "meta referrer").
+    assert!(
+        !r.text().contains("name=\"referrer\""),
+        "{path}: page sets its own referrer policy"
+    );
 }
 
 /// Every public response carries the headers of design §6.4: pages, errors, redirects,
@@ -315,18 +320,51 @@ async fn keys_rotate_reseals_device_secrets() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 }
 
-/// A real browser derives the Origin of a form POST from the page's Referrer-Policy: with
+/// The referrer policy a browser applies to a page: a `<meta name="referrer">` in it wins over
+/// the header (HTML, "meta referrer").
+fn effective_referrer_policy(r: &Resp) -> String {
+    let t = r.text();
+    let needle = "<meta name=\"referrer\" content=\"";
+    if let Some(i) = t.find(needle) {
+        let rest = &t[i + needle.len()..];
+        return rest[..rest.find('"').unwrap()].to_owned();
+    }
+    r.headers["referrer-policy"].to_str().unwrap().to_owned()
+}
+
+/// A real browser derives the Origin of a form POST from the page's referrer policy: with
 /// `no-referrer` it sends `Origin: null` even to the same site (Fetch, "serializing a request
-/// origin"), which the CSRF check refuses. iOS Safari hit this on the first real device test.
+/// origin"). iOS Safari hit this twice: first through the header, then through the
+/// `<meta name="referrer">` left in the page template (tests/e2e-browser).
 #[tokio::test]
 async fn form_posts_work_with_the_origin_a_browser_sends() {
     let (idp, mut app) = setup_with("").await;
     let form = app.login_for_issue(&idp, "alice").await;
-    let policy = form.headers["referrer-policy"].to_str().unwrap().to_owned();
+    let policy = effective_referrer_policy(&form);
+    assert_eq!(policy, "same-origin");
     app.origin = Some(match policy.as_str() {
         "no-referrer" => "null".to_owned(),
         _ => common::PUBLIC_URL.to_owned(),
     });
     let r = app.issue("phone", "ios").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER, "policy {policy}: {}", r.text());
+}
+
+/// What WebKit and Chromium sent from a `no-referrer` page (tests/e2e-browser): `Origin: null`
+/// with `Sec-Fetch-Site: same-origin`. Accepted with the token; null without Fetch Metadata or
+/// from another site is still refused.
+#[tokio::test]
+async fn null_origin_is_accepted_only_from_the_same_origin() {
+    let (idp, mut app) = setup_with("").await;
+    app.login_for_issue(&idp, "alice").await;
+    app.origin = Some("null".into());
+    for site in [None, Some("cross-site"), Some("same-site")] {
+        app.fetch_site = site.map(str::to_owned);
+        let r = app.issue("phone", "ios").await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{site:?}");
+        assert_eq!(common::html_code(&r), "E_CSRF");
+    }
+    app.fetch_site = Some("same-origin".into());
+    let r = app.issue("phone", "ios").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
 }

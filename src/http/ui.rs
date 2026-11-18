@@ -48,12 +48,15 @@ fn see_other(path: &str) -> Response {
     Redirect::to(path).into_response()
 }
 
+/// Refusal log detail for [`Code::NoVpnClass`].
+const NO_CLASS: &str = "no_vpn_class (no [[class_map]] rule matched the groups at the last sign-in)";
+
 fn device_error(e: DeviceError) -> AppError {
     match e {
         DeviceError::InvalidLabel | DeviceError::InvalidOs | DeviceError::BadIdempotencyKey => {
             Code::BadRequest.into()
         }
-        DeviceError::NoVpnClass => Code::NoVpnClass.into(),
+        DeviceError::NoVpnClass => AppError::new(Code::NoVpnClass).with_detail(NO_CLASS),
         DeviceError::Limit => Code::DeviceLimit.into(),
         DeviceError::NotFound => Code::DeviceNotFound.into(),
         DeviceError::NotActive => Code::DeviceNotActive.into(),
@@ -191,7 +194,7 @@ pub(super) async fn new_form(
 ) -> Result<Response, AppError> {
     let t = i18n::ui(locale);
     if auth.user.vpn_class.is_none() {
-        return Err(Code::NoVpnClass.into());
+        return Err(AppError::new(Code::NoVpnClass).with_detail(NO_CLASS));
     }
     let mut conn = state.pool.acquire().await?;
     if devices::count_live(&mut conn, auth.user.id).await?
@@ -459,7 +462,7 @@ fn approval_error(e: ApprovalError) -> AppError {
     match e {
         ApprovalError::NotFound => Code::DeviceNotFound.into(),
         ApprovalError::NotActive => Code::DeviceNotActive.into(),
-        ApprovalError::NoVpnClass => Code::NoVpnClass.into(),
+        ApprovalError::NoVpnClass => AppError::new(Code::NoVpnClass).with_detail(NO_CLASS),
         ApprovalError::Db(e) => AppError::internal(e),
     }
 }
@@ -616,7 +619,7 @@ fn pickup_error(e: PickupError) -> AppError {
     match e {
         PickupError::Used => Code::TokenUsed.into(),
         PickupError::Expired => Code::TokenExpired.into(),
-        PickupError::WrongSession => Code::Forbidden.into(),
+        PickupError::WrongSession => AppError::new(Code::Forbidden).with_detail("pickup_other_session"),
         PickupError::NotActive => Code::DeviceNotActive.into(),
         PickupError::Device(d) => device_error(d),
     }

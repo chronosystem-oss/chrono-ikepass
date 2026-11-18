@@ -1,7 +1,7 @@
 //! Error responses (design §4.5): HTML for browsers, RFC 9457 problem+json on request.
 
 use askama::Template;
-use axum::extract::{Request, State};
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
@@ -114,6 +114,8 @@ pub struct AppError {
     pub correlation: Option<Uuid>,
     /// Where the user can recover (e.g. sign in again). Relative path only.
     pub action: Option<String>,
+    /// Which check refused the request, for the log only (never shown, never secrets).
+    pub detail: Option<String>,
 }
 
 impl AppError {
@@ -123,6 +125,7 @@ impl AppError {
             retry_after: None,
             correlation: None,
             action: None,
+            detail: None,
         }
     }
 
@@ -146,6 +149,20 @@ impl AppError {
     pub fn with_action(mut self, path: impl Into<String>) -> Self {
         self.action = Some(path.into());
         self
+    }
+
+    /// Names the failed check for the refusal log. Must not hold tokens, cookies or secrets.
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// Refusals logged at info so an operator can tell why a browser got 403.
+    fn is_refusal(&self) -> bool {
+        matches!(
+            self.code,
+            Code::Forbidden | Code::Csrf | Code::NoVpnClass | Code::AccountNotAllowed
+        )
     }
 }
 
@@ -223,10 +240,25 @@ pub(super) async fn negotiate(State(state): State<AppState>, req: Request, next:
     // The admin API always answers in JSON.
     let json = wants_json(req.headers().get(header::ACCEPT)) || req.uri().path().starts_with("/api/");
     let locale = i18n::resolve(req.headers(), state.config.server.default_locale);
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_else(|| "unmatched".to_owned());
+    let method = req.method().clone();
     let resp = next.run(req).await;
     let Some(err) = resp.extensions().get::<AppError>().cloned() else {
         return resp;
     };
+    if err.is_refusal() {
+        tracing::info!(
+            code = err.code.as_str(),
+            %method,
+            route,
+            reason = err.detail.as_deref().unwrap_or("-"),
+            "request refused"
+        );
+    }
     if !json {
         let mut page = err.page(locale);
         if let Some(v) = resp.headers().get(header::WWW_AUTHENTICATE) {

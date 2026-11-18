@@ -46,7 +46,9 @@ impl FromRequestParts<AppState> for AdminAuthed {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
         let a = Authed::from_request_parts(parts, state).await?;
         if !a.session.is_admin {
-            return Err(AppError::new(Code::Forbidden).into_response());
+            return Err(AppError::new(Code::Forbidden)
+                .with_detail("not_admin")
+                .into_response());
         }
         Ok(Self(a))
     }
