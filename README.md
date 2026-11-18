@@ -1,6 +1,6 @@
 # ikepass
 
-M3 (承認・Session-Timeout・DAE・スケジューラ・IKE の結合試験) の段階。公開の前。設計は docs/design.md・脅威の分析は docs/threat-model.md・既存の調査は docs/prior-art.md・各段階で決めたことと先送りは docs/dev-notes.md。
+M4 (Windows のスクリプト・Android のコピー画面・ja / en の切り替え) の段階。公開の前。設計は docs/design.md・脅威の分析は docs/threat-model.md・既存の調査は docs/prior-art.md・各段階で決めたことと先送りは docs/dev-notes.md。
 
 ## 開発
 
@@ -31,9 +31,9 @@ cargo run -- serve --config ./config.toml          # SIGINT / SIGTERM で停止�
 cargo run -- gen-secret --count 3                  # 端末の秘密の形式の確認用
 ```
 
-| リスナー | 既定 | M3 の中身 |
+| リスナー | 既定 | M4 の中身 |
 |---|---|---|
-| public | 0.0.0.0:443 | `/` (ja / en)・`/login`・`/oidc/callback`・`/logout`・`/devices` 一式 (承認・承認の取り消しを含む)・`/p/{token}` 受け取り・`/healthz`・`/readyz` |
+| public | 0.0.0.0:443 | `/` (ja / en)・`/login`・`/oidc/callback`・`/logout`・`/devices` 一式 (承認・承認の取り消しを含む)・`/p/{token}` 受け取り (OS 別の手順・`profile.mobileconfig`・`install.ps1`・Android のコピー画面)・`POST /lang` (ja / en の切り替え)・`/healthz`・`/readyz` |
 | internal | 127.0.0.1:8443 | `/internal/v1/radius/{authorize,post-auth,post-auth-reject,accounting}`・`/healthz`。HTTP Basic (`radius.username` + `radius.token_env` の値) 必須。準備前は 503 |
 | metrics | 127.0.0.1:9464 | `/metrics` (Prometheus) |
 

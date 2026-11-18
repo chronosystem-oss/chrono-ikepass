@@ -1,6 +1,6 @@
 # 開発メモ
 
-各段階 (M0〜M3) で決めたこと・設計書からの差・先送りした項目。設計の正本は design.md。
+各段階 (M0〜M4) で決めたこと・設計書からの差・先送りした項目。設計の正本は design.md。
 
 ## M0
 
@@ -466,4 +466,101 @@ flowchart LR
 | hmac | 0.13.0 | DAE の Message-Authenticator (HMAC-MD5) |
 | tokio (dev) | 機能 `test-util` | 再送の間隔の試験で時間を止める |
 
+- cargo deny: advisories / bans / licenses / sources とも ok。新しい除外なし
+
+## M4
+
+Windows のスクリプト・Android のコピー画面・OS 別の受け取り画面・Fluent による ja / en・更新でのプロファイルの置き換え。
+
+### 決めたこと
+
+| 項目 | 決定 | 理由 |
+|---|---|---|
+| i18n の crate | fluent-bundle 0.16 + fluent-syntax 0.12。.ftl (locales/{ja,en}/ikepass.ftl) を include_str! で埋め込み 起動時に 1 回読む | fluent-templates は使う機能 (ディレクトリの読み込み・マクロ) に対して依存が多い。公式の bundle で足りる |
+| 文言の引き方 | テンプレートは `t.get("key")`・変数のある文言は `t.fmt("key", &[..])`。変数の無い文言は起動時に整形して表に持つ | テンプレートの変更を小さく 実行時の整形を減らす |
+| 双方向の分離記号 | 使わない (`set_use_isolating(false)`) | HTML とプロファイルに見えない文字を入れない。askama がエスケープする |
+| キーの欠け | 未知のキーはキーの文字列を返し warn。試験で 両言語のキーの一致・変数の一致・全メッセージの整形・テンプレートと Rust が使うキーの存在・動的なキー (エラー・状態・OS) を確かめる | 実行時に落とさず 試験で止める |
+| 言語の決め方 | cookie `__Host-ikepass-lang` → Accept-Language → `server.default_locale` | 明示の切り替えを優先 |
+| 切り替え | 見出しの横のボタン (`POST /lang`、lang と next)。next は既存の `safe_return_path` か `/`。CSRF トークンは取らず Origin / Sec-Fetch-Site だけ | ログイン前の画面にも置くため。変わるのは表示の好みだけ |
+| 受け取り画面の切り替え | 出さない | 再読み込みで 1 回限りの URL を使い切る |
+| エラー画面 | 中間層 (`error::negotiate`) が要求の言語で作り直す。problem+json の title は英語 | IntoResponse は要求を見られない。JSON はプログラム向け |
+| OS の選択 | 発行フォームをラジオ ボタンに (User-Agent で初期選択)。値は M0 からの 6 種 | 受け取り画面の手順が OS で変わることを先に示す |
+| 受け取り画面 | OS 別の手順 (iOS / iPadOS・macOS・Windows・Android・その他)。値の欄は全 OS で伏せ字 (`<details>`) + コピー | 設計 §7.4 の伏せ字を他の OS にも |
+| Windows のスクリプト | `profile::windows`。動的な値は先頭の単一引用符のリテラルだけ・引用符 (`' ‘ ’ ‚ ‛`) を二重・制御文字は拒否・経路は CIDR として読み直す・EAP の XML は固定。UTF-8 BOM・CRLF | 設計 §7.3 (M4 で書き直した) |
+| 実行の方法 | `powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\<名前>.ps1"` を画面にコピー ボタン付きで出す | 設計どおり。署名は証明書が要る |
+| 資格情報の保存 | 設計どおり rasdial で 1 回接続。失敗 (承認なし・届かない) なら接続は作ったまま「承認して再実行 か 初回に貼り付け」を出す | rasdial の保存が効くかは要実機試験 |
+| 分割トンネル | `[vpn] windows_split_routes` (CIDR の配列)。空ならフルトンネル | Windows は traffic selector で経路を作らない |
+| 間違ったパスの profile | `/p/{t}/install.ps1` を iPhone の端末で開いても その端末の形式 (mobileconfig) を返す | 1 回限りの payload を誤ったパスで捨てさせない |
+| Android の欄 | `profile::android::fields`。名前・順序は AOSP Settings (`vpn_dialog.xml`・`strings.xml`、main と android13/14/15-release) の表示 | 設計 §7.4 の表は推測だった (下の差) |
+| サーバーの ID | `server_address` と `remote_identifier` が違えば起動時に警告 | Android はサーバー アドレスを ID に使う |
+| 設定の検査 | `server_address`・`remote_identifier` は DNS 名か IP の文字だけ・`display_name` は 64 文字以下で制御文字なし | プロファイルに入る値を入口でも絞る (生成側でもエスケープする) |
+| 更新の識別子 | `devices.profile_id` (0004)。発行は NULL (= 自分の id)、更新は旧端末の `COALESCE(profile_id, id)` を写す。PayloadIdentifier はこれ・PayloadUUID は端末ごと | replaces_device_id を辿る形は保持期間で旧端末の行が消えると切れる |
+| プロファイルの文言 | mobileconfig に PayloadDescription (利用者の言語)・ps1 の案内 (利用者の言語)。接続名 (PayloadDisplayName・UserDefinedName・Windows の接続名) は設定の `display_name` のまま | 接続名は組織が決める名前で 言語で変えると Windows の再実行で別の接続になる |
+| 提案の突き合わせ | `profile::proposals` に各 OS の組を strongSwan の書き方でも持ち contrib の swanctl.conf と単体試験で照合。IKE 結合試験でクライアントの提案をその組だけにして接続 | 設計 §7.1 |
+| pwsh の試験 | 生成した ps1 (通常・日本語・悪意のある値) を PowerShell の構文解析器で読み 変数の値と呼ぶコマンドの一覧を確かめる。`pwsh` が無いか動かなければ飛ばす。`IKEPASS_PWSH` で別の pwsh を指せる | この Mac の Homebrew の pwsh 7.6.6 は起動時に落ちる (System.Runtime.Numerics の読み込み)。公式コンテナ `mcr.microsoft.com/powershell` (7.4.2) を包む script を `IKEPASS_PWSH` に渡して通した |
+
+### 設計書との差
+
+design.md を直したもの。
+
+| 項目 | 設計書 (M3 まで) | M4 (design.md も修正) | 理由 |
+|---|---|---|---|
+| §1.4 UI | ja / en | 言語の決め方を追記 | 実装の形 |
+| §2.4 発行 | OS 別の受け取り画面 | 発行フォームで OS を選ぶことを明記 | |
+| §2.9 更新 | 新しいプロファイル | 置き換わる仕組み (Apple は PayloadIdentifier・Windows は同じ接続名・Android は手で) | M1 の先送り |
+| §4.3 経路 | /lang なし | `POST /lang`・言語の決め方・受け取り画面に切り替えを出さない理由 | |
+| §5.1 テーブル | profile_id なし | `devices.profile_id` | 上の表 |
+| §6.1 設定 | windows_split_routes なし | 追加 | 分割トンネル |
+| §7.1 暗号の組 | 共通方針だけ | OS ごとの組の表。Android は IKE に ECP が無く CBC + MODP-2048 で一致 | AOSP VpnIkev2Utils |
+| §7.2 mobileconfig | PayloadIdentifier は端末ごと | 更新の鎖の最初の端末から・PayloadDescription | M1 の先送り |
+| §7.3 Windows | New-EapConfiguration・バッククォートの継続行・分割トンネルなし | 固定の EAP の XML・splatting・分割トンネル・rasdial の失敗時の案内・エスケープの規則・文字コードの理由・Content-Type | 生成の安全と読みやすさ |
+| §7.4 Android | 欄「IPSec サーバー証明書 / サーバー ID」に FQDN をコピー・CA は「システム証明書を使用」 | サーバー ID の欄は無い (サーバー アドレスが ID)・CA は「(サーバーを確認しない)」のまま (IKEv2 ではシステムの CA で検証)・サーバー証明書は「(サーバーから受信)」のまま・AOSP の日英の表示・13〜16 の差 | AOSP の実物を読んだ |
+| §7.5 参照 | | AOSP の 2 つ・PowerShell の文字コード | |
+| §9 crate | fluent-templates | fluent-bundle + fluent-syntax | 上の表 |
+| §10.3 試験 | ps1 のスナップショット | Android の欄・文言の網羅・pwsh の構文解析・IKE 結合試験の OS 別の提案 | |
+
+threat-model.md も直した: P5 (Android の CA の欄の意味と ID)・R14 を追加 (ps1 の秘密がスクリプト ブロックのログと rasdial の引数に残りうる)。
+
+design.md を直していないもの。
+
+| 項目 | 設計書 | M4 | 理由 |
+|---|---|---|---|
+| §7.3 GCM の IKE | 要実機試験 | 試していない (IKE は CBC のまま) | Windows の実機が要る (M6) |
+| §7.4 コピーの後 | 画面で消去を案内 (threat-model R9) | 案内していない | Android はクリップボードの消去を Web から確実にはできない。文言は M6 で実機の挙動を見て決める |
+
+### 先送り
+
+| 項目 | 時期 |
+|---|---|
+| 秘密を入れない ps1 (初回の接続で貼り付け) を選べるようにする (R14) | 要望が出てから |
+| rasdial で保存した資格情報が次回に使われるか・`+` を含む ID・GCM の IKE・非管理者での Set-VpnConnectionIPsecConfiguration | M6 (Windows 実機) |
+| iOS / macOS で同じ PayloadIdentifier の未署名のプロファイルが「置き換え」になるか | M6 (実機) |
+| Android の欄の名前 (Samsung など)・システム CA で Let's Encrypt の証明書が通るか・提案の一致 | M6 (実機) |
+| strongSwan Android アプリの .sswan | 後続 (設計 §7.4) |
+| Android の IKE の GCM (gateway に aes256gcm16-prfsha256-modp2048 か curve25519 を足すか) | M6 で実機の提案を見て |
+| 管理画面の文言の翻訳 | M5 (画面と一緒に) |
+| 通知のメールの文言 | M5 |
+| PowerShell の署名 | 後続 |
+
+### 試験
+
+| 種類 | 数 | 内容 |
+|---|---|---|
+| 単体 (src) | 153 (M3 から +21) | i18n: 交渉・cookie 優先・ftl の構文・両言語のキーと変数の一致・全メッセージの整形・テンプレートとコードのキー・動的なキー・時間の表示。ps1: 引用・英語 / 日本語 + 分割トンネルのスナップショット・悪意のある値のスナップショット・BOM と CRLF・pwsh の構文解析。Android: 日英のスナップショット・AOSP の表示との一致。mobileconfig: 更新で識別子を引き継ぐ (スナップショット)・説明の言語。提案と contrib の照合。設定: 値の文字・経路・Android の警告。受け取り: OS 別の手順のキー・コマンド |
+| 結合 tests/m4.rs | 5 | Windows の受け取り画面とスクリプト (ヘッダー・BOM・中身・1 回限り・監査)・Android の欄の順と伏せ字と payload の消去・発行フォームの OS・言語 (Accept-Language・cookie・エラー画面・problem+json・open redirect・他サイトからの POST・日本語の ps1)・2 回の更新で PayloadIdentifier が変わらない |
+| 結合 tests/it_ike.rs | 1 (`#[ignore]`・ケース +3) | クライアントの提案を Windows / Android / Apple の組だけにして接続 (IKE と ESP の算法を確認) |
+| 既存 | m1 19・m2 14・m3 13・server 8・it_radius 1 | m1 の「プロファイルの無い OS」を windows から android に変えた。試験の client は既定で Accept-Language: en を送る |
+
+- scripts/it-radius.sh 2 回 (16 秒台)・scripts/it-ike.sh 2 回 (110 秒) とも全ケース PASS。追加の 3 ケースは IKE が Windows / Android で AES_CBC-256/HMAC_SHA2_256_128/PRF_HMAC_SHA2_256/MODP_2048・Apple で AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384、ESP はどれも AES_GCM_16-256。時間を測るケースより前に置き 終わったら `swanctl --terminate` で消す (他のケースの待ち時間に関わらない)
+- pwsh の構文解析は既定の `cargo test` では この Mac の pwsh が壊れているため飛ぶ。`IKEPASS_PWSH=<公式コンテナを包む script>` で 3 件とも通した (PowerShell 7.4.2)。Windows PowerShell 5.1 そのもので読んだわけではない (BOM の扱いは M6 の実機で確かめる)
+
+### 新しい crate
+
+| crate | 版 | 用途 |
+|---|---|---|
+| fluent-bundle | 0.16.0 | 文言の整形 |
+| fluent-syntax | 0.12.0 | ftl のメッセージの一覧 (試験と起動時) |
+| unic-langid | 0.9.6 | 言語の ID |
+
+- 推移で intl-memoizer・intl_pluralrules・type-map・self_cell・fluent-langneg が入る (MIT OR Apache-2.0)
 - cargo deny: advisories / bans / licenses / sources とも ok。新しい除外なし

@@ -57,6 +57,7 @@ remote_identifier = "vpn.example.com"
 display_name = "Example VPN"
 on_demand = false                # Apple OnDemandEnabled (connect automatically)
 include_all_networks = false     # Apple IncludeAllNetworks (full tunnel)
+windows_split_routes = []        # Windows: empty = full tunnel; else split tunnel with these routes, e.g. ["192.0.2.0/24"]
 
 [policy]
 approval_hours = 9               # 1..=24

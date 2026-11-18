@@ -47,7 +47,7 @@
 | 権限分離 | IdP グループ → RADIUS Class → NAS がグループ別アドレスプールを割当 |
 | IP 束縛 | しない。不一致は記録と警告だけ |
 | 保存先 | SQLite 既定。PostgreSQL は後続 |
-| UI | サーバー描画 HTML (axum + askama + htmx)。Node のビルド無し。ja / en |
+| UI | サーバー描画 HTML (axum + askama + htmx)。Node のビルド無し。ja / en (Fluent。言語は cookie → Accept-Language → `default_locale`) |
 | 配布 | 単一静的バイナリ・コンテナイメージ・RPM。設定は TOML + 環境変数 |
 
 ## 2. アーキテクチャ
@@ -132,7 +132,7 @@ sequenceDiagram
   VG->>VG: 接尾辞 4 文字・秘密 24 文字を生成 / NT ハッシュを暗号化して保存
   VG->>N: 即時通知 (本人。設定で管理者にも)
   VG-->>U: OS 別の受け取り画面 (1 回限り・10 分)
-  Note over U,VG: iOS/macOS は .mobileconfig、Windows は .ps1、Android はコピー画面
+  Note over U,VG: iOS/macOS は .mobileconfig、Windows は .ps1、Android はコピー画面 (発行フォームで OS を選ぶ)
 ```
 
 - 秘密は発行時に 1 回だけ表示・埋め込み。以後サーバーにも平文は残らない
@@ -254,6 +254,7 @@ sequenceDiagram
 - 更新 = 新しい端末を発行 (新しい接尾辞) し `replaces_device_id` で旧端末に紐付ける
 - 旧端末は新端末の初回接続成功 (post-auth で受け入れたとき) で失効。来なければ猶予 (既定 7 日) で失効 (スケジューラ・`revoke_reason = rotation_grace`)。新端末が失効済みなら更新は取りやめとみなし 旧端末を残す
 - 期限 14 日前と 3 日前にメールで案内
+- 新しいプロファイルは古いものと置き換わる (M4)。iOS / macOS は最初の端末の PayloadIdentifier を引き継ぐ (`devices.profile_id`。§7.2)。Windows は同じ接続名をスクリプトが消して作り直す (§7.3)。Android は手で古い VPN を消すか上書きする
 
 ```mermaid
 sequenceDiagram
@@ -630,10 +631,12 @@ pools {
 | GET /p/{token} | 受け取り画面 (1 回限り) |
 | GET /p/{token}/profile.mobileconfig | iOS / macOS |
 | GET /p/{token}/install.ps1 | Windows |
+| POST /lang | 表示言語の cookie (`__Host-ikepass-lang`) を設定して `next` へ戻る (M4) |
 
 - 状態変更はすべて POST + CSRF トークン (同期トークン方式) + Origin 検査
 - cookie は `__Host-` 接頭辞・Secure・HttpOnly・SameSite=Lax。セッション 8 時間
 - htmx は部分更新だけに使い JS 無しでも主要操作が成立する
+- 言語: cookie `__Host-ikepass-lang` → Accept-Language → `server.default_locale`。切り替えは各画面の見出しの横 (受け取り画面には出さない: 再読み込みすると 1 回限りの URL を使い切る)。`POST /lang` は表示の好みだけを変えるので CSRF トークンは取らず Origin / Sec-Fetch-Site だけを見る。エラー画面も同じ言語。problem+json の title は英語のまま (プログラム向け)
 
 ### 4.4 管理 UI と管理 API
 
@@ -736,6 +739,7 @@ erDiagram
     text revoked_by
     text revoke_reason
     uuid replaces_device_id
+    uuid profile_id
     ts first_connect_at
     ts last_connect_at
   }
@@ -882,6 +886,8 @@ domain = "vpn.example.com"
 server_address = "vpn.example.com"
 remote_identifier = "vpn.example.com"
 display_name = "Example VPN"
+# on_demand = false / include_all_networks = false (Apple)
+# windows_split_routes = []    # 空 = Windows はフルトンネル。書くと分割トンネルでこの経路だけ (例 ["192.0.2.0/24"])
 
 [policy]
 approval_hours = 9
@@ -1022,6 +1028,14 @@ volumes:
 - strongSwan の proposals は 3.6 に全候補を並べて どの OS の組でも一致するようにする
 - 3DES・SHA1・MODP-1024 は入れない (Windows の既定はこれらなので 7.3 で上書き必須)
 
+OS ごとに一致する組 (M4。`profile::proposals` と単体試験・IKE 結合試験で contrib の swanctl.conf と突き合わせる)。
+
+| OS | IKE (strongSwan の書き方) | ESP | 根拠 |
+|---|---|---|---|
+| iOS / macOS | aes256gcm16-prfsha384-ecp384 | aes256gcm16-ecp256 | §7.2 のプロファイル |
+| Windows | aes256-sha256-modp2048 | aes256gcm16-ecp256 | §7.3 のスクリプト |
+| Android | aes256-sha256-modp2048 | aes256gcm16 (最初の CHILD_SA は DH なし) | Android の提案は固定。IKE の DH は MODP 2048〜4096 と Curve25519 だけで ECP が無い (AOSP VpnIkev2Utils)。GCM の IKE は 3.6 に一致する組が無い |
+
 ### 7.2 iOS / iPadOS / macOS (.mobileconfig)
 
 - 端末の Safari で受け取り画面を開き ダウンロード → 設定アプリでインストール
@@ -1094,63 +1108,88 @@ volumes:
 | AuthPassword | 埋め込む | 入力をなくす目的。端末内のキーチェーンに入る |
 
 - IKEv2 の Integrity は GCM のとき無視される想定 (推測)。Apple の値の組み合わせ: 要実機試験
+- PayloadIdentifier は更新の鎖の最初の端末から作る (`<vpn.domain の逆順>.<最初の device_id の 32 桁>`・`devices.profile_id`)。Apple は同じ PayloadIdentifier のプロファイルを入れると置き換える (Apple の Configuration Profile の仕様。手動インストールで「置き換え」になるかは要実機試験 M6)。PayloadUUID は端末ごとに変える
+- PayloadDescription に利用者の言語で説明を入れる。PayloadDisplayName と UserDefinedName は設定の `display_name` のまま (組織が決める名前)
 
 ### 7.3 Windows (PowerShell・管理者権限なし)
 
-- 受け取り画面で install.ps1 をダウンロードして実行 (`powershell -ExecutionPolicy Bypass -File install.ps1`)
+- 受け取り画面で install.ps1 をダウンロードして実行 (`powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\ikepass-alice-k7mq.ps1"`。画面にコピー ボタン付きで出す)
+- `-ExecutionPolicy Bypass` はそのプロセスだけに効き PC の設定を変えない。インターネットから落としたファイルの確認 (Zone.Identifier) も出ない。署名したスクリプトはコード署名の証明書が要るので v0.1 ではしない
 - 現在の利用者の接続として作るので管理者権限は不要 (`-AllUserConnection` を付けない)
+- Content-Type は `application/octet-stream`・`Content-Disposition: attachment`・名前は端末ごとに一意 (`ikepass-<ログイン名の @ の前>.ps1`)
+
+生成するスクリプトの形 (M4。スナップショット試験 `src/profile/snapshots/*windows*`)。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$name   = 'Example VPN'
+$name   = 'Example VPN'                       # 動的な値は先頭で 1 回だけ単一引用符のリテラルに入れる
 $server = 'vpn.example.com'
 $user   = 'alice+k7mq@vpn.example.com'
 $secret = 'k7mq-x3ta-....'
+$splitRoutes = @()                            # [vpn] windows_split_routes
+$msgDone = '完了しました。...'                # 案内の文言 (利用者の言語)
 
-Get-VpnConnection -Name $name -ErrorAction SilentlyContinue |
-  ForEach-Object { Remove-VpnConnection -Name $name -Force }
+$eapXml = [xml]@'
+<EapHostConfig ...> EAP 型 26 (MSCHAPv2)・UseWinLogonCredentials = false </EapHostConfig>
+'@
 
-$eap = New-EapConfiguration   # 既定 = EAP-MSCHAPv2、Windows ログオン資格情報を使わない
-Add-VpnConnection -Name $name -ServerAddress $server -TunnelType Ikev2 `
-  -AuthenticationMethod Eap -EapConfigXmlStream $eap.EapConfigXmlStream `
-  -EncryptionLevel Required -RememberCredential -SplitTunneling:$false -Force
+if (Get-VpnConnection -Name $name -ErrorAction SilentlyContinue) {
+    rasdial $name /disconnect | Out-Null
+    Remove-VpnConnection -Name $name -Force
+}
+$params = @{ Name = $name; ServerAddress = $server; TunnelType = 'Ikev2'
+             AuthenticationMethod = 'Eap'; EapConfigXmlStream = $eapXml
+             EncryptionLevel = 'Required'; RememberCredential = $true
+             SplitTunneling = ($splitRoutes.Count -gt 0); Force = $true }
+Add-VpnConnection @params
 
 Set-VpnConnectionIPsecConfiguration -ConnectionName $name `
   -EncryptionMethod AES256 -IntegrityCheckMethod SHA256 -DHGroup Group14 `
   -CipherTransformConstants GCMAES256 -AuthenticationTransformConstants GCMAES256 `
   -PfsGroup ECP256 -Force
+foreach ($route in $splitRoutes) { Add-VpnConnectionRoute -ConnectionName $name -DestinationPrefix $route }
 
 # 資格情報を保存させるため 1 回接続する
 rasdial $name $user $secret | Out-Null
+$saved = $LASTEXITCODE -eq 0
 rasdial $name /disconnect | Out-Null
 Remove-Variable secret
+# $saved で「保存した」/「保存できなかった (承認してから再実行 か 初回に貼り付け)」を表示
 ```
 
 - IKE は Windows との互換を優先して AES256 + SHA256 + MODP-2048 (Group14)。GCM の IKE: 要実機試験
-- rasdial で資格情報が保存され 次回から入力不要になるか: 要実機試験 (失敗時は初回だけ画面で貼り付け)
+- EAP の設定は New-EapConfiguration ではなく XML を固定で埋め込む (M4)。中身を読んで確かめられ OS の版で既定が変わらない
+- rasdial で資格情報が保存され 次回から入力不要になるか: 要実機試験 (失敗時は初回だけ画面で貼り付け。受け取り画面にログイン名とパスワードも出す)
+- 承認がまだ無い (管理者の許可待ちなど) と rasdial は失敗する。スクリプトは接続を作ったうえで「承認してから再実行」を案内する
 - ログイン名の `+` と `@` を Windows がそのまま EAP の Identity に使うか: 要実機試験
-- スクリプトは UTF-8 BOM 付きで出力 (Windows PowerShell 5.1 の文字化け回避)
-- 秘密がスクリプトに入るので受け取り画面で「実行後に削除」を案内し ダウンロード名を一意にする
+- 分割トンネル: Windows はゲートウェイの traffic selector で経路を作らない。`[vpn] windows_split_routes` が空ならフルトンネル (`SplitTunneling = $false`)・書けば分割トンネルで その経路だけ `Add-VpnConnectionRoute`。Apple と Android はゲートウェイの traffic selector に従う
+- 文字コード: UTF-8 BOM 付き・改行 CRLF。Windows PowerShell 5.1 は BOM の無いスクリプトを ANSI コード ページで読み 日本語の案内と接続名が化ける。PowerShell 7 はどちらも読める
+- エスケープ: 動的な値 (接続名・サーバー・ログイン名・秘密・経路・案内の文言) は単一引用符のリテラルだけに入れ 引用符 (`'` と PowerShell が同じに扱う `‘ ’ ‚ ‛`) を二重にする。改行などの制御文字を含む値は生成を拒否する。経路は CIDR として読み直した値だけを書く。コメントに動的な値を書かない。単体試験で悪意のある値を入れ PowerShell の構文解析器で変数の値とコマンドの一覧が変わらないことを確かめる
+- 秘密がスクリプトに入るので受け取り画面で「実行後に削除」を案内し ダウンロード名を一意にする。GPO でスクリプト ブロックのログが有効なら本文がイベント ログに残る (threat-model R14)
 
 ### 7.4 Android (コピー & 貼り付け)
 
 - Android 11 以上の標準 VPN「IKEv2/IPSec MSCHAPv2」を使う
 - 端末自身のブラウザで受け取り画面を開き 各値の横のコピーボタン → 設定アプリへ貼り付け
-- 画面は設定アプリの入力欄と同じ順に並べる
+- 画面は設定アプリの入力欄と同じ順に並べ 欄の名前は Android の表示そのもの (AOSP Settings の `vpn_dialog.xml` と `strings.xml`。画面の言語に合わせて日本語 / 英語)
 
-| 設定アプリの欄 | 表示する値 | 操作 |
+| 設定アプリの欄 (ja / en) | 表示する値 | 操作 |
 |---|---|---|
-| 名前 | Example VPN | コピー |
-| タイプ | IKEv2/IPSec MSCHAPv2 | 選ぶだけ (説明表示) |
-| サーバーアドレス | vpn.example.com | コピー |
-| IPSec ID | alice+k7mq@vpn.example.com | コピー |
-| IPSec CA 証明書 | システム証明書を使用 | 選ぶだけ |
-| IPSec サーバー証明書 / サーバー ID | vpn.example.com | コピー |
-| ユーザー名 | alice+k7mq@vpn.example.com | コピー |
-| パスワード | k7mq-x3ta-.... | コピー |
+| 名前 / Name | Example VPN | コピー |
+| タイプ / Type | IKEv2/IPSec MSCHAPv2 | 選ぶ |
+| サーバー アドレス / Server address | vpn.example.com | コピー。Android はこれをサーバーの IKE ID に使う |
+| IPSec ID / IPSec identifier | alice+k7mq@vpn.example.com | コピー |
+| IPSec CA 証明書 / IPSec CA certificate | （サーバーを確認しない） / (don’t verify server) | そのまま |
+| IPSecサーバー証明書 / IPSec server certificate | （サーバーから受信） / (received from server) | そのまま |
+| ユーザー名 / Username | alice+k7mq@vpn.example.com | コピー |
+| パスワード / Password | k7mq-x3ta-.... | コピー (伏せ字) |
 
+- サーバー ID の欄は無い (M4 で訂正)。Android はサーバー アドレスをそのまま相手の ID にする (AOSP VpnIkev2Utils)。`vpn.server_address` と `remote_identifier` が違う設定は起動時に警告する
+- 「IPSec CA 証明書」の既定「(サーバーを確認しない)」は IKEv2 では CA を固定しないという意味で OS の信頼する CA で検証する (AOSP Ikev2VpnProfile・IkeSessionParams: CA が無ければシステムの信頼ストア)。Let's Encrypt などの公的 CA の証明書はそのまま通る想定。画面で意味を説明する
+- 版の差: Android 13・14 の種類の一覧は古い種類 (PPTP・L2TP・IPSec Xauth) を すでにその種類を使っている設定にだけ出す。Android 15 以降は IKEv2 の 3 種類だけ。欄の名前と順序は 13〜16 で同じ (AOSP の各版の文字列で確認)
+- 詳細オプション (プロキシ) は使わない
 - コピーは Clipboard API (`navigator.clipboard.writeText`)。押したら「コピーしました」を 2 秒表示
-- 秘密の欄は既定で伏せ字。「表示」で開く。コピーは伏せたままできる
+- 秘密の欄は既定で伏せ字。`<details>` の「表示」で開く (JS 無しで動く)。コピーは伏せたままできる。伏せ字は他の OS の受け取り画面でも同じ
 - 端末メーカーごとに欄の名前が違う: 要実機試験 (Pixel / Samsung)
 - 設定アプリを開くボタンは置かない (Web から VPN 設定画面へ確実に飛ぶ手段は無い。推測)
 - 後続: strongSwan Android アプリ用 .sswan プロファイル (ファイル取り込みで入力ゼロ)
@@ -1165,6 +1204,9 @@ Remove-Variable secret
 | Set-VpnConnectionIPsecConfiguration | https://learn.microsoft.com/powershell/module/vpnclient/set-vpnconnectionipsecconfiguration |
 | New-EapConfiguration | https://learn.microsoft.com/powershell/module/vpnclient/new-eapconfiguration |
 | Android Ikev2VpnProfile | https://developer.android.com/reference/android/net/Ikev2VpnProfile |
+| Android の設定画面の欄 (AOSP) | https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/main/res/layout/vpn_dialog.xml |
+| Android の IKEv2 の提案 (AOSP) | https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/connectivity/VpnIkev2Utils.java |
+| Windows PowerShell のスクリプトの文字コード | https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_character_encoding |
 | strongSwan Android プロファイル | https://docs.strongswan.org/docs/latest/os/androidVpnClientProfiles.html |
 
 ## 8. 観測・監査・管理・通知
@@ -1267,7 +1309,7 @@ Remove-Variable secret
 | メトリクス | metrics / metrics-exporter-prometheus | 活発 |
 | メール | lettre | 活発 |
 | Webhook | reqwest (rustls) | 活発 |
-| i18n | fluent-templates | 保守されている (推測) |
+| i18n | fluent-bundle + fluent-syntax (M4) | Project Fluent の公式実装。fluent-templates は使わず .ftl を include_str! で埋め込む |
 | レート制限 | governor (tower_governor) | 保守されている |
 | GeoIP | maxminddb | 保守されている |
 | CLI | clap | 活発 |
@@ -1326,10 +1368,11 @@ gantt
 |---|---|---|
 | 単体 | 秘密の生成 (文字集合・偏り)、NT ハッシュ (RFC 2759 §9.2 の例 "clientPass" → 44EBBA8D5312B8D611474411F56989AE)、AES-GCM の往復と AAD 不一致の失敗、期限計算、Class 対応 | cargo test |
 | 単体 | DAE パケットの組み立てと Authenticator 計算 | 固定ベクタ + radclient との突き合わせ |
-| 単体 | mobileconfig / ps1 の生成結果のスナップショット | insta |
+| 単体 | mobileconfig / ps1 / Android の欄の生成結果のスナップショット。ps1 は悪意のある値を入れて PowerShell の構文解析器で確かめる (`pwsh` があるとき) | insta |
+| 単体 | 文言: 全キーが ja と en の両方にある・変数がそろう・テンプレートとコードが使うキーがある | cargo test |
 | API | OIDC をモック IdP (Keycloak コンテナ) で通す。CSRF・レート制限・冪等性 | reqwest + testcontainers |
 | 結合 (RADIUS) | FreeRADIUS + ikepass。EAP-MSCHAPv2 を eapol_test で流し Accept / Reject / Session-Timeout / Class を確認 (`scripts/it-radius.sh`) | wpa_supplicant の eapol_test |
-| 結合 (IKE) | strongSwan (サーバー) + strongSwan (クライアント・eap-mschapv2) + FreeRADIUS + ikepass をコンテナで。接続・プール割当・Session-Timeout 後の再認証・DAE 切断 (`scripts/it-ike.sh`) | docker compose |
+| 結合 (IKE) | strongSwan (サーバー) + strongSwan (クライアント・eap-mschapv2) + FreeRADIUS + ikepass をコンテナで。接続・プール割当・Session-Timeout 後の再認証・DAE 切断・各 OS のプロファイルの提案だけでの接続 (`scripts/it-ike.sh`) | docker compose |
 | 障害 | ikepass 停止・DB 読み取り専用・鍵なし → Reject (fail-closed) を確認 | 同上 |
 | 実機 | 下の表 | 手動 + 手順書 |
 

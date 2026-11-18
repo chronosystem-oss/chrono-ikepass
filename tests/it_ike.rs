@@ -16,6 +16,7 @@ use ikepass::config::{EnvMap, Settings};
 use ikepass::crypto::encode_key;
 use ikepass::dae::packet;
 use ikepass::devices::{self, Revoker};
+use ikepass::profile::proposals as P;
 use ikepass::server::Server;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
@@ -136,7 +137,10 @@ fn write_internal_certs(dir: &Path) -> (PathBuf, PathBuf) {
 
 /// The gateway certificate and the strongSwan files built from contrib/strongswan with
 /// test values; one client connection per device.
-fn write_ike_files(dir: &Path, devices: &[(&str, &Seeded, Option<&str>)]) {
+/// (connection, device, client over_time, client (IKE, ESP) proposals)
+type ClientConn<'a> = (&'a str, &'a Seeded, Option<&'a str>, Option<(&'a str, &'a str)>);
+
+fn write_ike_files(dir: &Path, devices: &[ClientConn<'_>]) {
     let _ = std::fs::remove_dir_all(dir.join("gw"));
     let _ = std::fs::remove_dir_all(dir.join("client"));
     let vpn_ca = ca("ikepass IKE test CA");
@@ -168,17 +172,26 @@ fn write_ike_files(dir: &Path, devices: &[(&str, &Seeded, Option<&str>)]) {
     .unwrap();
     let mut conns = String::from("connections {\n");
     let mut secrets = String::from("secrets {\n");
-    for (name, d, over_time) in devices {
+    for (name, d, over_time, props) in devices {
         // over_time: how long before the received AUTH_LIFETIME the client reauthenticates
         // (strongSwan's default is 10 % of rekey_time = 24 min).
         let over = over_time
             .map(|o| format!("over_time = {o}\n"))
             .unwrap_or_default();
+        // Pinned proposals: the client offers exactly what one OS's profile offers.
+        let (ike, esp) = props
+            .map(|(i, e)| {
+                (
+                    format!("proposals = {i}\n    "),
+                    format!("esp_proposals = {e}\n        "),
+                )
+            })
+            .unwrap_or_default();
         conns.push_str(&format!(
-            "  {name} {{\n    version = 2\n    remote_addrs = gw\n    vips = 0.0.0.0\n    {over}\
+            "  {name} {{\n    version = 2\n    remote_addrs = gw\n    vips = 0.0.0.0\n    {over}{ike}\
              local {{\n      auth = eap-mschapv2\n      id = {login}\n      eap_id = {login}\n    }}\n    \
              remote {{\n      auth = pubkey\n      id = vpn.example.com\n    }}\n    \
-             children {{\n      {name} {{\n        remote_ts = 10.64.0.0/16\n      }}\n    }}\n  }}\n",
+             children {{\n      {name} {{\n        {esp}remote_ts = 10.64.0.0/16\n      }}\n    }}\n  }}\n",
             login = d.login,
         ));
         secrets.push_str(&format!(
@@ -474,15 +487,36 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
         .device(DeviceSpec::active("dave", "t1ny", "t1ny-secret-value-0001"))
         .await;
     let later = s.ready("erin", "l4te", "l4te-secret-value-0001").await;
+    let win = s.ready("frank", "w1nd", "w1nd-secret-value-0001").await;
+    let droid = s.ready("grace", "andr", "andr-secret-value-0001").await;
+    let apple = s.ready("heidi", "appl", "appl-secret-value-0001").await;
     write_ike_files(
         &dir,
         &[
-            ("d-staff", &staff, None),
-            ("d-contractor", &contractor, None),
-            ("d-short", &short, Some("10s")),
-            ("d-storm", &storm, None),
-            ("d-tiny", &tiny, None),
-            ("d-later", &later, None),
+            ("d-staff", &staff, None, None),
+            ("d-contractor", &contractor, None, None),
+            ("d-short", &short, Some("10s"), None),
+            ("d-storm", &storm, None, None),
+            ("d-tiny", &tiny, None, None),
+            ("d-later", &later, None, None),
+            (
+                "d-windows",
+                &win,
+                None,
+                Some((P::STRONGSWAN_WINDOWS_IKE, P::STRONGSWAN_WINDOWS_ESP)),
+            ),
+            (
+                "d-android",
+                &droid,
+                None,
+                Some((P::STRONGSWAN_ANDROID_IKE, P::STRONGSWAN_ANDROID_ESP)),
+            ),
+            (
+                "d-apple",
+                &apple,
+                None,
+                Some((P::STRONGSWAN_APPLE_IKE, P::STRONGSWAN_APPLE_ESP)),
+            ),
         ],
     );
     let _stack = Stack;
@@ -531,6 +565,39 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
         got: format!("open sessions for staff = {acct:?}"),
         pass: acct.is_some(),
     });
+
+    // 2b. Each OS's proposal set alone is accepted by the contrib gateway (design §7.1).
+    for (conn, os, want_ike) in [
+        (
+            "d-windows",
+            "Windows ps1",
+            "AES_CBC-256/HMAC_SHA2_256_128/PRF_HMAC_SHA2_256/MODP_2048",
+        ),
+        (
+            "d-android",
+            "Android",
+            "AES_CBC-256/HMAC_SHA2_256_128/PRF_HMAC_SHA2_256/MODP_2048",
+        ),
+        ("d-apple", "Apple", "AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384"),
+    ] {
+        let (ok, out) = initiate(conn);
+        let sa = sas(conn);
+        let child = sa.contains("AES_GCM_16-256");
+        rows.push(Row {
+            case: match os {
+                "Windows ps1" => "proposals of the Windows ps1 only",
+                "Android" => "proposals of Android only",
+                _ => "proposals of the mobileconfig only",
+            },
+            expect: format!("IKE {want_ike}, ESP AES_GCM_16-256"),
+            got: format!("ok={ok} ike={} esp_gcm={child}", sa.contains(want_ike)),
+            pass: ok && sa.contains(want_ike) && child,
+        });
+        if !ok {
+            eprintln!("{conn}:\n{out}");
+        }
+        exec("client", &["swanctl", "--terminate", "--ike", conn]);
+    }
 
     // 3. Approval revoke during a live session: DAE tears the IKE_SA down.
     {
