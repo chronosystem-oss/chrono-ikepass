@@ -34,6 +34,10 @@ First release.
 - Static musl binaries (x86_64, aarch64), container image (distroless, non-root), .deb and .rpm
   packages, a hardened systemd unit, FreeRADIUS / strongSwan / Prometheus examples
 - Admin sessions end after 1 hour (`[session] admin_absolute_secs`), other sessions after 8 hours
+- Sign-in restrictions: `[oidc] allowed_email_domains` (verified email domain, exact or `.subdomain`),
+  `allow_unverified_email` and `[oidc.required_claims]` (e.g. Google `hd`, Entra ID `tid`). Refusals
+  show `E_ACCOUNT_NOT_ALLOWED`, write a `login.denied` audit row and count
+  `ikepass_login_denied_total`; `config check` warns when `default_class` is set without them
 
 [Unreleased]: https://github.com/OWNER/ikepass/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/OWNER/ikepass/releases/tag/v0.1.0

@@ -721,7 +721,7 @@ threat-model §4.2 の対策をコードと試験で確かめた。
 | 項目 | 扱い |
 |---|---|
 | FreeRADIUS の `-X` / `-CX` が内部トークンを平文で出す (3.2.10 の it-radius のログで確認) | install.md と operations.md で警告・入れ替えの手順。threat-model §4.2 に追記 |
-| ikepass はメールのドメイン (`hd`) を見ない。誰でもログインできる IdP の設定と `default_class` で組織外の人が発行できる | install.md §5.3 で Google は Internal 必須と明記。threat-model R15。ドメインの許可の一覧は後続 |
+| ikepass はメールのドメイン (`hd`) を見ない。誰でもログインできる IdP の設定と `default_class` で組織外の人が発行できる | install.md §5.3 で Google は Internal 必須と明記。threat-model R15。ドメインの許可の一覧は S-7 で入れた |
 | 接続を伴わない authorize の急増の警告 (threat-model P4 の後続) | 未実装のまま。拒否の急増は Prometheus の規則 `IkepassRejectSpike` で拾う |
 | internal と metrics のリスナーにセキュリティ ヘッダーが無い | ブラウザ向けではないので付けない |
 | `network_mode: host` のコンテナは非 root で 443 に bind できない (`cap_add: [NET_BIND_SERVICE]` でも) | 文書で 4443 + リバースプロキシか nftables の redirect にした (確認済み)。設計 §6.3 の例を直した |
@@ -752,7 +752,7 @@ threat-model.md も直した: §4.2 に 3 行 (ヘッダー・管理者の権限
 | 項目 | 時期 |
 |---|---|
 | 実機試験 (docs/real-device-tests.md) | PO |
-| ドメイン (メール / `hd`) の許可の一覧 | 後続 (R15) |
+| ドメイン (メール / `hd`) の許可の一覧 | S-7 で対応 |
 | 管理者の操作の step-up | 要望が出てから (S-5) |
 | GitHub Actions の実行 (CI と release は actionlint までで 実際には走らせていない) | 公開の後 |
 | aarch64 の .deb / .rpm を実機の arm64 Linux で systemd から起動 (Docker の Debian / Fedora で導入までは確認) | 公開の前に任意 |
@@ -784,11 +784,41 @@ threat-model.md も直した: §4.2 に 3 行 (ヘッダー・管理者の権限
 - cargo deny: advisories / bans / licenses / sources とも ok。例外は増やしていない
 - OpenSSL・native-tls は依存に無いまま
 
+## S-7
+
+ログインの制限 (threat-model R15)。PO の決定で v0.1 に入れた。
+
+### 決めたこと
+
+| 項目 | 決定 | 理由 |
+|---|---|---|
+| 設定 | `[oidc] allowed_email_domains` (既定 空)・`allow_unverified_email` (既定 false)・`[oidc.required_claims]` (名前 → 値の一覧。文字列 1 つも可) | `[oidc]` の流儀に合わせた。`hd` や `tid` を個別の設定にせず汎用の `required_claims` 1 つにした (40 行ほどで済んだ) |
+| ドメインの一致 | `email` の最後の `@` の後ろを ASCII の小文字にして完全一致。`.example.com` は下位ドメインだけ (自身は含まない・両方なら 2 つ書く)。それ以外の接尾辞の一致はしない | `badexample.com` や `example.com.evil.test` を通さない。`.` の意味は cookie の Domain と同じ感覚 |
+| 設定の値 | 小文字の DNS 名 (`is_valid_domain`)・先頭の `.` は 1 つだけ。IDN は punycode | 大文字を受けて黙って小文字にするより 間違いに気付かせる |
+| email_verified | true か文字列 `"true"` だけ。無いものは false。`allow_unverified_email` で緩める | Google と Keycloak と Okta は送る。Entra ID は既定で送らない |
+| 出所 | email と email_verified は同じ出所 (ID トークン、無ければ UserInfo)。クレームも ID トークン → UserInfo。groups と同じ後戻り。UserInfo の失敗は無い扱いで拒否 | ID トークンの email と UserInfo の email_verified を混ぜない |
+| 拒否 | 利用者の upsert とセッションの前。監査 `login.denied` (result `fail`。管理画面の絞り込みが ok / fail だけなので) の details は reason (`email_domain` / `required_claim`)・cause (`missing` / `unverified` / `not_allowed`)・ドメインかクレーム名・sub・purpose。メトリクス `ikepass_login_denied_total{reason}` (2 値を 0 で登録)。画面は `E_ACCOUNT_NOT_ALLOWED` (403・ja / en)・再試行のリンク | アドレス全体は監査にもラベルにも入れない。組織外の人の行を users に残さない |
+| 一覧が空で `default_class` あり | 起動と `config check` で警告 (R15 を指す)。失敗にはしない | IdP 側で制限している既存の構成を止めない。`required_claims` があれば警告しない |
+| 既存の端末 | RADIUS の authorize / post-auth は email を見ない (変えない)。今の承認の終わりまで使え 次の承認のログインで止まる。発行と承認の step-up は毎回 /oidc/callback を通るので すり抜けは無い | 設計どおり RADIUS を IdP の情報から切り離す。すぐ止めるのは管理画面の失効 |
+| 保存する email | ID トークンに無く UserInfo にあれば UserInfo のものを保存するようになった。`email_verified` が明示的に false のときは保存しない (従来どおり) | 通知の宛先。同じ出所の規則に揃えた |
+
+### 試験
+
+| 種類 | 数 | 内容 |
+|---|---|---|
+| 単体 oidc::allow | 7 | 空の一覧・完全一致と大文字・接尾辞を通さない・最後の `@`・下位ドメイン・email 無し / 未検証と切り替え・email_verified の値・required_claims (文字列・配列・真偽値)・監査の details にアドレスが無い |
+| 単体 config | 2 | 既定値・文字列 1 つと配列・不正な値 6 種・空の値・`allow_unverified_email` だけの警告・R15 の警告の有無 (default_class / 一覧 / required_claims) |
+| 結合 tests/s7.rs | 10 | 許可と大文字・別ドメインで users と web_sessions が 0 件・監査の行・下位ドメイン・email 無し・未検証 (false / 無し)・切り替え・UserInfo への後戻りと同じ出所・ID トークン優先・required_claims (ID トークン / UserInfo)・ja / en の画面とメトリクス・承認と発行の step-up も拒否 |
+| 既存 | 単体 171 → 180・m1〜m6・server・properties | 全件 PASS |
+
+結合の script (it-radius / it-ike) は RADIUS の経路を変えていないので流していない。
+
 ## v0.1 の状態
 
 | 範囲 (§10.1 の v0.1) | 状態 |
 |---|---|
 | OIDC ログインと再認証・端末の発行 / 承認 / 失効 / 更新・3 種の配布形式 | 実装・試験済み (実機は未) |
+| ログインの制限 (メールのドメイン・必須のクレーム。S-7) | 実装・試験済み (実際の Google / Entra ID では未確認) |
 | rlm_rest 連携・Session-Timeout・DAE・Class 別プール | 実装・FreeRADIUS 3.2.10 と strongSwan 6.0.1 で結合試験済み |
 | 通知・管理画面と API・監査・GeoIP・メトリクス | 実装・試験済み |
 | パッケージ (静的バイナリ・コンテナ・deb・rpm)・systemd・CI・release | 作成・手元で確認 (GitHub Actions は未実行) |

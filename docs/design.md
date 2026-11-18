@@ -128,6 +128,7 @@ sequenceDiagram
   U->>VG: /oidc/callback?code=...
   VG->>IdP: トークン交換
   VG->>VG: ID トークン検証 (iss/aud/exp/nonce/auth_time/acr)
+  VG->>VG: ログインの制限 (allowed_email_domains / required_claims。S-7)
   U->>VG: POST /devices (端末名, OS, Idempotency-Key)
   VG->>VG: 接尾辞 4 文字・秘密 24 文字を生成 / NT ハッシュを暗号化して保存
   VG->>N: 即時通知 (本人。設定で管理者にも)
@@ -137,6 +138,7 @@ sequenceDiagram
 
 - 秘密は発行時に 1 回だけ表示・埋め込み。以後サーバーにも平文は残らない
 - 受け取り URL は利用者のセッション cookie に束縛。URL だけ漏れても使えない
+- ログインの制限 (S-7): `[oidc] allowed_email_domains` が空でなければ 検証済みの `email` のドメインが一覧に無いログインを拒否する。`required_claims` は指定したクレームの値を求める。ID トークンに無ければ UserInfo を見る。拒否では利用者もセッションも作らず `E_ACCOUNT_NOT_ALLOWED` を返す。発行と承認の再認証も同じ経路を通る (§4.3)
 - 発行直後に承認も作るかは設定 (`issue_grants_approval`、既定 true)。発行の再認証が承認の再認証と同じかより厳しいとき (発行が prompt=login、または発行の max_age ≤ 承認の max_age) だけ承認を作る。緩いときは承認なしで発行し 起動時に警告する (M3)
 
 ### 2.5 承認
@@ -635,6 +637,17 @@ pools {
 | GET /devices/{id}/review | 発行の通知の「心当たりがなければ失効」のリンク先 (M5)。開くだけでは何も変えず 失効はボタン (POST + CSRF) |
 
 - 状態変更はすべて POST + CSRF トークン (同期トークン方式) + Origin 検査
+- ログインの制限 (S-7・threat-model R15)。/oidc/callback で ID トークンの検証の後 利用者とセッションを作る前に判定する
+
+| 設定 (`[oidc]`) | 判定 |
+|---|---|
+| `allowed_email_domains` (既定 空 = 制限なし) | `email` の最後の `@` の後ろを小文字にして一覧と完全一致。`.example.com` は下位ドメインだけ (`example.com` 自身は含まない)。それ以外の接尾辞の一致はしない |
+| `allow_unverified_email` (既定 false) | false なら `email_verified` が true (文字列 `"true"` も可) のときだけ通す。無いものは false 扱い。Entra ID は既定で送らない |
+| `required_claims` (既定 空) | `名前 = "値"` か `名前 = ["値", ...]`。クレームの値 (配列ならどれか 1 つ) が一致すること。Google の `hd`・Entra ID の `tid` など |
+
+- email と email_verified は同じ出所 (ID トークン、無ければ UserInfo) から取る。クレームも ID トークン、無ければ UserInfo。UserInfo の失敗は「無い」扱い (拒否側に倒す)
+- 拒否: 監査 `login.denied` (result fail)・`ikepass_login_denied_total{reason}`・エラー画面 `E_ACCOUNT_NOT_ALLOWED` (403・ja / en)。監査とメトリクスにメールアドレス全体は入れない (ドメインかクレーム名だけ)
+- RADIUS の authorize / post-auth は email を見ない (変えない)。一覧から外れた人の既存の端末は今の承認の終わりまで使え 次の承認のログインで止まる。すぐ止めるなら管理画面で失効する
 - cookie は `__Host-` 接頭辞・Secure・HttpOnly・SameSite=Lax。セッションは絶対 8 時間・無操作 1 時間・管理者のセッションは絶対 1 時間 (`[session]`。S-6・M6)
 - htmx は部分更新だけに使い JS 無しでも主要操作が成立する
 - 言語: cookie `__Host-ikepass-lang` → Accept-Language → `server.default_locale`。切り替えは各画面の見出しの横 (受け取り画面には出さない: 再読み込みすると 1 回限りの URL を使い切る)。`POST /lang` は表示の好みだけを変えるので CSRF トークンは取らず Origin / Sec-Fetch-Site だけを見る。エラー画面も同じ言語。problem+json の title は英語のまま (プログラム向け)
@@ -690,6 +703,7 @@ RFC 9457 (problem+json)。UI では同じコードを翻訳文で表示する。
 | E_RATE_LIMITED | 429 | Retry-After 付き |
 | E_INTERNAL | 500 | 内部エラー (相関 ID を表示) |
 | E_SESSION_NOT_FOUND | 404 | 管理画面の切断でセッションが無いか終わっている (M5) |
+| E_ACCOUNT_NOT_ALLOWED | 403 | `allowed_email_domains` / `required_claims` でログインを拒否 (S-7) |
 
 ### 4.6 レート制限
 
@@ -893,6 +907,9 @@ scopes = ["openid", "email", "profile", "groups"]
 groups_claim = "groups"
 username_claim = "preferred_username"
 admin_groups = ["vpn-admins"]
+allowed_email_domains = ["example.com"]  # 空 = 制限なし。".example.com" は下位ドメイン (S-7・§4.3)
+# allow_unverified_email = false         # true = email_verified が無い / false でも通す
+# [oidc.required_claims]                 # 例 hd = "example.com" (Google)・tid = "<tenant id>" (Entra ID)
 
 [vpn]
 domain = "vpn.example.com"
@@ -973,6 +990,7 @@ idle_secs = 3600               # 無操作 1 時間
 - 環境変数は `IKEPASS__POLICY__APPROVAL_HOURS=12` の形で上書き (区切り `__`)
 - 秘密は `*_env` で環境変数名を指す。設定ファイルに直書きしない
 - 起動時に設定を検証し 不正なら起動しない (`ikepass config check`)
+- `policy.default_class` があり `oidc.allowed_email_domains` と `required_claims` が両方とも空なら警告する (R15)。IdP 側で制限している既存の構成を止めないため失敗にはしない (S-7)
 - notify の既定は §8.6 の表 (上の例は設定の例)。SMTP を設定しないとメールは積まない
 - SIGHUP で読み直すのは TLS の証明書と GeoIP の MMDB だけ。設定ファイルの変更は再起動で反映する
 
@@ -1300,6 +1318,7 @@ Remove-Variable secret
 | ikepass_api_requests_total | counter | result (ok / unauthorized / forbidden / rate_limited / error) (M5) |
 | ikepass_audit_export_total | counter | result (ok / error) (M5) |
 | ikepass_geo_loaded | gauge | (M5。MMDB を読めていれば 1) |
+| ikepass_login_denied_total | counter | reason (email_domain / required_claim) (S-7) |
 | ikepass_scheduler_runs_total | counter | result (ok / error) |
 | ikepass_scheduler_actions_total | counter | action (device_expired / rotation_revoked / dae_queued / session_closed / purged / reminder_queued) |
 
@@ -1318,6 +1337,7 @@ Remove-Variable secret
 | action | 記録する値 |
 |---|---|
 | login | sub, auth_time, acr, amr, ip, ua |
+| login.denied | ログインの制限での拒否 (result fail)。reason (email_domain / required_claim), cause (missing / unverified / not_allowed), email のドメインかクレーム名, sub, purpose, ip。アドレス全体は残さない (S-7) |
 | device.issue | device_id, login_name, os, ip, country, asn |
 | device.download | device_id, 形式 (page / profile), ip |
 | device.allow / device.revoke | actor (利用者 / admin:<id> / api:<id> / system), reason (user / revoke_all / rotated / rotation_grace / admin / admin_reject) |
@@ -1467,6 +1487,7 @@ gantt
 | API (M5) | 管理画面と管理 API の認可 (非管理者は全経路 403)・CSV インジェクション・通知 (同じプロセスの SMTP サーバーで STARTTLS / SMTPS と AUTH・TLS の Webhook 受信で署名)・再送の時刻表と断念・期限の案内・MMDB での flag (試験で小さな MMDB を作る)・`audit verify` の改ざん検出・メトリクスの名前とラベル | cargo test (tests/m5.rs) |
 | 性質 (M6) | rlm_rest の本文の解析 (任意のバイト列で panic しない・値は 253 byte 以下・オブジェクト以外は拒否)・DAE (組み立てと検証の往復・応答の 1 bit の改ざんを検出・任意のバイト列を受け入れない) | proptest (tests/properties.rs) |
 | API (M6) | 管理者のセッションの寿命 (S-6)・public の全応答のセキュリティ ヘッダーと no-store・cookie の属性・`keys rotate` | cargo test (tests/m6.rs) |
+| ログインの制限 (S-7) | 許可するドメイン・下位ドメイン・大文字・email 無し・email_verified (false / 無し と切り替え)・UserInfo への後戻り・required_claims・監査の行・メトリクス・ja / en の画面・設定の検証と警告 | cargo test (tests/s7.rs・oidc::allow・config) |
 | 配布 (M6) | 静的バイナリの起動 (alpine の x86_64 / aarch64)・コンテナを読み取り専用・非 root・権限なしで起動し /healthz と /readyz と HEALTHCHECK と SIGTERM の停止・systemd のユニットを systemd の上で起動・deb と rpm の導入と削除 | scripts/container-smoke.sh・Docker |
 | 障害 | ikepass 停止・DB 読み取り専用・鍵なし → Reject (fail-closed) を確認 | 同上 |
 | 実機 | 下の表 | 手動 + 手順書 |

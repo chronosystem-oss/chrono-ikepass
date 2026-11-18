@@ -49,6 +49,12 @@ groups_claim = "groups"               # exact claim name, or a dotted path such 
 username_claim = "preferred_username"  # falls back to the local part of "email"
 admin_groups = ["vpn-admins"]
 # ca_file = "/etc/ikepass/tls/idp-ca.pem"  # trust only this CA for the IdP (private PKI); default = system roots
+# Who may sign in (docs/install.md section 5, threat-model R15). Empty = every account the IdP signs in.
+# "example.com" matches exactly; ".example.com" matches its subdomains only. email_verified must be true.
+allowed_email_domains = []
+allow_unverified_email = false   # true = accept a missing or false email_verified (IdPs that never send it)
+# [oidc.required_claims]         # every listed claim must hold one of the values (ID token, else userinfo)
+# hd = "example.com"             # Google Workspace domain; Entra ID: tid = "<tenant id>"
 
 [vpn]
 domain = "vpn.example.com"

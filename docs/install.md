@@ -218,6 +218,8 @@ ikepass uses these claims:
 | username | `username_claim` (default `preferred_username`; falls back to `email`) | The login name base: the local part, lowercased, `[a-z0-9._-]`, at most 32 characters. `alice@example.com` → `alice+k7mq@vpn.example.com` |
 | groups | `groups_claim` (default `groups`; dotted paths such as `realm_access.roles` work) | `admin_groups` and `[[class_map]]`. Read from the ID token, else from the userinfo endpoint |
 | `auth_time`, `acr`, `amr` | `issuance_max_age_secs`, `approval_max_age_secs`, `acr_values` | Re-authentication before issuing or approving a device |
+| `email`, `email_verified` | `allowed_email_domains`, `allow_unverified_email` | Who may sign in (below). Read from the ID token, else from the userinfo endpoint; both from the same source |
+| any | `required_claims` | Who may sign in (below), e.g. Google `hd` or Entra ID `tid` |
 
 Group membership is read at sign-in only. A user removed from a group keeps the old Class
 for approvals made before, and an admin keeps admin rights until the admin session ends
@@ -225,6 +227,45 @@ for approvals made before, and an admin keeps admin rights until the admin sessi
 
 MFA is the IdP's job. To resist phishing relays, require passkeys / WebAuthn at the IdP and
 request that level with `acr_values` (docs/threat-model.md §5 P1).
+
+### Restricting who may sign in
+
+By default ikepass trusts every account the IdP signs in. If the IdP admits accounts from
+outside your organisation (a Google client with user type External, a multi-tenant Entra app,
+social login in a broker) and `default_class` is set, those accounts can issue devices
+(docs/threat-model.md R15). Restrict sign-in at the IdP, in ikepass, or both:
+
+```toml
+[oidc]
+allowed_email_domains = ["example.com", ".example.com"]  # empty (default) = no restriction
+allow_unverified_email = false                           # default
+[oidc.required_claims]                                   # optional; every listed claim must match
+hd = "example.com"                                       # a string or a list of strings
+```
+
+| Rule | Behaviour |
+|---|---|
+| Domain match | The part after the last `@` of `email`, lowercased, must equal an entry. `example.com` matches only `example.com`; `.example.com` matches any subdomain (`eu.example.com`) but not `example.com` itself. No other suffix matching. Entries are lowercase DNS names (punycode for IDNs) |
+| `email` missing | Refused when `allowed_email_domains` is set |
+| `email_verified` | Must be `true` (or the string `"true"`). Missing counts as false. `allow_unverified_email = true` accepts a missing or false value, for IdPs that never send it |
+| `required_claims` | Each claim (ID token, else userinfo) must equal one of the values; for an array claim, any element. Booleans and numbers compare as text (`"true"`, `"42"`) |
+| Refusal | No user or session is written. The browser shows "Account not allowed" (`E_ACCOUNT_NOT_ALLOWED`, 403); the audit log gets `login.denied` with `reason` (`email_domain` / `required_claim`), `cause` (`missing` / `unverified` / `not_allowed`), the email's domain or the claim name, never the address; `ikepass_login_denied_total{reason}` counts it |
+
+`ikepass config check` rejects malformed entries and warns when `default_class` is set while
+neither `allowed_email_domains` nor `required_claims` is. It is only a warning so that
+installs restricting sign-in at the IdP keep starting.
+
+The check runs at every sign-in, including the step-up before issuing or approving a device.
+The RADIUS path does not look at email: devices issued earlier keep working until their
+current approval ends (9 hours by default), and the next approval needs a sign-in, which is
+refused. To cut them off at once, revoke their devices in the admin UI.
+
+| IdP | `email_verified` | Suggested settings |
+|---|---|---|
+| Google | Always sent. `hd` is sent only for Workspace / Cloud Identity accounts | `allowed_email_domains` and `required_claims.hd` (section 5.3) |
+| Microsoft Entra ID | Not sent by default; `email` is a mail attribute that is not proof of owning the domain | The tenant-specific issuer already limits sign-in to your tenant (guests included). Exclude guests with Enterprise applications → ikepass → Properties → Assignment required = Yes. `required_claims.tid = "<tenant id>"` adds a check in ikepass. Set `allowed_email_domains` with `allow_unverified_email = true` only if you manage every address in the tenant |
+| Keycloak | Sent from the user's "Email verified" flag | `allowed_email_domains`. Users whose email is not verified are refused; turn on "Verify email" in the realm, or set the flag for imported users |
+| Okta | Sent | `allowed_email_domains` |
 
 ### 5.1 Keycloak
 
@@ -275,7 +316,9 @@ idp_group = "<object id of the staff group>"
 class = "vg:staff"
 ```
 
-Use the tenant-specific issuer, not `common` or `organizations`.
+Use the tenant-specific issuer, not `common` or `organizations`. Entra ID does not send
+`email_verified`, so `allowed_email_domains` alone refuses everyone; prefer Assignment
+required and `[oidc.required_claims] tid = "<tenant-id>"` (see "Restricting who may sign in").
 
 ### 5.3 Google (Workspace or Cloud Identity)
 
@@ -286,9 +329,11 @@ Google's ID tokens carry no groups claim. Two workable set-ups:
 - Or use Google directly with `default_class = "vg:staff"` (everyone gets one Class) and no
   admin UI (`admin_groups` cannot match). Manage devices with the admin API token (section 9)
 
-When using Google directly, set the OAuth consent screen's user type to **Internal**. ikepass
-does not check the `hd` claim, and an External client accepts any Google account; with a
-non-empty `default_class` such an account could issue a device.
+When using Google directly, set the OAuth consent screen's user type to **Internal** and also
+restrict sign-in in ikepass. An External client accepts any Google account, and with a
+non-empty `default_class` such an account could issue a device. `hd` (the Workspace domain) is
+the stronger check: a personal Google account can be registered with a work address, and
+its `email` then passes the domain list but it carries no `hd`.
 
 ```toml
 [oidc]
@@ -298,6 +343,10 @@ client_secret_env = "IKEPASS_OIDC_CLIENT_SECRET"
 scopes = ["openid", "email", "profile"]
 username_claim = "email"
 admin_groups = []
+allowed_email_domains = ["example.com"]
+
+[oidc.required_claims]
+hd = "example.com"
 ```
 
 ### 5.4 Okta
@@ -543,6 +592,7 @@ together with the old binary.
 | `ikepass config check` exit 78 | Read the listed errors. Typical: key file mode not 0400, a `*_env` variable missing, `public_url` not https |
 | `/readyz` reports `"oidc":"fail"` | ikepass cannot fetch the issuer's discovery document: DNS, egress firewall, or a private CA (`[oidc] ca_file`) |
 | Sign-in fails after the IdP page | The `login` audit row with result `fail` has the reason (`state_mismatch`, `id_token:...`, `login_name_unavailable`) and the log has `ID token rejected`. Typical: redirect URI mismatch, clock skew, the IdP not sending `auth_time` with `max_age`, or a username claim with no usable characters |
+| "Account not allowed" (`E_ACCOUNT_NOT_ALLOWED`) | `allowed_email_domains` / `required_claims` refused the account. The `login.denied` audit row has the cause: `missing` (no `email` claim: add the `email` scope), `unverified` (see the IdP table in section 5) or `not_allowed` (another domain, or a subdomain without a `.` entry) |
 | "You are not allowed to issue" (`E_NO_VPN_CLASS`) | No Class for the user (`no_class` above) |
 | Revoked devices stay connected | DAE failing: `ikepass_dae_total{result="timeout"}`, check `dae_address`, the secret and strongSwan's `dae { listen }` |
 | Every connection reauthenticates immediately | `over_time` missing or above 60 s in swanctl.conf |

@@ -245,7 +245,7 @@ sequenceDiagram
 | R11 | 受け取った .ps1 / .mobileconfig が端末に残り秘密が読める | 中 | 低 | 承認が無ければ使えない。削除を案内 |
 | R14 | .ps1 の秘密が Windows の記録に残る: スクリプト ブロックのログ (GPO で有効なら イベント 4104 に本文)・`rasdial` の引数 (同じ利用者のプロセスから見える) | 低 | 低 | 承認が無ければ使えない。記録は組織の管理者の範囲。気になる組織は `[vpn] windows_embed_secret = false` (S-4・M5) で秘密をスクリプトに入れず 最初の接続で受け取り画面から貼り付ける (スクリプトと rasdial の引数に残らない。代わりに利用者の操作が 1 つ増える)。既定は埋め込む |
 | R12 | 公的 CA の誤発行で正規 FQDN の証明書を取られる | 極低 | 高 | CAA と CT 監視 (運用) |
-| R15 | 誰でもログインできる IdP の設定 (Google の OAuth 同意画面が External など) と `default_class` の組み合わせで 組織外のアカウントが端末を発行できる | 低 | 高 | ikepass は IdP が認めた利用者を信じ メールのドメイン (`hd`) を見ない。docs/install.md §5.3 で Internal を必須とし `default_class` の危険を書いた。ドメインの許可の一覧は後続 (M6) |
+| R15 | 誰でもログインできる IdP の設定 (Google の OAuth 同意画面が External など) と `default_class` の組み合わせで 組織外のアカウントが端末を発行できる | 低 | 高 | 軽減 (S-7): `[oidc] allowed_email_domains` (検証済みの email のドメインの完全一致・`.` 始まりは下位ドメイン) と `required_claims` (Google の `hd`・Entra ID の `tid` など) で ログインそのものを拒否する。利用者もセッションも作らず `login.denied` を記録。一覧が空で `default_class` があると起動時に警告 (既存の IdP 側の制限に頼る構成を止めないため失敗にはしない)。RADIUS は email を見ないので 既存の端末は今の承認の終わりまで使え 次の承認のログインで止まる。残る危険: 一覧を空のまま IdP 側も開いている構成・IdP が email を検証せず `allow_unverified_email` を入れた構成 (docs/install.md §5) |
 | R13 | 再認証の余裕が長い端末が承認の終わり近くで再認証を繰り返し FreeRADIUS と ikepass に負荷をかけ 監査を膨らませる | 中 | 低 | post-auth が 1 つのログイン名に 60 秒で 10 回を超える受け入れを拒否 (M3)。数値は実機の結果で見直す |
 
 ## 10. 参照
