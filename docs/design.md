@@ -159,7 +159,7 @@ sequenceDiagram
 ```
 
 - 承認は端末を選んで行う。携帯で承認しても PC は承認されない
-- 再認証の流れ (M3): 直近 10 分の step-up が無ければ POST /devices/{id}/approve は `/login?purpose=approve&next=/devices/{id}` へ転送する。IdP から戻った後にもう一度承認を押す (GET で状態を変えない)。発行の step-up も上の条件で承認に使える
+- 再認証の流れ (M3): 直近 10 分の step-up が無ければ POST /devices/{id}/approve は `/login?purpose=approve&next=/devices/{id}?notice=reauth-approve` へのリンクを置いた画面を 401 で返す (転送は CSP form-action で止まる。§4.3)。IdP から戻った後にもう一度承認を押す (GET で状態を変えない)。発行の step-up も上の条件で承認に使える
 - 承認できるのは active で資格情報が期限内の端末だけ (それ以外は E_DEVICE_NOT_ACTIVE)。Class はその時点の利用者の Class (無ければ E_NO_VPN_CLASS)。`approval.create` を監査に残す
 - 承認中に再承認すると新しい期限の行を作る。既存セッションの Session-Timeout は延びず 期限で切れて再接続時に新しい期限が付く (CoA での延長は後続。要実機試験)。strongSwan のクライアントは AUTH_LIFETIME の前に再認証するので 再承認していれば新しい期限で続く (M3 の IKE 結合試験)
 
@@ -638,6 +638,20 @@ pools {
 | GET /devices/{id}/review | 発行の通知の「心当たりがなければ失効」のリンク先 (M5)。開くだけでは何も変えず 失効はボタン (POST + CSRF) |
 
 - 状態変更はすべて POST + CSRF トークン (同期トークン方式) + Origin 検査。`Origin: null` は `Sec-Fetch-Site: same-origin` のときだけ通す (no-referrer の画面からの自分自身への POST。トークンは必ず照合する)
+- 直前のログインが要る POST (発行 `POST /devices`・承認・資格情報の更新) をその目的で新しくないセッションから受けたら 転送しない。401 で「この操作の前にもう一度ログインが必要です」の画面を返し `/login?purpose=<issue|approve>&next=<戻り先>?notice=reauth-<操作>` へのリンク (GET の遷移) と戻るリンクを置く。CSP の `form-action 'self'` はフォームの送信に続く転送にも掛かるので (CSP Level 3。Safari と Chrome) POST → 303 /login → 303 IdP の連鎖は IdP のオリジンで黙って止まる。ログインの後は元の画面に戻り「もう一度〇〇を押してください」を出す。操作は GET で再実行しない (押し直す)。端末は持ち主のものか先に確かめる (他人のものは 404)。JSON を求める要求には従来どおり problem+json `E_FRESH_AUTH_REQUIRED`
+- 操作の後の知らせ: 転送先に `?notice=<code>[,<code>]` (4 個まで) を付け 画面の上に `alert-success` (切断の予告は `alert-warning`) と `role="status"` で出す。表示するのは src/http/notice.rs の一覧にある code の言語ファイルの文だけで URL の文字は画面に出さない。JS は要らない。app.js は表示の後にアドレスから `notice` を消す (再読み込みで再表示しない)。受け取り画面は URL に頼らず 発行か更新 (`replaces_device_id`) かで出し分ける
+
+| code | 出す画面 | 契機 |
+|---|---|---|
+| approved / approval-revoked | 端末の画面か一覧 (`next`) | 承認・承認の取り消し |
+| renamed | 端末の画面 | 名前の変更 |
+| revoked / revoked-all | 一覧 | 失効・すべて失効 (失効したものが無ければ出さない) |
+| reauth-approve / reauth-rotate / reauth-issue | 元の画面 | 直前のログインの画面から戻った |
+| admin-allowed / admin-rejected / admin-revoked | 管理の端末 | 許可・拒否・失効 |
+| admin-disconnected | 管理のセッション | 切断 |
+| disconnect-soon | 上のどれか | 自分のトンネルの切断を遅らせた (§2.8) |
+| issued / rotated | 受け取り画面 | URL では指定できない |
+
 - /oidc/callback の state が flow の cookie と合わないか flow が期限切れのとき その state の flow がこのサーバーにあれば code を使わずに同じ目的と戻り先で /login からやり直す (1 回だけ。やり直した flow は `restarted` で印を付け 2 度目は 403)。古いサインインのタブを後から進めた場合に当たる。flow が無ければ 403
 - 403 (E_CSRF・E_FORBIDDEN・E_NO_VPN_CLASS・E_ACCOUNT_NOT_ALLOWED) は info で `request refused` を残す: code・method・経路のテンプレート・落ちた検査 (origin_mismatch / sec_fetch_site / token_missing / token_mismatch と受け取った Origin と Sec-Fetch-Site・state_mismatch など)。トークン・cookie・秘密は書かない
 - ログインの制限 (S-7・threat-model R15)。/oidc/callback で ID トークンの検証の後 利用者とセッションを作る前に判定する
@@ -652,7 +666,7 @@ pools {
 - 拒否: 監査 `login.denied` (result fail)・`ikepass_login_denied_total{reason}`・エラー画面 `E_ACCOUNT_NOT_ALLOWED` (403・ja / en)。監査とメトリクスにメールアドレス全体は入れない (ドメインかクレーム名だけ)
 - RADIUS の authorize / post-auth は email を見ない (変えない)。一覧から外れた人の既存の端末は今の承認の終わりまで使え 次の承認のログインで止まる。すぐ止めるなら管理画面で失効する
 - cookie は `__Host-` 接頭辞・Secure・HttpOnly・SameSite=Lax。セッションは絶対 8 時間・無操作 1 時間・管理者のセッションは絶対 1 時間 (`[session]`。S-6・M6)
-- htmx は部分更新だけに使い JS 無しでも主要操作が成立する (v0.1 は htmx を使っていない。スクリプトは同一オリジンの app.js 1 つでコピーのボタンだけ)
+- htmx は部分更新だけに使い JS 無しでも主要操作が成立する (v0.1 は htmx を使っていない。スクリプトは同一オリジンの app.js 1 つでコピーのボタンと 知らせの `?notice=` をアドレスから消すことだけ)
 - 画面は shadcn/ui の見た目に寄せた手書きの CSS 1 つ (static/app.css・ビルド無し・バイナリに埋め込み)。色は CSS 変数 (`--primary` など shadcn と同じ名前)・明暗は `prefers-color-scheme`・スマートフォンを先に作る。端末の一覧に承認の状態と残りの時間を出し 一覧から「承認」/「もう一度承認」/「承認を取り消して切断」を押せる (POST に `next=/devices` を付けると一覧へ戻る。それ以外の値は端末の画面へ)
 - 見た目の差し替え (`[ui]`)。`theme_dir` の theme.css を app.css の後に読み込み ロゴ (logo.svg / .png・暗い色用の logo-dark)・favicon を出す。`product_name` と `logo_alt` で名前を変える
 

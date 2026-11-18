@@ -19,9 +19,19 @@ All notable changes are recorded here. The format follows
   (default 3, 0 turns it off) so the response and the next page get through, and the page says
   the VPN will be disconnected in a few seconds. Admin revoke and disconnect do the same. The
   DAE worker now wakes when a delayed request falls due
+- Approving a device or renewing its credentials without a recent sign-in did nothing in Safari
+  and Chrome: the POST was redirected to `/login` and on to the IdP, and CSP `form-action 'self'`
+  also covers the redirects after a form submission, so the browser stopped silently. Such a
+  POST (and issuance) now answers 401 with a page that explains the sign-in and links to it;
+  after signing in the user is back on the page and asked to press the button again
 
 ### Added
 
+- Notices after every action at the top of the resulting page (`?notice=` with known codes only,
+  shown as catalogue text with `role="status"`): approved, approval cancelled, renamed, revoked,
+  all revoked, signed in again (press the button again), admin allow / reject / revoke /
+  disconnect; the pickup page says whether the credentials were created or renewed.
+  `static/app.js` removes the parameter from the address bar
 - `request refused` log lines (info) for 403 responses, naming the route and the failed check
 - `scripts/e2e-browser.sh`: WebKit and Chromium through nginx to ikepass and a test IdP
 - `[ui]` theming: `theme_dir` (served under `/theme/`: `theme.css` after the built-in

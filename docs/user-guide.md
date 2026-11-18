@@ -98,9 +98,10 @@ the page tells you to paste the password at the first connection.
 A device connects only while it is approved. When you start working:
 
 1. Open `https://vpn.example.com/devices` in any browser (it does not have to be the device itself)
-2. Click **Approve** next to the device. You are asked to sign in again; after that click **Approve**
-   once more
-3. The page shows **Approved until** with the end time
+2. Click **Approve** next to the device. If you have not signed in recently, a page says you need to
+   sign in again first: click **Sign in again**, sign in, and you are back on the page with a note
+   asking you to click **Approve** once more. **Renew credentials** works the same way
+3. The page shows "Approved. The device can connect now." and **Approved until** with the end time
 
 When the approval ends, the device is disconnected (at the latest a few minutes later) and cannot reconnect
 until you approve it again. A connection that is already up keeps its end time when you approve
