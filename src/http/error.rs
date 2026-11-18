@@ -32,10 +32,12 @@ pub enum Code {
     Unavailable,
     // Added in M5.
     SessionNotFound,
+    // Added in S-7.
+    AccountNotAllowed,
 }
 
 impl Code {
-    pub const ALL: [Code; 17] = [
+    pub const ALL: [Code; 18] = [
         Code::AuthRequired,
         Code::FreshAuthRequired,
         Code::Forbidden,
@@ -53,6 +55,7 @@ impl Code {
         Code::LoginNameUnavailable,
         Code::Unavailable,
         Code::SessionNotFound,
+        Code::AccountNotAllowed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -74,13 +77,16 @@ impl Code {
             Code::LoginNameUnavailable => "E_LOGIN_NAME_UNAVAILABLE",
             Code::Unavailable => "E_UNAVAILABLE",
             Code::SessionNotFound => "E_SESSION_NOT_FOUND",
+            Code::AccountNotAllowed => "E_ACCOUNT_NOT_ALLOWED",
         }
     }
 
     pub fn status(self) -> StatusCode {
         match self {
             Code::AuthRequired | Code::FreshAuthRequired => StatusCode::UNAUTHORIZED,
-            Code::Forbidden | Code::Csrf | Code::NoVpnClass => StatusCode::FORBIDDEN,
+            Code::Forbidden | Code::Csrf | Code::NoVpnClass | Code::AccountNotAllowed => {
+                StatusCode::FORBIDDEN
+            }
             Code::DeviceNotFound | Code::SessionNotFound => StatusCode::NOT_FOUND,
             Code::DeviceLimit | Code::DeviceNotActive | Code::LoginNameUnavailable => StatusCode::CONFLICT,
             Code::TokenUsed | Code::TokenExpired => StatusCode::GONE,

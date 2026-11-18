@@ -292,6 +292,8 @@ admin-policy-hint = 有効な設定です (読み取り専用)。変更は設定
 
 error-session-not-found-title = セッションが見つかりません
 error-session-not-found-message = セッションが無いか すでに終わっています。
+error-account-not-allowed-title = このアカウントは使えません
+error-account-not-allowed-message = このアカウントではこの VPN を使えません。組織のアカウントでログインし直すか 管理者に問い合わせてください。
 
 ## パスワードを入れない Windows のスクリプト ([vpn] windows_embed_secret = false)
 

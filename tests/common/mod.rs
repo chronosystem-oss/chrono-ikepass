@@ -131,6 +131,7 @@ struct IdpState {
     current: usize,
     codes: HashMap<String, Pending>,
     groups_in_userinfo: Option<Value>,
+    userinfo_extra: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -245,6 +246,11 @@ async fn userinfo(State(s): State<Shared>, headers: HeaderMap) -> axum::response
     if let Some(groups) = &g.groups_in_userinfo {
         v["groups"] = groups.clone();
     }
+    if let Some(Value::Object(extra)) = &g.userinfo_extra {
+        for (k, x) in extra {
+            v[k] = x.clone();
+        }
+    }
     Json(v).into_response()
 }
 
@@ -273,6 +279,7 @@ impl MockIdp {
             current: 0,
             codes: HashMap::new(),
             groups_in_userinfo: None,
+            userinfo_extra: None,
         }));
         let shared = Shared {
             idp: state.clone(),
@@ -318,6 +325,11 @@ impl MockIdp {
 
     pub fn set_userinfo_groups(&self, groups: Option<Value>) {
         self.inner.lock().unwrap().groups_in_userinfo = groups;
+    }
+
+    /// More claims for the UserInfo response (an object).
+    pub fn set_userinfo_extra(&self, extra: Option<Value>) {
+        self.inner.lock().unwrap().userinfo_extra = extra;
     }
 
     pub fn default_claims(&self, sub: &str, nonce: &str) -> Value {
@@ -410,6 +422,8 @@ pub struct Options {
     pub extra_policy: String,
     pub issuer_override: Option<String>,
     pub default_class: String,
+    /// More lines for the `[oidc]` section.
+    pub oidc_extra: String,
     /// The `[notify]` section and anything after it (`[geo]`, `[audit]`...).
     pub notify: String,
     /// More environment variables (secrets named by `*_env`).
@@ -423,6 +437,7 @@ impl Default for Options {
             extra_policy: String::new(),
             issuer_override: None,
             default_class: String::new(),
+            oidc_extra: String::new(),
             notify: DEFAULT_NOTIFY.into(),
             env: Vec::new(),
         }
@@ -467,6 +482,7 @@ client_secret_env = "IKEPASS_OIDC_CLIENT_SECRET"
 scopes = ["openid", "email", "profile"]
 admin_groups = ["vpn-admins"]
 ca_file = "{ca}"
+{oidc_extra}
 
 [vpn]
 domain = "vpn.example.com"
@@ -505,6 +521,7 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
             max = opts.max_devices,
             extra = opts.extra_policy,
             default_class = opts.default_class,
+            oidc_extra = opts.oidc_extra,
             notify = opts.notify,
         );
         let path = dir.path().join("config.toml");

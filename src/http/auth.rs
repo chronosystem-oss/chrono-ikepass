@@ -256,30 +256,72 @@ pub(super) async fn callback(
     let cfg = oidc.config();
     let mut groups_value = oidc::claims::lookup(&claims.raw, &cfg.groups_claim).cloned();
     let mut username = claims.string(&cfg.username_claim).map(str::to_owned);
-    if (groups_value.is_none() || username.is_none())
+    // UserInfo also fills in what the sign-in restrictions need (S-7).
+    let need_email = !cfg.allowed_email_domains.is_empty() && claims.string("email").is_none();
+    let need_claims = cfg
+        .required_claims
+        .keys()
+        .any(|k| oidc::claims::lookup(&claims.raw, k).is_none());
+    let mut info = None;
+    if (groups_value.is_none() || username.is_none() || need_email || need_claims)
         && let Some(at) = &tokens.access_token
     {
         match oidc.userinfo(at, &claims.sub).await {
-            Ok(Some(info)) => {
-                if groups_value.is_none() {
-                    groups_value = oidc::claims::lookup(&info, &cfg.groups_claim).cloned();
-                }
-                if username.is_none() {
-                    username = oidc::claims::lookup(&info, &cfg.username_claim)
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned);
-                }
-            }
-            Ok(None) => {}
+            Ok(i) => info = i,
             Err(e) => tracing::warn!(error = %e, "userinfo request failed"),
         }
     }
     drop(tokens);
+    if let Some(info) = &info {
+        if groups_value.is_none() {
+            groups_value = oidc::claims::lookup(info, &cfg.groups_claim).cloned();
+        }
+        if username.is_none() {
+            username = oidc::claims::lookup(info, &cfg.username_claim)
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+        }
+    }
+    // email and email_verified come from the same source.
+    let email_source = std::iter::once(&claims.raw)
+        .chain(info.as_ref())
+        .find(|m| m.get("email").and_then(|v| v.as_str()).is_some());
+    let email_claim = oidc::allow::Email {
+        address: email_source.and_then(|m| m.get("email")).and_then(|v| v.as_str()),
+        verified: oidc::allow::is_verified(email_source.and_then(|m| m.get("email_verified"))),
+    };
+    let allowed = oidc::allow::check(cfg, email_claim, |name| {
+        oidc::claims::lookup(&claims.raw, name)
+            .or_else(|| info.as_ref().and_then(|i| oidc::claims::lookup(i, name)))
+    });
+    if let Err(denied) = allowed {
+        tracing::info!(
+            reason = denied.reason(),
+            "sign-in refused by the [oidc] restrictions"
+        );
+        metrics::counter!(
+            crate::telemetry::names::LOGIN_DENIED_TOTAL,
+            "reason" => denied.reason()
+        )
+        .increment(1);
+        let mut details = denied.details();
+        details["sub"] = claims.sub.clone().into();
+        details["purpose"] = flow.purpose.clone().into();
+        let e = Entry::new(Actor::User, "login.denied", "fail")
+            .ip(client_ip)
+            .details(details);
+        if let Err(err) = audit::record(&state.pool, &e).await {
+            tracing::error!(error = %err, "audit write failed");
+        }
+        return Err(AppError::new(Code::AccountNotAllowed).with_action(retry));
+    }
     let groups = oidc::claims::string_list(groups_value.as_ref());
-    let email_verified = claims.raw.get("email_verified").and_then(|v| v.as_bool()) != Some(false);
-    let email = claims
-        .string("email")
-        .filter(|_| email_verified)
+    // Stored for notifications: an explicit email_verified=false drops it, a missing one keeps it.
+    let email = email_claim
+        .address
+        .filter(|_| {
+            email_source.and_then(|m| m.get("email_verified")) != Some(&serde_json::Value::Bool(false))
+        })
         .map(str::to_owned);
     let display_name = claims.string("name").map(str::to_owned);
     let vpn_class = users::map_class(

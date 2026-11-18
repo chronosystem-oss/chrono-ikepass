@@ -48,7 +48,7 @@ pub(crate) fn validate(c: &Config, r: &mut Report) {
     storage(&c.storage, r);
     crypto(&c.crypto, r);
     if let Some(o) = &c.oidc {
-        oidc(o, r);
+        oidc(o, &c.policy, r);
     }
     vpn(&c.vpn, r);
     policy(&c.policy, r);
@@ -177,7 +177,7 @@ fn crypto(c: &CryptoConfig, r: &mut Report) {
     }
 }
 
-fn oidc(o: &OidcConfig, r: &mut Report) {
+fn oidc(o: &OidcConfig, p: &PolicyConfig, r: &mut Report) {
     if o.issuer.scheme() != "https" {
         r.error("oidc.issuer must use https");
     }
@@ -207,6 +207,40 @@ fn oidc(o: &OidcConfig, r: &mut Report) {
         && !ca.is_file()
     {
         r.error(format!("oidc.ca_file {} is not a readable file", ca.display()));
+    }
+    sign_in_restrictions(o, p, r);
+}
+
+/// S-7 / threat-model R15.
+fn sign_in_restrictions(o: &OidcConfig, p: &PolicyConfig, r: &mut Report) {
+    for d in &o.allowed_email_domains {
+        if !is_valid_domain(d.strip_prefix('.').unwrap_or(d)) {
+            r.error(format!(
+                "oidc.allowed_email_domains: {d:?} must be a lowercase DNS name (\"example.com\"), \
+                 or one with a leading dot for its subdomains (\".example.com\")"
+            ));
+        }
+    }
+    if o.allow_unverified_email && o.allowed_email_domains.is_empty() {
+        r.warn("oidc.allow_unverified_email has no effect while oidc.allowed_email_domains is empty");
+    }
+    for (name, values) in &o.required_claims {
+        if name.trim().is_empty() {
+            r.error("oidc.required_claims must not contain an empty claim name");
+        }
+        if values.is_empty() || values.iter().any(|v| v.is_empty()) {
+            r.error(format!(
+                "oidc.required_claims.{name} must list at least one non-empty value"
+            ));
+        }
+    }
+    // Kept a warning: installs that restrict sign-in at the IdP must keep starting.
+    if o.allowed_email_domains.is_empty() && o.required_claims.is_empty() && !p.default_class.is_empty() {
+        r.warn(
+            "policy.default_class is set and oidc.allowed_email_domains is empty: every account the IdP \
+             signs in can issue devices. Restrict sign-in at the IdP or set oidc.allowed_email_domains \
+             (docs/threat-model.md R15)",
+        );
     }
 }
 

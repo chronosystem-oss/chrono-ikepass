@@ -81,9 +81,11 @@ pub mod names {
     pub const ADMIN_ACTIONS_TOTAL: &str = "ikepass_admin_actions_total";
     pub const API_REQUESTS_TOTAL: &str = "ikepass_api_requests_total";
     pub const AUDIT_EXPORT_TOTAL: &str = "ikepass_audit_export_total";
+    // Added in S-7.
+    pub const LOGIN_DENIED_TOTAL: &str = "ikepass_login_denied_total";
 
     /// Every metric this process exposes (a test scrapes /metrics for each).
-    pub const ALL: [&str; 23] = [
+    pub const ALL: [&str; 24] = [
         BUILD_INFO,
         READY,
         HTTP_REQUESTS_TOTAL,
@@ -107,6 +109,7 @@ pub mod names {
         API_REQUESTS_TOTAL,
         AUDIT_EXPORT_TOTAL,
         GEO_LOADED,
+        LOGIN_DENIED_TOTAL,
     ];
     pub const GEO_LOADED: &str = "ikepass_geo_loaded";
 }
@@ -159,6 +162,10 @@ fn describe_metrics() {
     describe_gauge!(
         GEO_LOADED,
         "1 when the GeoIP databases are loaded (mismatch flags on)"
+    );
+    describe_counter!(
+        LOGIN_DENIED_TOTAL,
+        "Sign-ins refused by oidc.allowed_email_domains / required_claims, by reason"
     );
     describe_counter!(SCHEDULER_RUNS_TOTAL, "Scheduler passes by result");
     describe_counter!(
@@ -220,6 +227,9 @@ fn init_series() {
         for via in ["ui", "api"] {
             metrics::counter!(ADMIN_ACTIONS_TOTAL, "action" => action, "via" => via).absolute(0);
         }
+    }
+    for reason in ["email_domain", "required_claim"] {
+        metrics::counter!(LOGIN_DENIED_TOTAL, "reason" => reason).absolute(0);
     }
     metrics::counter!(RADIUS_REJECTS_TOTAL, "reason" => "authentication_failed").absolute(0);
     metrics::counter!(RADIUS_ACCOUNTING_TOTAL, "status" => "start", "result" => "recorded").absolute(0);

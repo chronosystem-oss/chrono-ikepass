@@ -1,5 +1,6 @@
 //! Typed configuration schema. Every section denies unknown fields.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -215,6 +216,34 @@ pub struct OidcConfig {
     /// PEM bundle to trust for the IdP instead of the system roots (private CA).
     #[serde(default, deserialize_with = "empty_path_as_none")]
     pub ca_file: Option<PathBuf>,
+    /// Non-empty: sign-in needs a verified `email` in one of these domains (S-7, threat-model
+    /// R15). `example.com` matches exactly; `.example.com` matches any subdomain only.
+    #[serde(default)]
+    pub allowed_email_domains: Vec<String>,
+    /// Accept an `email` whose `email_verified` is missing or false (IdPs that never send it).
+    #[serde(default)]
+    pub allow_unverified_email: bool,
+    /// Every listed claim (ID token, else UserInfo) must hold one of the values, e.g.
+    /// `hd = ["example.com"]` for Google or `tid = ["<tenant id>"]` for Entra ID.
+    #[serde(default, deserialize_with = "claim_values")]
+    pub required_claims: BTreeMap<String, Vec<String>>,
+}
+
+/// `name = "value"` or `name = ["a", "b"]`.
+fn claim_values<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    let m = BTreeMap::<String, OneOrMany>::deserialize(d)?;
+    Ok(m.into_iter()
+        .map(|(k, v)| match v {
+            OneOrMany::One(s) => (k, vec![s]),
+            OneOrMany::Many(v) => (k, v),
+        })
+        .collect())
 }
 
 fn d_scopes() -> Vec<String> {

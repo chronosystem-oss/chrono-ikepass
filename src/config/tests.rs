@@ -397,6 +397,82 @@ fn oidc_section_validation() {
     assert!(f.load(&ok).unwrap().secrets.oidc_client_secret.is_some());
 }
 
+fn oidc_with(f: &Fixture, oidc_extra: &str, policy: &str) -> String {
+    format!(
+        "{}\n[policy]\n{policy}\n[oidc]\nissuer = \"https://idp.example.com\"\nclient_id = \"ikepass\"\nadmin_groups = [\"a\"]\n{oidc_extra}\n",
+        f.base()
+    )
+}
+
+#[test]
+fn sign_in_restriction_settings() {
+    let f = Fixture::new();
+    let s = f.load(&oidc_with(&f, "", "")).unwrap();
+    let o = s.config.oidc.as_ref().unwrap();
+    assert!(o.allowed_email_domains.is_empty() && !o.allow_unverified_email);
+    assert!(o.required_claims.is_empty());
+
+    let ok = oidc_with(
+        &f,
+        "allowed_email_domains = [\"example.com\", \".example.org\"]\n\
+         [oidc.required_claims]\nhd = \"example.com\"\ntid = [\"t1\", \"t2\"]",
+        "",
+    );
+    let s = f.load(&ok).unwrap();
+    let o = s.config.oidc.as_ref().unwrap();
+    assert_eq!(o.allowed_email_domains, ["example.com", ".example.org"]);
+    assert_eq!(o.required_claims["hd"], ["example.com"]);
+    assert_eq!(o.required_claims["tid"], ["t1", "t2"]);
+
+    for bad in [
+        "Example.com",
+        "example",
+        "@example.com",
+        "*.example.com",
+        "..example.com",
+        "",
+    ] {
+        let e = f.errors(&oidc_with(&f, &format!("allowed_email_domains = [{bad:?}]"), ""));
+        assert!(has(&e, "oidc.allowed_email_domains"), "{bad}: {e:?}");
+    }
+    let e = f.errors(&oidc_with(&f, "[oidc.required_claims]\nhd = []", ""));
+    assert!(has(&e, "oidc.required_claims.hd"), "{e:?}");
+    let e = f.errors(&oidc_with(&f, "[oidc.required_claims]\nhd = [\"\"]", ""));
+    assert!(has(&e, "oidc.required_claims.hd"), "{e:?}");
+
+    let s = f
+        .load(&oidc_with(&f, "allow_unverified_email = true", ""))
+        .unwrap();
+    assert!(
+        s.warnings
+            .iter()
+            .any(|w| w.contains("allow_unverified_email has no effect"))
+    );
+}
+
+#[test]
+fn default_class_without_allowlist_warns() {
+    let f = Fixture::new();
+    let r15 = |s: &Settings| s.warnings.iter().any(|w| w.contains("R15"));
+    let s = f
+        .load(&oidc_with(&f, "", "default_class = \"vg:staff\""))
+        .unwrap();
+    assert!(r15(&s), "{:?}", s.warnings);
+    assert!(!r15(&f.load(&oidc_with(&f, "", "")).unwrap()));
+    let listed = oidc_with(
+        &f,
+        "allowed_email_domains = [\"example.com\"]",
+        "default_class = \"vg:staff\"",
+    );
+    assert!(!r15(&f.load(&listed).unwrap()));
+    let claims = oidc_with(
+        &f,
+        "[oidc.required_claims]\nhd = \"example.com\"",
+        "default_class = \"vg:staff\"",
+    );
+    assert!(!r15(&f.load(&claims).unwrap()));
+}
+
 #[test]
 fn missing_file() {
     let f = Fixture::new();

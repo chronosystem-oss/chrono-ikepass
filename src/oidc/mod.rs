@@ -3,6 +3,7 @@
 //! Hand-rolled on reqwest (rustls) and ring instead of the `openidconnect` crate; see
 //! docs/dev-notes.md (M1) for the reasons.
 
+pub mod allow;
 pub mod claims;
 pub mod jwt;
 
@@ -480,6 +481,9 @@ mod tests {
             username_claim: "preferred_username".into(),
             admin_groups: vec![],
             ca_file: None,
+            allowed_email_domains: vec![],
+            allow_unverified_email: false,
+            required_claims: Default::default(),
         };
         let c = OidcClient::new(
             &cfg,

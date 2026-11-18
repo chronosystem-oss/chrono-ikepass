@@ -292,6 +292,8 @@ admin-policy-hint = The configuration in effect, read only. Change it in the con
 
 error-session-not-found-title = Session not found
 error-session-not-found-message = The session does not exist or has already ended.
+error-account-not-allowed-title = Account not allowed
+error-account-not-allowed-message = This account may not use this VPN. Sign in with your organisation account, or ask your administrator.
 
 ## Windows script without the password ([vpn] windows_embed_secret = false)
 
