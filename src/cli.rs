@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 
 use crate::config::{self, ConfigError, EnvMap, Settings, TlsMode};
 use crate::domain::secret::DeviceSecret;
-use crate::{server, storage, telemetry, tls};
+use crate::{admin, server, storage, telemetry, tls};
 
 /// sysexits.h EX_CONFIG; systemd can stop restarting on it.
 pub const EXIT_CONFIG: u8 = 78;
@@ -43,9 +43,69 @@ pub enum Command {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=100))]
         count: u32,
     },
+    /// Administrator tools (API tokens)
+    Admin {
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
+    /// Audit log tools
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommand,
+    },
     /// Print the version
     Version,
 }
+
+#[derive(Debug, Subcommand)]
+pub enum AdminCommand {
+    /// Admin API tokens (design §4.4). Only their SHA-256 is stored; a new token is shown once.
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TokenCommand {
+    /// Create a token and print it once
+    Create {
+        /// Unique name, e.g. the system that will use it
+        #[arg(long)]
+        name: String,
+        /// devices:read, devices:revoke, audit:read (repeatable; default: all three)
+        #[arg(long = "scope", value_name = "SCOPE")]
+        scopes: Vec<String>,
+        /// Expire after this many days (default: never)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=3650))]
+        expires_days: Option<u32>,
+    },
+    /// List tokens (never the token values)
+    List,
+    /// Revoke a token by name or id
+    Revoke {
+        #[arg(value_name = "NAME_OR_ID")]
+        name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuditCommand {
+    /// Check the hash chain and that every device and approval has the audit row that
+    /// created it. Exit status 1 names the first bad row
+    Verify,
+    /// Print audit rows as JSON Lines
+    Export {
+        /// Only rows with a sequence number greater than this
+        #[arg(long, default_value_t = 0)]
+        since: i64,
+    },
+}
+
+/// `audit verify` found a problem.
+pub const EXIT_AUDIT_BROKEN: u8 = 1;
+/// The command could not run (database, arguments).
+pub const EXIT_ERROR: u8 = 2;
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
@@ -76,7 +136,191 @@ pub fn run(cli: Cli) -> ExitCode {
             let srv = server::Server::prepare(settings).await?;
             srv.run(server::shutdown_signal()).await
         }),
+        Command::Admin {
+            command: AdminCommand::Token { command },
+        } => with_storage(&path, &env, |pool| token(pool, command)),
+        Command::Audit {
+            command: AuditCommand::Verify,
+        } => with_storage(&path, &env, audit_verify),
+        Command::Audit {
+            command: AuditCommand::Export { since },
+        } => with_storage(&path, &env, move |pool| audit_export(pool, since)),
     }
+}
+
+/// Runs `f` with the database only. Secrets and keys are not needed (nor read), so the
+/// administrator's shell does not need the service's environment file.
+fn with_storage<F, Fut>(path: &Path, env: &EnvMap, f: F) -> ExitCode
+where
+    F: FnOnce(sqlx::SqlitePool) -> Fut,
+    Fut: std::future::Future<Output = Result<ExitCode, anyhow::Error>>,
+{
+    let config = match config::load_raw(path, env) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return ExitCode::from(EXIT_CONFIG);
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: cannot start runtime: {e}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    rt.block_on(async move {
+        let pool = match storage::connect(&config.storage).await {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("error: opening database: {e}");
+                return ExitCode::from(EXIT_ERROR);
+            }
+        };
+        if let Err(e) = storage::ensure_migrated(&pool).await {
+            eprintln!("error: {e} (run `ikepass migrate`)");
+            return ExitCode::from(EXIT_ERROR);
+        }
+        let code = match f(pool.clone()).await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                ExitCode::from(EXIT_ERROR)
+            }
+        };
+        pool.close().await;
+        code
+    })
+}
+
+fn fmt_opt(ms: Option<i64>) -> String {
+    ms.map(crate::notify::render::rfc3339_ms)
+        .unwrap_or_else(|| "-".into())
+}
+
+async fn token(pool: sqlx::SqlitePool, cmd: TokenCommand) -> Result<ExitCode, anyhow::Error> {
+    use secrecy::ExposeSecret as _;
+    match cmd {
+        TokenCommand::Create {
+            name,
+            scopes,
+            expires_days,
+        } => match admin::create_token(&pool, &name, &scopes, expires_days).await {
+            Ok(t) => {
+                eprintln!(
+                    "Token {name} ({}) created. It is shown only now; store it safely.",
+                    t.id
+                );
+                println!("{}", t.token.expose_secret());
+                Ok(ExitCode::SUCCESS)
+            }
+            Err(e @ (admin::TokenError::Db(_) | admin::TokenError::Random(_))) => Err(e.into()),
+            Err(e) => {
+                eprintln!("error: {e}");
+                Ok(ExitCode::from(EXIT_ERROR))
+            }
+        },
+        TokenCommand::List => {
+            println!(
+                "{:<36}  {:<24}  {:<20}  {:<24}  {:<24}  {:<24}  status",
+                "id", "name", "scopes", "created", "expires", "last used"
+            );
+            let now = storage::now_ms();
+            for t in admin::list_tokens(&pool).await? {
+                let status = if t.revoked_at.is_some() {
+                    "revoked"
+                } else if t.expires_at.is_some_and(|e| e <= now) {
+                    "expired"
+                } else {
+                    "active"
+                };
+                let scopes: Vec<String> = serde_json::from_str(&t.scopes).unwrap_or_default();
+                println!(
+                    "{:<36}  {:<24}  {:<20}  {:<24}  {:<24}  {:<24}  {status}",
+                    t.id,
+                    t.name,
+                    scopes.join(","),
+                    fmt_opt(Some(t.created_at)),
+                    fmt_opt(t.expires_at),
+                    fmt_opt(t.last_used_at),
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        TokenCommand::Revoke { name } => match admin::revoke_token(&pool, &name).await {
+            Ok(true) => {
+                println!("revoked {name}");
+                Ok(ExitCode::SUCCESS)
+            }
+            Ok(false) => {
+                println!("{name} was already revoked");
+                Ok(ExitCode::SUCCESS)
+            }
+            Err(admin::TokenError::NotFound) => {
+                eprintln!("error: no token {name:?}");
+                Ok(ExitCode::from(EXIT_ERROR))
+            }
+            Err(e) => Err(e.into()),
+        },
+    }
+}
+
+/// Design §8.3 / threat-model §4: the chain from the oldest kept row, then the cross-check
+/// of devices and approvals against the rows that created them.
+async fn audit_verify(pool: sqlx::SqlitePool) -> Result<ExitCode, anyhow::Error> {
+    let mut ok = true;
+    match crate::audit::verify(&pool).await {
+        Ok(n) => println!("audit chain: OK ({n} rows)"),
+        Err(crate::audit::VerifyError::Db(e)) => return Err(e.into()),
+        Err(e) => {
+            println!("audit chain: BROKEN: {e}");
+            ok = false;
+        }
+    }
+    let orphans = crate::audit::cross_check(&pool).await?;
+    if orphans.is_empty() {
+        println!("devices and approvals: OK (each has its audit row)");
+    } else {
+        ok = false;
+        for d in &orphans.devices {
+            println!("device without device.issue audit row: {d}");
+        }
+        for a in &orphans.approvals {
+            println!("approval without approval.create audit row: {a}");
+        }
+    }
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_AUDIT_BROKEN)
+    })
+}
+
+async fn audit_export(pool: sqlx::SqlitePool, since: i64) -> Result<ExitCode, anyhow::Error> {
+    use std::io::Write as _;
+    let mut after = since;
+    let stdout = std::io::stdout();
+    loop {
+        let rows = crate::audit::list(
+            &pool,
+            &crate::audit::Filter {
+                after_seq: Some(after),
+                limit: 1000,
+                ascending: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let Some(last) = rows.last() else {
+            break;
+        };
+        after = last.seq;
+        let mut out = stdout.lock();
+        for r in &rows {
+            writeln!(out, "{}", r.to_json())?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn gen_secret(count: u32) -> ExitCode {

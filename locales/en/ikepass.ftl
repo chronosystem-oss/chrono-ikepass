@@ -292,3 +292,12 @@ admin-policy-hint = The configuration in effect, read only. Change it in the con
 
 error-session-not-found-title = Session not found
 error-session-not-found-message = The session does not exist or has already ended.
+
+## Windows script without the password ([vpn] windows_embed_secret = false)
+
+steps-windows-nosecret-4 = The script creates the VPN connection “{ $name }” for your user. It does not contain your password.
+steps-windows-nosecret-5 = Connect from the network icon in the taskbar or Settings → Network & internet → VPN. When Windows asks, enter the login name and paste the password below, and tick “Remember my sign-in info”.
+steps-windows-nosecret-6 = Keep this page open until the first connection works: the password is shown only once.
+windows-paste = Enter these values at the first connection. The password is not in the script.
+ps1-paste = The connection was created without the password. Connect from the network icon in the taskbar; when asked, enter this login name and paste the password from the pickup page, and tick “Remember my sign-in info”:
+ps1-done-nosecret = Done. This script contains no password.

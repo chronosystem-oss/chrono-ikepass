@@ -12,7 +12,10 @@
 //!   single-quoted literal ([`ps_quote`]); the rest of the script only uses the variables.
 //!   Comments contain no dynamic text.
 //! - The password is saved by connecting once with `rasdial` (design §7.3; whether Windows
-//!   keeps it for later connections is to be tested on devices, M6).
+//!   keeps it for later connections is to be tested on devices, M6). With
+//!   `[vpn] windows_embed_secret = false` (S-4, threat-model R14) the script carries no
+//!   password: it creates the connection and tells the user to paste the password from the
+//!   pickup page at the first connection.
 
 use zeroize::Zeroizing;
 
@@ -83,25 +86,45 @@ pub(super) fn render(input: &Input<'_>) -> Result<Rendered, ProfileError> {
     let routes = format!("@({})", routes.join(", "));
 
     let q = ps_quote;
+    let embed = vpn.windows_embed_secret;
     let mut lines: Vec<String> = vec![
         "# ikepass: IKEv2 VPN connection for the current Windows user.".into(),
         "# Run in Windows PowerShell (not as administrator):".into(),
         "#   powershell -ExecutionPolicy Bypass -File <this file>".into(),
-        "# This file contains the device password. Delete it after running it.".into(),
+        if embed {
+            "# This file contains the device password. Delete it after running it.".into()
+        } else {
+            "# This file contains no password; it is entered at the first connection.".into()
+        },
         "$ErrorActionPreference = 'Stop'".into(),
         String::new(),
         format!("$name   = {}", q(&vpn.display_name)?),
         format!("$server = {}", q(&vpn.server_address)?),
         format!("$user   = {}", q(input.login_name)?),
-        format!("$secret = {}", q(input.secret)?),
+    ];
+    if embed {
+        lines.push(format!("$secret = {}", q(input.secret)?));
+    }
+    lines.extend([
         format!("$splitRoutes = {routes}"),
         String::new(),
         format!("$msgNotWindows = {}", q(t.get("ps1-not-windows"))?),
         format!("$msgCreating   = {}", q(t.get("ps1-creating"))?),
-        format!("$msgSaving     = {}", q(t.get("ps1-saving"))?),
-        format!("$msgSaved      = {}", q(t.get("ps1-saved"))?),
-        format!("$msgNotSaved   = {}", q(t.get("ps1-not-saved"))?),
-        format!("$msgDone       = {}", q(t.get("ps1-done"))?),
+    ]);
+    if embed {
+        lines.extend([
+            format!("$msgSaving     = {}", q(t.get("ps1-saving"))?),
+            format!("$msgSaved      = {}", q(t.get("ps1-saved"))?),
+            format!("$msgNotSaved   = {}", q(t.get("ps1-not-saved"))?),
+            format!("$msgDone       = {}", q(t.get("ps1-done"))?),
+        ]);
+    } else {
+        lines.extend([
+            format!("$msgPaste      = {}", q(t.get("ps1-paste"))?),
+            format!("$msgDone       = {}", q(t.get("ps1-done-nosecret"))?),
+        ]);
+    }
+    lines.extend([
         String::new(),
         "if (-not (Get-Command Add-VpnConnection -ErrorAction SilentlyContinue)) {".into(),
         "    Write-Host $msgNotWindows -ForegroundColor Red".into(),
@@ -110,7 +133,7 @@ pub(super) fn render(input: &Input<'_>) -> Result<Rendered, ProfileError> {
         String::new(),
         "# EAP-MSCHAPv2 without the Windows logon credentials.".into(),
         "$eapXml = [xml]@'".into(),
-    ];
+    ]);
     lines.extend(EAP_XML.lines().map(str::to_owned));
     lines.extend([
         "'@".to_owned(),
@@ -167,19 +190,30 @@ pub(super) fn render(input: &Input<'_>) -> Result<Rendered, ProfileError> {
         "    Add-VpnConnectionRoute -ConnectionName $name -DestinationPrefix $route".into(),
         "}".into(),
         String::new(),
-        "# Connect once so that Windows saves the password (RememberCredential).".into(),
-        "Write-Host $msgSaving".into(),
-        "rasdial $name $user $secret | Out-Null".into(),
-        "$saved = $LASTEXITCODE -eq 0".into(),
-        "rasdial $name /disconnect | Out-Null".into(),
-        "Remove-Variable secret".into(),
-        "if ($saved) {".into(),
-        "    Write-Host $msgSaved -ForegroundColor Green".into(),
-        "} else {".into(),
-        "    Write-Host $msgNotSaved -ForegroundColor Yellow".into(),
-        "}".into(),
-        "Write-Host $msgDone -ForegroundColor Yellow".into(),
     ]);
+    if embed {
+        lines.extend([
+            "# Connect once so that Windows saves the password (RememberCredential).".to_owned(),
+            "Write-Host $msgSaving".into(),
+            "rasdial $name $user $secret | Out-Null".into(),
+            "$saved = $LASTEXITCODE -eq 0".into(),
+            "rasdial $name /disconnect | Out-Null".into(),
+            "Remove-Variable secret".into(),
+            "if ($saved) {".into(),
+            "    Write-Host $msgSaved -ForegroundColor Green".into(),
+            "} else {".into(),
+            "    Write-Host $msgNotSaved -ForegroundColor Yellow".into(),
+            "}".into(),
+            "Write-Host $msgDone -ForegroundColor Yellow".into(),
+        ]);
+    } else {
+        lines.extend([
+            "# The password is entered (pasted) at the first connection.".to_owned(),
+            "Write-Host $msgPaste -ForegroundColor Yellow".into(),
+            "Write-Host $user".into(),
+            "Write-Host $msgDone -ForegroundColor Green".into(),
+        ]);
+    }
 
     let mut body = Zeroizing::new(String::with_capacity(4096));
     body.push_str(BOM);
@@ -297,6 +331,21 @@ mod tests {
         assert!(render(&input(&v, login, Locale::En)).is_err());
     }
 
+    /// S-4: the script without the password (design §7.3, threat-model R14).
+    #[test]
+    fn snapshot_without_the_secret() {
+        let mut v = vpn();
+        v.windows_embed_secret = false;
+        let r = render(&input(&v, "alice+k7mq@vpn.example.com", Locale::En)).unwrap();
+        let s = text(&r);
+        assert!(!s.contains(SECRET) && !s.contains("$secret"), "{s}");
+        assert!(s.contains("$user   = 'alice+k7mq@vpn.example.com'"));
+        assert!(!s.contains("rasdial $name $user"));
+        insta::assert_snapshot!(s);
+        let ja = text(&render(&input(&v, "alice+k7mq@vpn.example.com", Locale::Ja)).unwrap());
+        assert!(!ja.contains(SECRET) && ja.contains("貼り付け"));
+    }
+
     #[test]
     fn debug_of_rendered_input_redacts() {
         let v = vpn();
@@ -321,10 +370,13 @@ mod tests {
         let mut hostile = vpn();
         hostile.display_name = "x'; calc; '\u{2019}$(evil)` \"q\" @' '@ 社内".into();
         hostile.windows_split_routes = vec!["192.0.2.0/24".into()];
+        let mut no_secret = hostile.clone();
+        no_secret.windows_embed_secret = false;
         let cases = [
             (vpn(), "alice+k7mq@vpn.example.com", Locale::En),
             (vpn(), "alice+k7mq@vpn.example.com", Locale::Ja),
             (hostile, "o'brien+k7mq@vpn.example.com", Locale::Ja),
+            (no_secret, "o'brien+k7mq@vpn.example.com", Locale::Ja),
         ];
         for (n, (v, login, locale)) in cases.iter().enumerate() {
             let r = render(&input(v, login, *locale)).unwrap();
@@ -360,29 +412,30 @@ mod tests {
                 stdout.contains(&format!("VAR user={login}")),
                 "case {n}: {stdout}"
             );
-            assert!(
+            assert_eq!(
                 stdout.contains(&format!("VAR secret={SECRET}")),
+                v.windows_embed_secret,
                 "case {n}: {stdout}"
             );
             let mut cmds: Vec<&str> = stdout.lines().filter_map(|l| l.strip_prefix("CMD ")).collect();
             cmds.sort_unstable();
             cmds.dedup();
-            assert_eq!(
-                cmds,
-                [
-                    "Add-VpnConnection",
-                    "Add-VpnConnectionRoute",
-                    "Get-Command",
-                    "Get-VpnConnection",
-                    "Out-Null",
-                    "Remove-Variable",
-                    "Remove-VpnConnection",
-                    "Set-VpnConnectionIPsecConfiguration",
-                    "Write-Host",
-                    "rasdial",
-                ],
-                "case {n}: unexpected commands"
-            );
+            let mut expected = vec![
+                "Add-VpnConnection",
+                "Add-VpnConnectionRoute",
+                "Get-Command",
+                "Get-VpnConnection",
+                "Out-Null",
+                "Remove-Variable",
+                "Remove-VpnConnection",
+                "Set-VpnConnectionIPsecConfiguration",
+                "Write-Host",
+                "rasdial",
+            ];
+            if !v.windows_embed_secret {
+                expected.retain(|c| *c != "Remove-Variable");
+            }
+            assert_eq!(cmds, expected, "case {n}: unexpected commands");
         }
     }
 }

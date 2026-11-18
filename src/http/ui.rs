@@ -581,13 +581,22 @@ fn steps(t: &Ui, kind: PickupKind, vpn: &crate::config::VpnConfig, file: &str) -
     let ids: &[&str] = match kind {
         PickupKind::Ios => &["steps-ios-1", "steps-ios-2", "steps-ios-3", "steps-ios-4"],
         PickupKind::MacOs => &["steps-macos-1", "steps-macos-2", "steps-macos-3", "steps-macos-4"],
-        PickupKind::Windows => &[
+        PickupKind::Windows if vpn.windows_embed_secret => &[
             "steps-windows-1",
             "steps-windows-2",
             "steps-windows-3",
             "steps-windows-4",
             "steps-windows-5",
             "steps-windows-6",
+        ],
+        // S-4: the script has no password; it is pasted at the first connection.
+        PickupKind::Windows => &[
+            "steps-windows-1",
+            "steps-windows-2",
+            "steps-windows-3",
+            "steps-windows-nosecret-4",
+            "steps-windows-nosecret-5",
+            "steps-windows-nosecret-6",
         ],
         PickupKind::Android => &["android-intro"],
         PickupKind::Other => &["steps-other-1"],
@@ -696,7 +705,13 @@ pub(super) async fn pickup_page(
         download,
         steps: steps(t, kind, vpn, &file),
         command: (kind == PickupKind::Windows).then(|| windows_command(&file)),
-        fallback: (kind == PickupKind::Windows).then(|| t.get("windows-fallback")),
+        fallback: (kind == PickupKind::Windows).then(|| {
+            if vpn.windows_embed_secret {
+                t.get("windows-fallback")
+            } else {
+                t.get("windows-paste")
+            }
+        }),
         android_fields,
         server: &vpn.server_address,
         remote_id: &vpn.remote_identifier,
@@ -823,6 +838,11 @@ mod tests {
             }
             let w = steps(t, PickupKind::Windows, &vpn, "ikepass-a-b.ps1").join(" ");
             assert!(w.contains("ikepass-a-b.ps1") && w.contains("Example VPN"), "{w}");
+            let mut paste = vpn.clone();
+            paste.windows_embed_secret = false;
+            let p = steps(t, PickupKind::Windows, &paste, "ikepass-a-b.ps1");
+            assert_ne!(p, steps(t, PickupKind::Windows, &vpn, "ikepass-a-b.ps1"));
+            assert!(p.iter().all(|s| !s.starts_with("steps-")), "{p:?}");
         }
     }
 
