@@ -58,6 +58,7 @@ display_name = "Example VPN"
 on_demand = false                # Apple OnDemandEnabled (connect automatically)
 include_all_networks = false     # Apple IncludeAllNetworks (full tunnel)
 windows_split_routes = []        # Windows: empty = full tunnel; else split tunnel with these routes, e.g. ["192.0.2.0/24"]
+windows_embed_secret = true      # Windows: false = the .ps1 carries no password; it is pasted at the first connection
 
 [policy]
 approval_hours = 9               # 1..=24
@@ -99,25 +100,39 @@ dae_address = "127.0.0.1:3799"
 dae_secret_env = "IKEPASS_DAE_SECRET_GW1"   # >= 16 characters
 
 [notify]
-notify_user_on = ["device_issued", "device_revoked", "credential_expiring"]
-notify_admin_on = ["device_issued"]
+# Events: device_issued, device_revoked, credential_expiring, pending_admin, device_allowed,
+# approval_created, flag_raised, dae_failed (administrators only). Defaults shown.
+notify_user_on = ["device_issued", "device_revoked", "credential_expiring", "pending_admin", "device_allowed"]
+notify_admin_on = ["pending_admin", "flag_raised", "dae_failed"]
 admin_emails = ["vpn-admin@example.com"]
+retry_hours = 24                 # exponential backoff (30 s doubling, at most 1 h apart), then given up
+# ca_file = "/etc/ikepass/notify-ca.pem"   # trust only this CA for SMTP and webhooks (private CA)
 
 [notify.smtp]
 host = "smtp.example.com"
 port = 587
-starttls = true
+starttls = true                  # false = implicit TLS (SMTPS, usually port 465)
 from = "ikepass@example.com"
+username = "ikepass@example.com"
 password_env = "IKEPASS_SMTP_PASSWORD"
+timeout_secs = 30
 
 [[notify.webhook]]
 url = "https://hooks.example.com/vpn"
-secret_env = "IKEPASS_WEBHOOK_SECRET"
+secret_env = "IKEPASS_WEBHOOK_SECRET"   # whsec_<base64> (Standard Webhooks) or any string >= 16 characters
+# events = ["device_issued", "flag_raised"]   # default: notify_admin_on
 
 [geo]
+# MaxMind DB files: GeoLite2 / DB-IP Lite Country (country.iso_code) and ASN
+# (autonomous_system_number). Re-read on SIGHUP.
 enabled = false
 country_mmdb = "/var/lib/ikepass/geo/country.mmdb"
 asn_mmdb = "/var/lib/ikepass/geo/asn.mmdb"
+
+[audit]
+export = "none"                  # none | stdout | syslog: JSON Lines copy of every audit row
+syslog_socket = "/dev/log"
+syslog_facility = "authpriv"     # auth | authpriv | daemon | local0..local7
 
 [retention]
 audit_days = 400

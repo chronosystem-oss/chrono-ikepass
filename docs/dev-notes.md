@@ -1,6 +1,6 @@
 # 開発メモ
 
-各段階 (M0〜M4) で決めたこと・設計書からの差・先送りした項目。設計の正本は design.md。
+各段階 (M0〜M5) で決めたこと・設計書からの差・先送りした項目。設計の正本は design.md。
 
 ## M0
 
@@ -564,3 +564,110 @@ design.md を直していないもの。
 
 - 推移で intl-memoizer・intl_pluralrules・type-map・self_cell・fluent-langneg が入る (MIT OR Apache-2.0)
 - cargo deny: advisories / bans / licenses / sources とも ok。新しい除外なし
+
+## M5
+
+管理画面・管理 API・通知の送信・監査の CLI と出力・GeoIP (MMDB)・メトリクスの網羅・Windows のスクリプトで秘密を入れない形 (S-4)。
+
+### 決めたこと
+
+| 項目 | 決定 | 理由 |
+|---|---|---|
+| 管理者の判定 | ログイン時の `admin_groups` との一致 (M1 からセッションに記録) をそのまま使う。管理の全経路は `AdminAuthed` で 非管理者は 403・未ログインは GET がログインへ・POST が 401 | IdP に毎回問い合わせない。グループから外れても最長 8 時間 (セッションの絶対期限) は管理者のまま |
+| 管理者の再認証 | 求めない | 設計に無い。失効は取り消せないが 業務妨害の対策は監査と持ち主への通知 (threat-model §5)。必要なら後続で step-up の purpose を足す |
+| 管理の操作 | 許可 (pending_admin → active・承認は作らない)・却下 (pending のみ → revoked `admin_reject`)・失効 (`admin`)・セッションの切断 (DAE `admin_disconnect`)。どれも状態に対して冪等 | 設計 §2.3・§4.7・§8.5。却下の経路は §4.4 に無かったので足した |
+| 失効の主体 | `Revoker::{Admin, Api}` を追加。`revoked_by` は `admin:<user id>` / `api:<token id>`・監査の actor_type は admin / api | 誰の操作か監査と端末の行の両方に残す |
+| 管理 API | `/api/v1/*` を public に置き Bearer だけで認証 (cookie を見ない)。scope は devices:read / devices:revoke / audit:read。`since` は監査の seq | seq は連鎖の順序で一意。時刻だと同じミリ秒の行で取りこぼす |
+| トークン | `ikp_` + 256 bit の base64url。DB には SHA-256 だけ。作成時に 1 回だけ stdout へ (説明は stderr)。期限は任意。最終利用は 60 秒ごとに更新 | 設計 §4.4。stdout に値だけを出すとスクリプトで受けやすい |
+| CLI | `admin token create / list / revoke`・`audit verify`・`audit export`。設定は `load_raw` で読み DB だけを開く (秘密の環境変数は要らない)。マイグレーション未適用なら止まる | 管理者のシェルに環境ファイルが無くても使える |
+| `audit verify` | 連鎖 (最初の不一致の seq) に加え devices / approvals と `device.issue` / `approval.create` を突き合わせる (監査の最古の行より新しい行だけ)。問題は終了コード 1・実行できないときは 2 | threat-model §4 の「承認行を監査と突合 (`audit verify`)」 |
+| 監査の出力 | `[audit] export = none / stdout / syslog`。2 秒ごとに `audit_export` の seq の次から JSON Lines。syslog は `/dev/log` へ BSD 形式 (`syslog(3)` と同じ)。書けなければ seq を進めず次回 (syslog は接続し直す) | DB の外へ確実に出す。トランザクションの中で書くとロールバックした行が出る |
+| 通知の送信 | outbox を 5 秒ごとに読み 1 回 32 行を並行に送る。成功で `sent_at`・失敗で `next_attempt_at = 今 + 30 秒 × 2^(n−1)` (最大 1 時間)・`created_at + retry_hours` を越えるなら `dead_at` + 監査 `notify.give_up` + `ikepass_notify_dropped_total` | 24 時間で 30 回。最初の 1 時間に 8 回 |
+| 恒久的な失敗 | SMTP の 5xx (宛先の誤りなど)・宛先の形の誤り・設定から消えた Webhook・SMTP 未設定は 1 回で断念 | 再送しても直らない |
+| SMTP | lettre 0.11 (`tokio1-rustls`・`ring`・`rustls-platform-verifier`。既定の native-tls を外す)。STARTTLS 必須 (`Tls::Required`) か SMTPS (`Tls::Wrapper`)。`notify.ca_file` があればその CA だけを信頼。接続は 1 通ごと (pool なし) | rustls だけ。OIDC と同じく OS の信頼ストアで検証 |
+| メールの形 | プレーンテキスト・UTF-8。件名と本文は Fluent (`mail-<event>-subject/body`)。差し込むのは決まった項目だけで 制御文字は空白にする。Message-ID は行ごとに固定 | 秘密が payload に紛れても出ない (試験で確認)。ヘッダーへの改行の注入を防ぐ |
+| 通知の言語 | ログインのたびに画面の言語 (cookie → Accept-Language → 既定) を `users.locale` に記録し 本人宛ての行に写す。管理者宛ては `server.default_locale` | 設計 §1.4 の言語の決め方をそのまま使う |
+| Webhook | Standard Webhooks。`webhook-id = msg_<行の ID>` (再送でも同じ)・`webhook-timestamp` は送った時刻・本文は `{type, timestamp, data}`。`whsec_` で始まる秘密は残りを base64 (padding は任意) として鍵に・それ以外は文字列のバイト。redirect は追わない。2xx 以外は再送 | 参照ライブラリの試験ベクタ 2 つ (文字列と 256 byte) で一致を確認 |
+| Webhook の宛先の表示 | ログ・監査・管理画面の設定表示では host (設定表示は origin) まで | URL の経路にトークンを持つサービスが多い |
+| 発行の確認の画面 | `GET /devices/{id}/review`。発行の通知のリンク先。見るだけで 失効はボタン (POST + CSRF)。他人の端末は 404 | 設計 §8.6 の「リンク単体では失効しない」 |
+| 期限の案内 | スケジューラの段 6。14 日前と 3 日前を各 1 回 (`devices.remind14_at` / `remind3_at`)。資格情報がその日数以下の端末と 更新で置き換え中の旧端末は送らない。14 日の窓を逃したら 3 日だけ | 設計 §2.9 |
+| 新しいイベント | `device_allowed` (管理者の許可を本人へ・既定 ON) | 許可されたことを本人が知る手段が他に無い |
+| GeoIP | `Mmdb` (maxminddb 0.33)。country は `country.iso_code`・ASN は `autonomous_system_number` を `AS<n>`。起動時に読めなければ起動しない・SIGHUP で読み直し 失敗は前の DB のまま。承認と発行のときにブラウザの国と ASN を記録 | M2 の判定 (承認の行の値 → 無ければ承認時の IP を引く) はそのまま |
+| SIGHUP | TLS と GeoIP を読み直し 監査 `system.reload` を書く。設定ファイルは読み直さない | `admin.config_reload` は設定の読み直しが無いので書かない |
+| メトリクス | 既知のラベルの値を起動時に 0 で登録。`ikepass_notify_sent_total`・`ikepass_notify_dropped_total`・`ikepass_admin_actions_total`・`ikepass_api_requests_total`・`ikepass_audit_export_total`・`ikepass_geo_loaded` を追加。`ikepass_notify_failures_total` は失敗した送信の回数 | 一度も起きていない counter が /metrics に無いと監視の式が書きにくい |
+| CSV | UTF-8 BOM・CRLF・RFC 4180 の引用。`= + - @` タブ CR で始まるセルに `'` を前置 (OWASP CSV Injection)。最大 1 万行。出力は監査 `admin.audit_export` | Excel で日本語が化けない・式として実行させない |
+| 設定の表示 | `Config` に Serialize を付け JSON → null を落として TOML で表示。Webhook の URL は origin まで | 秘密は設定に無い (環境変数の名前だけ) |
+| S-4 (PO の決定) | `[vpn] windows_embed_secret` (既定 true)。false なら `$secret` も rasdial の接続も無いスクリプトにし 受け取り画面の手順を「最初の接続で貼り付け」に替える | `windows_split_routes` と同じ `[vpn]` の Windows の項目に並べた |
+
+### 設計書との差
+
+design.md を直したもの。
+
+| 項目 | 設計書 (M4 まで) | M5 (design.md も修正) | 理由 |
+|---|---|---|---|
+| §2.2 スケジューラ・通知 | 通知の再送は M5・lettre | 期限の案内を追加・lettre (rustls) | 実装 |
+| §2.9 期限の案内 | 14 日前と 3 日前 | 各 1 回・送らない端末の条件 | 上の表 |
+| §4.3 経路 | review なし | `GET /devices/{id}/review` | 発行の通知のリンク先 |
+| §4.4 管理 | 9 経路 | reject・セッションの切断・audit.csv を追加。scope・`since` の意味・トークンの形・管理者の判定と再認証なし・監査と通知 | 上の表 |
+| §4.5 エラーコード | | `E_SESSION_NOT_FOUND` 404 | 管理画面の切断 |
+| §4.6 レート制限 | | 管理 API 120 / 分 / トークン | |
+| §5.1 テーブル | | `audit_export`・`users.locale`・`devices.remind14_at / remind3_at`・`outbox.locale` (0005) | |
+| §5.5 保持期間 | outbox なし | 送信済み・断念から 30 日 | |
+| §6.1 設定 | | `[notify] retry_hours / ca_file`・`smtp.username / timeout_secs`・`webhook.events`・`[audit]`・`[vpn] windows_embed_secret`。SIGHUP で読み直すもの | |
+| §7.3 Windows | 秘密を入れる形だけ | `windows_embed_secret = false` の形 | S-4 |
+| §8.1 メトリクス | 13 個 | 6 個を追加・0 での登録・ゲージの更新の契機 | 上の表 |
+| §8.3 監査 | admin.config_reload | 書かない (設定の読み直しが無い)。`session.disconnect`・`admin.audit_export`・`admin.token_create / revoke`・`notify.give_up`・`system.reload` を追加。`audit verify` の突合と終了コード・JSON Lines の出し方 | |
+| §8.4 不一致 | MMDB (N-9) | 使う項目・読み直し・承認と発行での記録 | |
+| §8.5 管理機能 | CSV 出力 | CSV インジェクションの対策・設定の表示で隠すもの | |
+| §8.6 通知 | 7 種 | `device_allowed` を追加・イベント名と送り先の設定・言語・Webhook の形と鍵・再送の時刻表と断念 | |
+| §9 crate | lettre・maxminddb | 版と機能 | |
+| §10.3 試験 | | API (M5) の行 | |
+
+threat-model.md も直した: R14 (秘密を入れない形を選べる)。
+
+design.md を直していないもの。
+
+| 項目 | 設計書 | M5 | 理由 |
+|---|---|---|---|
+| §4.7 冪等 | `Idempotency-Key` は POST /devices | 管理 API の revoke は状態に対して冪等で キーは受けない | §4.7 の「revoke は状態に対して冪等」 |
+| §8.6 再送の時刻表 | 指数バックオフで 24 時間 | 30 秒から倍々・最大 1 時間 | 設計は間隔を決めていない (§8.6 に書き足した) |
+
+### 先送り
+
+| 項目 | 時期 |
+|---|---|
+| 管理者の操作の再認証 (step-up) | 要望が出てから |
+| 管理画面で承認の取り消し (端末を残して切断し再接続させない) | 要望が出てから (今は切断か失効) |
+| 管理 API での監査の読み出しの監査 (`admin.audit_export` は画面の CSV だけ) | 必要なら |
+| 通知の送信の複数台での調停 (2 台で同じ行を送りうる) | スケジューラと一緒に |
+| 管理者向けの通知の集約 (flag が続くとき) | 実運用の量を見て |
+| メールの HTML・DKIM | 後続 (DKIM は送信側の MTA の仕事) |
+| GeoIP の DB の自動更新 | 運用 (geoipupdate などで置き換えて SIGHUP) |
+| 監査の擬名化 | 後続 (threat-model §7) |
+| Windows で秘密を入れない形の実機の確かめ (資格情報の保存の画面) | M6 |
+
+### 試験
+
+| 種類 | 数 | 内容 |
+|---|---|---|
+| 単体 (src) | 169 (M4 から +16) | Webhook の署名 (Standard Webhooks の試験ベクタ 2 つ)・`whsec_` の鍵・Debug と host で秘密を隠す・再送の時刻表 (24 時間で 30 回)・全イベントの文面 (両言語・payload の他の値が出ない)・時刻の書式・CSV のセル (式の文字・引用)・日付・LIKE のエスケープ・トークン名・MMDB の読み (試験で作った DB)・イベント名の往復・syslog の形・Windows の秘密なしのスナップショットと pwsh の構文解析 (4 件目)・受け取り画面の手順 |
+| 結合 tests/m5.rs | 14 | 管理の全経路の認可 (未ログイン・非管理者 403・CSRF つきでも 403・利用者側の IDOR)・許可 / 却下 / 失効 / 切断と冪等と監査と通知・検索のエスケープ・監査の画面と CSV (式のセル)・設定の表示に秘密と Webhook の経路が出ない・管理 API (401 と WWW-Authenticate・scope・冪等な失効・since の続き・失効と期限切れのトークン・保存は SHA-256 だけ)・レート制限・CLI (トークンの作成と一覧と失効・`audit verify` の突合と改ざんの seq・`audit export`)・SMTP (STARTTLS と SMTPS・AUTH・日本語の件名と本文・確認のリンク・秘密が無い) と Webhook (署名の検証)・再送の時刻表どおりの 30 回と断念と監査・恒久的な失敗・期限の案内 (各 1 回・対象外の端末・窓を逃した場合)・MMDB での承認の国と ASN と flag と SIGHUP の失敗・JSON Lines の出力 (失敗で進まない・syslog)・/metrics の名前とラベル・DAE の失敗を管理者へ |
+| 既存 | m1 19・m2 14・m3 13・m4 5・server 8 | そのまま通る。試験の設定に `[notify.smtp]` を足した (SMTP が無いとメールを積まなくなったため)。m2 の geo の試験は空の MMDB を作って使う (存在しないパスは起動で止まるようになった) |
+
+- 再送の時刻表は `process_due(now)` に時刻を渡して進めた。tokio の時間を止める形は使っていない: 時刻は DB の `next_attempt_at` と比べるため 壁時計を差し替える必要があり sqlx の待ち (タイマー) も時間を止めると進んでしまう
+- SMTP はプロセス内の偽のサーバー (tests/support/smtp.rs。rcgen の自己署名・tokio-rustls・AUTH PLAIN / LOGIN・451 と 550)。Webhook も TLS の偽の受信 (tests/support/hook.rs)。mailpit などのコンテナは使っていない
+- MMDB は試験の中で書く (tests/support/mmdb.rs。IPv4・24 bit のレコード)。MaxMind の試験用 DB は使っていない (crate に同梱されておらず 取り込むと出典の管理が要る)
+- pwsh の構文解析は `IKEPASS_PWSH` に公式コンテナ (`mcr.microsoft.com/powershell`) を包む script を渡して 4 件とも通した
+
+### 新しい crate
+
+| crate | 版 | 用途 |
+|---|---|---|
+| lettre | 0.11.24 (既定の機能なし・`smtp-transport`・`builder`・`tokio1-rustls`・`ring`・`rustls-platform-verifier`) | SMTP (STARTTLS / SMTPS)・メールの組み立て |
+| maxminddb | 0.33.0 (ISC・既定の機能なし) | GeoIP の MMDB |
+| tokio (dev) | 機能 `io-util` を追加 | 試験の SMTP サーバー |
+
+- 推移で quoted_printable (0BSD)・email-encoding・mime・httpdate・fastrand・socket2・ipnetwork・memchr が入る
+- cargo deny: advisories / bans / licenses / sources とも ok。deny.toml の licenses に `0BSD` を足した (quoted_printable。条件の無い許諾で MIT OR Apache-2.0 の配布と両立する)。重複の警告は main と同じ 18 件 (増えていない)
+- OpenSSL・native-tls・aws-lc-rs は依存に無い (`cargo tree -i` で確認)
+- scripts/it-radius.sh 2 回 (16〜17 秒)・scripts/it-ike.sh 2 回 (110 秒) とも全ケース PASS。M5 で結合試験の中身は変えていない

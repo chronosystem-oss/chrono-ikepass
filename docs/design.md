@@ -91,8 +91,8 @@ flowchart LR
 | 資格情報サービス | 秘密生成・NT ハッシュ計算・暗号化保存 | md4 + aes-gcm |
 | 承認サービス | 承認の作成・延長・失効・期限計算 | 自前 |
 | DAE クライアント | RFC 5176 Disconnect-Request 送信 | 自前の最小実装 |
-| スケジューラ | 期限切れ検出・DAE の投入・Interim の途絶・保持期間の掃除 (通知の再送は M5) | tokio タスク (§2.7) |
-| 通知 | メール (SMTP) と Webhook | lettre / reqwest |
+| スケジューラ | 期限切れ検出・DAE の投入・Interim の途絶・保持期間の掃除・期限 14 日前 / 3 日前の案内 | tokio タスク (§2.7) |
+| 通知 | メール (SMTP) と Webhook。outbox から送り 失敗は 24 時間再送 (§8.6) | lettre (rustls) / reqwest |
 | 監査 | 追記型ログ + ハッシュ連鎖 | 自前 |
 | 観測 | /metrics /healthz /readyz | metrics + Prometheus exporter |
 
@@ -253,7 +253,7 @@ sequenceDiagram
 - 1 つのログイン名に同時に有効な NT ハッシュは 1 つだけ (MSCHAPv2 はどちらの秘密か判別できない)
 - 更新 = 新しい端末を発行 (新しい接尾辞) し `replaces_device_id` で旧端末に紐付ける
 - 旧端末は新端末の初回接続成功 (post-auth で受け入れたとき) で失効。来なければ猶予 (既定 7 日) で失効 (スケジューラ・`revoke_reason = rotation_grace`)。新端末が失効済みなら更新は取りやめとみなし 旧端末を残す
-- 期限 14 日前と 3 日前にメールで案内
+- 期限 14 日前と 3 日前にメールで案内 (M5: スケジューラが各 1 回。`devices.remind14_at` / `remind3_at`。資格情報の長さがその日数以下の端末と 更新で置き換え中の旧端末には送らない。14 日の窓を逃した端末は 3 日の案内だけ)
 - 新しいプロファイルは古いものと置き換わる (M4)。iOS / macOS は最初の端末の PayloadIdentifier を引き継ぐ (`devices.profile_id`。§7.2)。Windows は同じ接続名をスクリプトが消して作り直す (§7.3)。Android は手で古い VPN を消すか上書きする
 
 ```mermaid
@@ -632,6 +632,7 @@ pools {
 | GET /p/{token}/profile.mobileconfig | iOS / macOS |
 | GET /p/{token}/install.ps1 | Windows |
 | POST /lang | 表示言語の cookie (`__Host-ikepass-lang`) を設定して `next` へ戻る (M4) |
+| GET /devices/{id}/review | 発行の通知の「心当たりがなければ失効」のリンク先 (M5)。開くだけでは何も変えず 失効はボタン (POST + CSRF) |
 
 - 状態変更はすべて POST + CSRF トークン (同期トークン方式) + Origin 検査
 - cookie は `__Host-` 接頭辞・Secure・HttpOnly・SameSite=Lax。セッション 8 時間
@@ -642,17 +643,24 @@ pools {
 
 | メソッドとパス | 内容 |
 |---|---|
-| GET /admin/devices | 全端末 (検索・絞り込み) |
-| POST /admin/devices/{id}/allow | 管理者承認 (pending_admin → active) |
-| POST /admin/devices/{id}/revoke | 失効 |
+| GET /admin/devices | 全端末 (検索 `q`・状態 `status`・100 件ずつ。許可待ちを先頭) |
+| POST /admin/devices/{id}/allow | 管理者承認 (pending_admin → active)。承認は作らない (本人が再認証して承認する) |
+| POST /admin/devices/{id}/reject | 却下 (pending_admin → revoked・`revoke_reason = admin_reject`) (M5) |
+| POST /admin/devices/{id}/revoke | 失効 + DAE (`revoke_reason = admin`) |
 | GET /admin/sessions | 接続中のセッション |
-| GET /admin/audit | 監査ログ |
+| POST /admin/sessions/{id}/disconnect | そのセッションに DAE (M5)。承認は残るので端末は再接続できる。締め出すには失効 |
+| GET /admin/audit | 監査ログ (操作・実行者・対象・結果・期間で絞り込み・200 件ずつ) |
+| GET /admin/audit.csv | 同じ絞り込みの CSV (最大 1 万行。M5) |
 | GET /admin/policy | 有効な設定の表示 (読み取り専用。変更は設定ファイル) |
-| GET /api/v1/devices | JSON。Bearer トークン |
-| POST /api/v1/devices/{id}/revoke | JSON。Bearer トークン |
-| GET /api/v1/audit?since= | JSON。Bearer トークン |
+| GET /api/v1/devices | JSON。Bearer トークン (scope `devices:read`) |
+| POST /api/v1/devices/{id}/revoke | JSON。Bearer トークン (scope `devices:revoke`)。状態に対して冪等で `changed` が今回変えたかを示す |
+| GET /api/v1/audit?since= | JSON。Bearer トークン (scope `audit:read`)。`since` は監査の seq (その次から古い順)・応答の `next` が次の `since` |
 
-- 管理者 = IdP グループ (`admin_groups`) の所属者。管理 API のトークンは CLI (`ikepass admin token create`) で発行し SHA-256 で保存
+- 管理者 = IdP グループ (`admin_groups`) の所属者。ログイン時の判定をセッションに記録する (グループから外れても そのセッションの間は管理者のまま。最長 8 時間)。管理者でない利用者は管理の全経路で 403
+- 管理画面の状態変更は利用者の画面と同じく POST + CSRF + Origin。管理者の操作に再認証 (step-up) は求めない (v0.1)
+- 管理 API のトークンは CLI (`ikepass admin token create --name ... [--scope ...] [--expires-days N]`) で発行し SHA-256 だけを保存。値 (`ikp_` + 256 bit の base64url) は作成時に 1 回だけ表示。`list` / `revoke` も CLI。CLI は DB だけを開く
+- 管理 API は cookie を見ない (CSRF 不要)。エラーは常に problem+json。レート制限はトークンごと 120 / 分 (§4.6)
+- 管理者の操作は監査に管理者 (API はトークンの ID) を実行者として残し 端末の持ち主に通知する (threat-model §5)
 
 ### 4.5 エラー形式
 
@@ -681,6 +689,7 @@ RFC 9457 (problem+json)。UI では同じコードを翻訳文で表示する。
 | E_IDEMPOTENCY_CONFLICT | 422 | 同じキーで異なる内容 |
 | E_RATE_LIMITED | 429 | Retry-After 付き |
 | E_INTERNAL | 500 | 内部エラー (相関 ID を表示) |
+| E_SESSION_NOT_FOUND | 404 | 管理画面の切断でセッションが無いか終わっている (M5) |
 
 ### 4.6 レート制限
 
@@ -691,6 +700,7 @@ RFC 9457 (problem+json)。UI では同じコードを翻訳文で表示する。
 | POST /devices/{id}/approve | 30 / 時 | 利用者 |
 | 内部 post-auth の受け入れ | 60 秒に 10 回まで。超えたら `reauth_loop` で拒否 (M3) | ログイン名 |
 | GET /p/{token} | 10 / 分 | 送信元 IP |
+| 管理 API | 120 / 分 | トークン (無効なトークンは送信元 IP) (M5) |
 | 内部 authorize の失敗 | 制限しない。同一ログイン名 10 回 / 10 分で警告 | ログイン名 |
 
 - RADIUS 側でロックアウトしない。秘密は約 119 bit で総当たりは成立せず ロックアウトは DoS の道具になるため
@@ -778,7 +788,9 @@ erDiagram
   }
 ```
 
-他に `audit_log` (id, ts, actor_type, actor_id, action, target, result, ip, details, prev_hash, hash)、`outbox` (通知の再送キュー)、`idempotency_keys`、`admin_tokens`、`dae_requests` (DAE の送信キュー。session_id・device_id・nas_id・user_name・acct_session_id・reason・attempts・done_at・result・error_cause。M3)。
+他に `audit_log` (id, ts, actor_type, actor_id, action, target, result, ip, details, prev_hash, hash)、`outbox` (通知の再送キュー。channel・event・recipient・locale・payload・attempts・next_attempt_at・last_error・sent_at・dead_at)、`idempotency_keys`、`admin_tokens` (name・token_sha256・scopes・expires_at・last_used_at・revoked_at)、`dae_requests` (DAE の送信キュー。session_id・device_id・nas_id・user_name・acct_session_id・reason・attempts・done_at・result・error_cause。M3)、`audit_export` (JSON Lines の出力済みの seq。M5)。
+
+M5 で足した列: `users.locale` (最後にログインしたときの画面の言語。通知の言語)・`devices.remind14_at` / `remind3_at` (期限の案内を送った時刻)・`outbox.locale`。
 
 - ID は UUIDv7 (RFC 9562)
 - `users.login_base` は IdP の `preferred_username` (なければ email の @ の前) を `[a-z0-9._-]` に正規化した値。衝突時は管理者が設定で上書き (N-7)
@@ -842,6 +854,7 @@ class = "vg:contractor"
 | download_tokens | 使用・期限後 1 日 | |
 | dae_requests | sessions と同じ | 終わった行。セッションを消すときは一緒に消す |
 | idempotency_keys | 24 時間 | |
+| outbox | 送信済み・断念から 30 日 | 管理者が送信の結果を確かめるため (M5) |
 
 ## 6. 設定と配置
 
@@ -888,6 +901,7 @@ remote_identifier = "vpn.example.com"
 display_name = "Example VPN"
 # on_demand = false / include_all_networks = false (Apple)
 # windows_split_routes = []    # 空 = Windows はフルトンネル。書くと分割トンネルでこの経路だけ (例 ["192.0.2.0/24"])
+# windows_embed_secret = true  # false = .ps1 に秘密を入れず 最初の接続で貼り付ける (§7.3・threat-model R14)
 
 [policy]
 approval_hours = 9
@@ -916,22 +930,31 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
 notify_user_on = ["device_issued", "device_revoked", "credential_expiring"]
 notify_admin_on = ["device_issued"]
 admin_emails = ["vpn-admin@example.com"]
+# retry_hours = 24             # 再送する時間 (1..=168)
+# ca_file = ""                 # SMTP と Webhook でこの CA だけを信頼 (私設 CA)
 
 [notify.smtp]
 host = "smtp.example.com"
 port = 587
-starttls = true
+starttls = true                # false = SMTPS (暗黙の TLS)
 from = "ikepass@example.com"
+username = "ikepass@example.com"
 password_env = "IKEPASS_SMTP_PASSWORD"
 
 [[notify.webhook]]
 url = "https://hooks.example.com/vpn"
-secret_env = "IKEPASS_WEBHOOK_SECRET"
+secret_env = "IKEPASS_WEBHOOK_SECRET"   # whsec_<base64> (Standard Webhooks) か 16 文字以上の文字列
+# events = ["device_issued"]   # 省略時は notify_admin_on
 
 [geo]
 enabled = false
 country_mmdb = "/var/lib/ikepass/geo/country.mmdb"
 asn_mmdb = "/var/lib/ikepass/geo/asn.mmdb"
+
+[audit]
+export = "none"                # none / stdout / syslog (JSON Lines。M5)
+syslog_socket = "/dev/log"
+syslog_facility = "authpriv"
 
 [retention]
 audit_days = 400
@@ -945,6 +968,8 @@ expiry_grace_secs = 120        # 期限後の DAE までの猶予 (0..=3600)
 - 環境変数は `IKEPASS__POLICY__APPROVAL_HOURS=12` の形で上書き (区切り `__`)
 - 秘密は `*_env` で環境変数名を指す。設定ファイルに直書きしない
 - 起動時に設定を検証し 不正なら起動しない (`ikepass config check`)
+- notify の既定は §8.6 の表 (上の例は設定の例)。SMTP を設定しないとメールは積まない
+- SIGHUP で読み直すのは TLS の証明書と GeoIP の MMDB だけ。設定ファイルの変更は再起動で反映する
 
 ### 6.2 systemd
 
@@ -1166,6 +1191,7 @@ Remove-Variable secret
 - 文字コード: UTF-8 BOM 付き・改行 CRLF。Windows PowerShell 5.1 は BOM の無いスクリプトを ANSI コード ページで読み 日本語の案内と接続名が化ける。PowerShell 7 はどちらも読める
 - エスケープ: 動的な値 (接続名・サーバー・ログイン名・秘密・経路・案内の文言) は単一引用符のリテラルだけに入れ 引用符 (`'` と PowerShell が同じに扱う `‘ ’ ‚ ‛`) を二重にする。改行などの制御文字を含む値は生成を拒否する。経路は CIDR として読み直した値だけを書く。コメントに動的な値を書かない。単体試験で悪意のある値を入れ PowerShell の構文解析器で変数の値とコマンドの一覧が変わらないことを確かめる
 - 秘密がスクリプトに入るので受け取り画面で「実行後に削除」を案内し ダウンロード名を一意にする。GPO でスクリプト ブロックのログが有効なら本文がイベント ログに残る (threat-model R14)
+- 秘密を入れない形 (S-4・M5): `[vpn] windows_embed_secret = false` で スクリプトは `$secret` を持たず rasdial の接続もしない。接続を作り「最初の接続でログイン名を入れ 受け取り画面のパスワードを貼り付け『サインイン情報を保存する』に印」を表示してログイン名を出す。受け取り画面の手順もそれに合わせ パスワードはコピー ボタン付きで表示する (伏せ字・1 回限りは同じ)。既定は true (埋め込む・M4 までと同じ)
 
 ### 7.4 Android (コピー & 貼り付け)
 
@@ -1225,11 +1251,19 @@ Remove-Variable secret
 | ikepass_flags_total | counter | kind (country_change / asn_change) |
 | ikepass_radius_rejects_total | counter | reason |
 | ikepass_radius_accounting_total | counter | status, result |
-| ikepass_notify_failures_total | counter | channel |
+| ikepass_notify_failures_total | counter | channel (失敗した送信の回数) |
+| ikepass_notify_sent_total | counter | channel (M5) |
+| ikepass_notify_dropped_total | counter | channel (再送の期限切れ・恒久的な失敗で断念。M5) |
+| ikepass_admin_actions_total | counter | action (device_allow / device_reject / device_revoke / session_disconnect / audit_export), via (ui / api) (M5) |
+| ikepass_api_requests_total | counter | result (ok / unauthorized / forbidden / rate_limited / error) (M5) |
+| ikepass_audit_export_total | counter | result (ok / error) (M5) |
+| ikepass_geo_loaded | gauge | (M5。MMDB を読めていれば 1) |
 | ikepass_scheduler_runs_total | counter | result (ok / error) |
-| ikepass_scheduler_actions_total | counter | action (device_expired / rotation_revoked / dae_queued / session_closed / purged) |
+| ikepass_scheduler_actions_total | counter | action (device_expired / rotation_revoked / dae_queued / session_closed / purged / reminder_queued) |
 
 - ラベルに利用者名・IP を入れない (濃度とプライバシー)
+- 既知のラベルの値は起動時に 0 で登録する (一度も起きていない counter も最初から見える。M5)
+- ゲージ: devices と approvals_active はスケジューラの周期で・sessions_active は accounting とスケジューラで数え直す
 
 ### 8.2 ヘルス
 
@@ -1243,18 +1277,24 @@ Remove-Variable secret
 |---|---|
 | login | sub, auth_time, acr, amr, ip, ua |
 | device.issue | device_id, login_name, os, ip, country, asn |
-| device.download | device_id, 形式, ip |
-| device.allow / device.revoke | actor, reason |
+| device.download | device_id, 形式 (page / profile), ip |
+| device.allow / device.revoke | actor (利用者 / admin:<id> / api:<id> / system), reason (user / revoke_all / rotated / rotation_grace / admin / admin_reject) |
 | approval.create / approval.revoke | device_id, expires_at, auth_time, acr |
 | radius.accept / radius.reject | login_name, nas, calling_station, 理由 (内部のみ) |
 | session.start / session.stop | acct_session_id, framed_ip, terminate_cause |
 | dae.send | nas, 結果 (ack / nak / timeout / error), Error-Cause, 送った数, 理由, acct_session_id |
 | device.expire | device_id, login_name (スケジューラ) |
 | flag.raise | 種類 (承認時と接続時の国・ASN の差など) |
-| admin.config_reload | 差分の要約 |
+| session.disconnect | 管理者の切断。session_id, nas, acct_session_id (M5) |
+| admin.audit_export | 管理画面の CSV。絞り込み・行数 (M5) |
+| admin.token_create / admin.token_revoke | 名前・scope・期限 (CLI。値は残さない) (M5) |
+| notify.give_up | 通知の断念。event, channel, 宛先 (Webhook は host だけ), 回数, 理由 (M5) |
+| system.reload | SIGHUP で読み直したもの (TLS・geo) と失敗 (M5) |
 
 - 各行に `prev_hash` と `hash = SHA-256(prev_hash || 行)`。`ikepass audit verify` で改ざん検出
-- 書き出し先: DB + 任意で JSON Lines を stdout / syslog
+- `audit verify` (M5): 残っている最古の行から連鎖を確かめ 最初の不一致の seq を出す。続けて 監査の最古の行より新しい devices と approvals に それを作った `device.issue` / `approval.create` の行があるかを突き合わせる (DB に直接足した承認を見つける)。問題があれば終了コード 1・DB が開けないなどは 2
+- 書き出し先: DB + 任意で JSON Lines を stdout / syslog (`[audit] export`)。出力済みの seq を `audit_export` に残し 再起動後に続きから出す (少なくとも 1 回。初回は既存の最新の行の次から)。syslog は `/dev/log` へ `syslog(3)` と同じ形 (`<PRI>Mmm dd hh:mm:ss ikepass[pid]: JSON`)。`ikepass audit export --since <seq>` でも出せる
+- 設定ファイルの読み直しは無い (再起動) ので `admin.config_reload` は書かない
 
 ### 8.4 不一致の検知 (IP 束縛の代わり)
 
@@ -1262,14 +1302,16 @@ Remove-Variable secret
 - iCloud Private Relay・CGNAT・携帯回線で IP は一致しないのが普通。IP 単体では警告しない
 - geo 有効時のみ 国・ASN の差で flag。遮断はしない
 - GeoIP の取得元は差し替え可能な trait (`GeoLookup`)。既定は MMDB ファイル (N-9)
+- MMDB (M5): `geo.country_mmdb` の `country.iso_code` と `geo.asn_mmdb` の `autonomous_system_number` (`AS<番号>` で記録)。GeoLite2 と DB-IP Lite の Country / ASN の形。起動時に読めなければ起動しない。SIGHUP で読み直し 失敗したら前の DB を使い続ける
+- 承認と発行のときにブラウザの IP の国・ASN を承認の行と `device.issue` に記録し accounting Start の Calling-Station-Id と比べる。違えば `sessions.flags`・`flag.raise`・`ikepass_flags_total{kind}`・通知 `flag_raised`
 
 ### 8.5 管理機能 (v0.1)
 
 - 全端末の一覧・検索・失効
 - 接続中セッションの一覧と切断 (DAE)
 - 管理者承認待ちの一覧と許可 / 却下 (`require_admin_approval = true` のとき)
-- 監査ログの閲覧と CSV 出力
-- 方針は設定ファイルで変更。画面は表示だけ
+- 監査ログの閲覧と CSV 出力。CSV は UTF-8 (BOM 付き)・RFC 4180。`=` `+` `-` `@` タブ CR で始まるセルは先頭に `'` を付ける (CSV インジェクション)
+- 方針は設定ファイルで変更。画面は表示だけ。秘密は設定に無く (環境変数の名前だけ) Webhook の URL は origin まで (経路にトークンを含むことがあるため)
 
 ### 8.6 通知
 
@@ -1277,16 +1319,20 @@ Remove-Variable secret
 |---|---|---|---|
 | 端末の発行 | ○ | 任意 | 本人 ON |
 | 管理者承認待ち | ○ | ○ | ON |
+| 管理者が許可 (M5) | ○ | - | ON |
 | 承認 | 任意 | - | OFF |
 | 失効 | ○ | 任意 | 本人 ON |
 | 期限 14 日前 / 3 日前 | ○ | - | ON |
 | flag | 任意 | ○ | 管理者 ON |
 | DAE 失敗 | - | ○ | ON |
 
-- 発行の通知に「心当たりがなければ失効」のリンク (ログイン後の確認画面へ。リンク単体では失効しない)
-- メール: SMTP (STARTTLS / SMTPS)
-- Webhook: JSON を POST。署名は Standard Webhooks 形式 (`webhook-id` / `webhook-timestamp` / `webhook-signature` = HMAC-SHA256)
-- 送信は outbox 経由。失敗は指数バックオフで 24 時間再送
+- イベント名 (設定): device_issued・pending_admin・device_allowed・approval_created・device_revoked・credential_expiring・flag_raised・dae_failed。本人は `notify_user_on`・管理者のメールは `notify_admin_on`・Webhook は `[[notify.webhook]] events` (省略時は `notify_admin_on`)。dae_failed を本人に送る設定は設定エラー
+- 発行の通知に「心当たりがなければ失効」のリンク (ログイン後の確認画面 `/devices/{id}/review` へ。リンク単体では失効しない)
+- 管理者向けのメールのリンクは管理画面の端末一覧 (ログイン名で絞り込み)
+- メール: SMTP (STARTTLS / SMTPS)。lettre を rustls で使う (OpenSSL / native-tls なし)。プレーンテキスト。本人宛ては最後にログインしたときの言語・管理者宛ては `server.default_locale`。Message-ID は outbox の行ごとに固定 (再送で同じ)
+- Webhook: JSON を POST。署名は Standard Webhooks 形式 (`webhook-id` / `webhook-timestamp` / `webhook-signature` = HMAC-SHA256)。本文は `{"type", "timestamp", "data"}`。`webhook-id` は `msg_<行の ID>` で再送でも同じ・`webhook-timestamp` は送った時刻。秘密が `whsec_` で始まれば残りを base64 として鍵にし (仕様どおり) それ以外は文字列のバイトを鍵にする。参照ライブラリの試験ベクタで確認。転送 (redirect) は追わない。2xx 以外は失敗
+- 送信は outbox 経由。失敗は指数バックオフ (30 秒から倍々・最大 1 時間おき) で 24 時間 (`notify.retry_hours`) 再送し 断念したら `dead_at`・`ikepass_notify_dropped_total`・監査 `notify.give_up`。宛先の誤り (SMTP の 5xx) などの恒久的な失敗は 1 回で断念
+- 通知に秘密 (端末の秘密・受け取り URL・トークン) を入れない。文面は決まった項目だけを差し込む
 
 ## 9. Rust の crate
 
@@ -1307,11 +1353,11 @@ Remove-Variable secret
 | 設定 | figment (TOML + 環境変数) | 更新頻度は低め (推測)。代替 config |
 | ログ | tracing / tracing-subscriber | 活発 |
 | メトリクス | metrics / metrics-exporter-prometheus | 活発 |
-| メール | lettre | 活発 |
+| メール | lettre 0.11 (`tokio1-rustls`・`ring`・`rustls-platform-verifier`。既定の native-tls は外す) | 活発 |
 | Webhook | reqwest (rustls) | 活発 |
 | i18n | fluent-bundle + fluent-syntax (M4) | Project Fluent の公式実装。fluent-templates は使わず .ftl を include_str! で埋め込む |
 | レート制限 | governor (tower_governor) | 保守されている |
-| GeoIP | maxminddb | 保守されている |
+| GeoIP | maxminddb 0.33 (ISC) | 保守されている |
 | CLI | clap | 活発 |
 | 時刻 | time | 活発 |
 | ID | uuid (v7) | 活発 |
@@ -1373,6 +1419,7 @@ gantt
 | API | OIDC をモック IdP (Keycloak コンテナ) で通す。CSRF・レート制限・冪等性 | reqwest + testcontainers |
 | 結合 (RADIUS) | FreeRADIUS + ikepass。EAP-MSCHAPv2 を eapol_test で流し Accept / Reject / Session-Timeout / Class を確認 (`scripts/it-radius.sh`) | wpa_supplicant の eapol_test |
 | 結合 (IKE) | strongSwan (サーバー) + strongSwan (クライアント・eap-mschapv2) + FreeRADIUS + ikepass をコンテナで。接続・プール割当・Session-Timeout 後の再認証・DAE 切断・各 OS のプロファイルの提案だけでの接続 (`scripts/it-ike.sh`) | docker compose |
+| API (M5) | 管理画面と管理 API の認可 (非管理者は全経路 403)・CSV インジェクション・通知 (同じプロセスの SMTP サーバーで STARTTLS / SMTPS と AUTH・TLS の Webhook 受信で署名)・再送の時刻表と断念・期限の案内・MMDB での flag (試験で小さな MMDB を作る)・`audit verify` の改ざん検出・メトリクスの名前とラベル | cargo test (tests/m5.rs) |
 | 障害 | ikepass 停止・DB 読み取り専用・鍵なし → Reject (fail-closed) を確認 | 同上 |
 | 実機 | 下の表 | 手動 + 手順書 |
 

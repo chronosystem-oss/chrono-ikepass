@@ -309,7 +309,7 @@ pub enum VerifyError {
 }
 
 /// Walks the chain from the oldest remaining row (retention may have removed older ones).
-/// Returns the number of rows checked. `ikepass audit verify` (M5) builds on this.
+/// Returns the number of rows checked. Used by `ikepass audit verify`.
 pub async fn verify(pool: &SqlitePool) -> Result<u64, VerifyError> {
     type Row = (
         i64,

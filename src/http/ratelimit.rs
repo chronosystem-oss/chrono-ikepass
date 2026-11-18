@@ -57,7 +57,7 @@ pub struct RateLimits {
     pub pickup: Limiter,
     /// `POST /devices/{id}/approve`, per user.
     pub approve: Limiter,
-    /// Admin API, per token (or per client IP before a token is known). M5.
+    /// Admin API, per token (or per client IP before a token is known).
     pub api: Limiter,
 }
 
