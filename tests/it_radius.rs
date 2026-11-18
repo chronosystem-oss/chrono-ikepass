@@ -409,6 +409,40 @@ async fn freeradius_eap_mschapv2_end_to_end() {
     let r = eapol("approval-over", &over.login, &over.secret);
     let why = last_reject_reason(pool).await;
     reject("approval expired", r, "no_approval", why);
+    // The phone retries on its own: identical rejects are counted, written as one row later.
+    let before = count(
+        pool,
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'radius.reject'",
+    )
+    .await;
+    let retries: Vec<bool> = (0..3)
+        .map(|_| {
+            let r = eapol("approval-over-again", &over.login, &over.secret);
+            !r.accept && r.log.contains("(Access-Reject)")
+        })
+        .collect();
+    let after = count(
+        pool,
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'radius.reject'",
+    )
+    .await;
+    let later = ikepass::storage::now_ms() + 61_000;
+    let flushed = ikepass::radius::flush_rejects(pool, &state.radius, later, false).await;
+    let merged: Option<i64> = sqlx::query_scalar(
+        "SELECT json_extract(details, '$.repeated') FROM audit_log WHERE action = 'radius.reject' ORDER BY seq DESC LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let repeat_row = Row {
+        case: "same reject 3 more times",
+        expect: "3 Rejects, no new row; then one row with repeated 3".into(),
+        got: format!(
+            "rejects={retries:?} new_rows={} flushed={flushed} repeated={merged:?}",
+            after - before
+        ),
+        pass: retries.iter().all(|x| *x) && after == before && flushed == 1 && merged == Some(3),
+    };
     let r = eapol("unknown", "nobody+zzzz@vpn.example.com", "whatever");
     let why = last_reject_reason(pool).await;
     reject("unknown user", r, "unknown", why);
@@ -419,6 +453,7 @@ async fn freeradius_eap_mschapv2_end_to_end() {
     let r = eapol("approval-short", &short.login, &short.secret);
     let why = last_reject_reason(pool).await;
     reject("approval < 60 s (post-auth 401)", r, "approval_too_short", why);
+    rows.push(repeat_row);
 
     // Rotation: the new device's first login revokes the old one.
     let r = eapol("rotated", &rotated.login, &rotated.secret);

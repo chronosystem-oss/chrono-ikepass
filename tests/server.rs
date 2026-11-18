@@ -219,6 +219,58 @@ async fn listeners_serve_health_ready_internal_and_metrics() {
 }
 
 #[tokio::test]
+async fn shutdown_writes_merged_rejects() {
+    let env = Env::new();
+    let srv = Server::prepare(env.settings(PROXY_TLS)).await.unwrap();
+    let internal = srv.internal_addr();
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(srv.run(async move {
+        let _ = stop_rx.await;
+    }));
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let body = serde_json::json!({
+        "User-Name": { "type": "string", "value": ["nobody+zzzz@vpn.example.com"] },
+        "NAS-Identifier": { "type": "string", "value": ["gw1"] },
+        "Calling-Station-Id": { "type": "string", "value": ["198.51.100.23[4500]"] },
+    });
+    for _ in 0..4 {
+        let r = http
+            .post(format!("http://{internal}/internal/v1/radius/post-auth-reject"))
+            .header("authorization", basic("freeradius", TOKEN))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 204);
+    }
+    stop_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        env.dir.path().join("ikepass.db").display()
+    ))
+    .await
+    .unwrap();
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT details FROM audit_log WHERE action = 'radius.reject' ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let last: serde_json::Value = serde_json::from_str(&rows[1]).unwrap();
+    assert_eq!(last["repeated"], 3);
+    assert_eq!(last["reason"], "authentication_failed");
+}
+
+#[tokio::test]
 async fn internal_api_returns_503_when_not_ready() {
     let env = Env::new();
     let srv = Server::prepare(env.settings(PROXY_TLS)).await.unwrap();

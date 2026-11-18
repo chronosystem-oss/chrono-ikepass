@@ -367,6 +367,11 @@ fn radius(c: &RadiusConfig, r: &mut Report) {
         c.dae_in_tunnel_delay_secs,
         0..=30,
     );
+    r.range(
+        "radius.reject_audit_window_secs",
+        c.reject_audit_window_secs,
+        0..=3600,
+    );
 }
 
 fn nas(list: &[NasConfig], r: &mut Report) {

@@ -3,12 +3,14 @@
 //! - authorize: read only. Returns the NT hash for an active device with a live approval.
 //! - post-auth: re-checks, computes Session-Timeout / Class, records the accept and
 //!   retires the device replaced by a rotation (design §2.9).
-//! - post-auth-reject: records one `radius.reject` with the reason remembered earlier.
+//! - post-auth-reject: records one `radius.reject` with the reason remembered earlier;
+//!   identical rejects within a window are merged into one row ([`coalesce`]).
 //! - accounting: maintains `sessions` and the device's last-seen time.
 //!
 //! Reasons never leave ikepass except through the audit log and metric labels.
 
 pub mod attrs;
+pub mod coalesce;
 pub mod geo;
 pub mod memo;
 pub mod nas;
@@ -29,6 +31,7 @@ use crate::storage::now_ms;
 use crate::telemetry::names;
 use crate::{outbox, users};
 use attrs::Attrs;
+use coalesce::{Coalescer, Decision, Key, Repeated};
 use geo::{GeoInfo, GeoLookup};
 use memo::Memo;
 use nas::Nas;
@@ -37,7 +40,7 @@ use nas::Nas;
 pub const MIN_SESSION_SECS: i64 = 60;
 
 /// Why a login was refused. Audit and metric labels only; never sent to RADIUS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reason {
     Unknown,
     Revoked,
@@ -87,6 +90,8 @@ pub enum RadiusError {
 /// Per-process state of the internal API.
 pub struct RadiusState {
     pub memo: Memo,
+    /// Repeated `radius.reject` rows waiting to be written as one.
+    pub rejects: Coalescer,
     /// Opened on every refusal so unknown and refused logins cost about as much as a
     /// successful lookup.
     decoy: Sealed,
@@ -100,9 +105,11 @@ impl std::fmt::Debug for RadiusState {
 }
 
 impl RadiusState {
-    pub fn new(keyring: &Keyring) -> Result<Self, CryptoError> {
+    /// `reject_window_secs`: `[radius] reject_audit_window_secs` (0 writes every reject).
+    pub fn new(keyring: &Keyring, reject_window_secs: u32) -> Result<Self, CryptoError> {
         Ok(Self {
             memo: Memo::default(),
+            rejects: Coalescer::new(reject_window_secs),
             decoy: keyring.seal(Uuid::nil(), "decoy", &[0u8; NT_HASH_LEN])?,
             geo: RwLock::new(None),
         })
@@ -411,7 +418,8 @@ async fn retire_replaced(
     }
 }
 
-/// post-auth-reject: one audit row per refused login. Always succeeds unless the write fails.
+/// post-auth-reject: one audit row per refused login, or one per window for identical
+/// refusals ([`coalesce`]). Always succeeds unless the write fails.
 pub async fn post_auth_reject(
     pool: &SqlitePool,
     state: &RadiusState,
@@ -437,8 +445,32 @@ pub async fn post_auth_reject(
             );
         }
     }
+    let key = Key {
+        login: req.login.clone(),
+        reason,
+        nas: req.nas_name().map(str::to_owned),
+    };
+    let calling = req.calling_station.as_deref();
+    match state.rejects.observe(&key, calling, now_ms()) {
+        Decision::Suppress => {}
+        Decision::Write(rep) => {
+            if let Err(e) = write_reject(pool, &key, calling, rep).await {
+                state.rejects.forget(&key);
+                return Err(e);
+            }
+        }
+    }
+    Ok(reason)
+}
+
+async fn write_reject(
+    pool: &SqlitePool,
+    key: &Key,
+    calling_station: Option<&str>,
+    repeated: Option<Repeated>,
+) -> Result<(), RadiusError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let device: Option<Uuid> = match req.login.as_deref() {
+    let device: Option<Uuid> = match key.login.as_deref() {
         Some(l) => {
             sqlx::query_scalar("SELECT id FROM devices WHERE login_name = ?1")
                 .bind(l)
@@ -447,21 +479,50 @@ pub async fn post_auth_reject(
         }
         None => None,
     };
-    let mut entry = Entry::new(Actor::Radius, "radius.reject", "reject").details(json!({
-        "login_name": req.login,
-        "nas": req.nas_name(),
-        "calling_station": req.calling_station,
-        "reason": reason.as_str(),
-    }));
-    if let Some(n) = req.nas_name() {
-        entry = entry.actor(n);
+    let mut details = json!({
+        "login_name": key.login,
+        "nas": key.nas,
+        "calling_station": calling_station,
+        "reason": key.reason.as_str(),
+    });
+    if let (Some(r), Some(obj)) = (repeated, details.as_object_mut()) {
+        obj.insert("repeated".into(), r.count.into());
+        obj.insert("first_at".into(), r.first_at.into());
+        obj.insert("last_at".into(), r.last_at.into());
+    }
+    let mut entry = Entry::new(Actor::Radius, "radius.reject", "reject").details(details);
+    if let Some(n) = &key.nas {
+        entry = entry.actor(n.clone());
     }
     if let Some(d) = device {
         entry = entry.target(d.to_string());
     }
     audit::append(&mut tx, &entry).await?;
     tx.commit().await?;
-    Ok(reason)
+    Ok(())
+}
+
+/// Writes the merged rejects of windows that ended (scheduler pass) or, with `all`, every
+/// count not yet written (shutdown). Returns the rows written.
+pub async fn flush_rejects(pool: &SqlitePool, state: &RadiusState, now: i64, all: bool) -> u64 {
+    let pending = if all {
+        state.rejects.drain()
+    } else {
+        state.rejects.due(now)
+    };
+    let mut written = 0;
+    for p in pending {
+        match write_reject(pool, &p.key, p.calling_station.as_deref(), Some(p.repeated)).await {
+            Ok(()) => written += 1,
+            Err(e) => tracing::error!(
+                error = %e,
+                login = p.key.login.as_deref().unwrap_or(""),
+                repeated = p.repeated.count,
+                "writing merged RADIUS rejects failed"
+            ),
+        }
+    }
+    written
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

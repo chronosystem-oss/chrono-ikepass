@@ -25,6 +25,7 @@ use crate::audit::{self, Actor, Entry};
 use crate::config::Config;
 use crate::dae::{self, Cause, Dae};
 use crate::devices::{self, DeviceError, Revoker};
+use crate::radius::RadiusState;
 use crate::storage::{self, now_ms};
 use crate::telemetry::names;
 use crate::users;
@@ -98,12 +99,13 @@ pub async fn run_once(pool: &SqlitePool, cfg: &Config, now: i64) -> Result<Repor
     Ok(r)
 }
 
-/// Background task.
-pub async fn run(pool: SqlitePool, cfg: Arc<Config>, dae: Arc<Dae>) {
+/// Background task. Also writes the merged `radius.reject` rows whose window ended.
+pub async fn run(pool: SqlitePool, cfg: Arc<Config>, dae: Arc<Dae>, radius: Arc<RadiusState>) {
     let mut tick = tokio::time::interval(Duration::from_secs(u64::from(cfg.scheduler.interval_secs)));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
+        crate::radius::flush_rejects(&pool, &radius, now_ms(), false).await;
         match run_once(&pool, &cfg, now_ms()).await {
             Ok(r) => {
                 metrics::counter!(names::SCHEDULER_RUNS_TOTAL, "result" => "ok").increment(1);

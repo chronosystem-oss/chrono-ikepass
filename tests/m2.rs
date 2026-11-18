@@ -594,6 +594,94 @@ async fn post_auth_reject_records_the_reason() {
 }
 
 #[tokio::test]
+async fn repeated_rejects_are_merged_into_one_row() {
+    let env = setup().await;
+    let unapproved = env
+        .seed
+        .device(DeviceSpec::active("ivy", "abcd", "ivy-secret"))
+        .await;
+    let unknown = "nobody+zzzz@vpn.example.com";
+    // A phone whose approval was cancelled retries on its own.
+    for _ in 0..5 {
+        for login in [unapproved.login.as_str(), unknown] {
+            env.call("authorize", &auth_body(login)).await;
+            assert_eq!(
+                env.call("post-auth-reject", &auth_body(login)).await.status,
+                StatusCode::NO_CONTENT
+            );
+        }
+    }
+    // Another NAS is another key.
+    let mut gw2 = auth_body(&unapproved.login);
+    gw2["NAS-Identifier"] = json!({ "type": "string", "value": ["gw2"] });
+    gw2["NAS-IP-Address"] = json!({ "type": "ipaddr", "value": ["192.0.2.20"] });
+    env.call("authorize", &gw2).await;
+    env.call("post-auth-reject", &gw2).await;
+
+    let rows = env.audit("radius.reject").await;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[0]["reason"], "no_approval");
+    assert_eq!(rows[1]["reason"], "unknown");
+    assert_eq!(rows[1]["login_name"], unknown);
+    assert_eq!(rows[2]["nas"], "gw2");
+    assert!(rows.iter().all(|r| r.get("repeated").is_none()));
+    // Every attempt is still counted.
+    let m = env.state.metrics.render();
+    // (The recorder is shared by the tests in this binary, so at least.)
+    let n: u64 = m
+        .lines()
+        .find_map(|l| l.strip_prefix("ikepass_radius_rejects_total{reason=\"no_approval\"} "))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap();
+    assert!(n >= 6, "{m}");
+
+    // Scheduler pass after the window: one row per key with the count.
+    let later = ikepass::storage::now_ms() + 61_000;
+    assert_eq!(
+        ikepass::radius::flush_rejects(&env.state.pool, &env.state.radius, later, false).await,
+        2
+    );
+    let rows = env.audit("radius.reject").await;
+    assert_eq!(rows.len(), 5);
+    for r in &rows[3..] {
+        assert_eq!(r["repeated"], 4, "{r}");
+        assert!(r["first_at"].as_i64().unwrap() <= r["last_at"].as_i64().unwrap());
+        assert_eq!(r["_actor_type"], "radius");
+    }
+    let merged: Vec<&Value> = rows[3..].iter().collect();
+    let known = merged.iter().find(|r| r["reason"] == "no_approval").unwrap();
+    assert_eq!(known["_target"], unapproved.device_id.to_string());
+    assert_eq!(known["calling_station"], "198.51.100.23[4500]");
+    // Nothing left to write; the shutdown flush has nothing either.
+    assert_eq!(
+        ikepass::radius::flush_rejects(&env.state.pool, &env.state.radius, later, false).await,
+        0
+    );
+    assert_eq!(
+        ikepass::radius::flush_rejects(&env.state.pool, &env.state.radius, later, true).await,
+        0
+    );
+    let all = env.count("SELECT COUNT(*) FROM audit_log").await;
+    assert_eq!(ikepass::audit::verify(&env.state.pool).await.unwrap(), all as u64);
+}
+
+#[tokio::test]
+async fn reject_window_zero_writes_every_attempt() {
+    let env = setup_with("[radius]\nreject_audit_window_secs = 0\n").await;
+    let unapproved = env
+        .seed
+        .device(DeviceSpec::active("jun", "abcd", "jun-secret"))
+        .await;
+    for _ in 0..3 {
+        env.call("authorize", &auth_body(&unapproved.login)).await;
+        env.call("post-auth-reject", &auth_body(&unapproved.login)).await;
+    }
+    let rows = env.audit("radius.reject").await;
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r.get("repeated").is_none()));
+}
+
+#[tokio::test]
 async fn rotation_retires_the_old_device_on_first_login() {
     let env = setup().await;
     let old = env.seed.ready("hana", "aaaa", "old-secret").await;

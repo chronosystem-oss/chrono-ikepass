@@ -551,6 +551,23 @@ fn radius_m2_settings() {
 }
 
 #[test]
+fn reject_audit_window() {
+    let f = Fixture::new();
+    assert_eq!(
+        f.load(&f.base()).unwrap().config.radius.reject_audit_window_secs,
+        60
+    );
+    let off = format!("{}\n[radius]\nreject_audit_window_secs = 0\n", f.base());
+    assert_eq!(f.load(&off).unwrap().config.radius.reject_audit_window_secs, 0);
+    let bad = format!("{}\n[radius]\nreject_audit_window_secs = 3601\n", f.base());
+    assert!(
+        has(&f.errors(&bad), "radius.reject_audit_window_secs = 3601"),
+        "{:?}",
+        f.errors(&bad)
+    );
+}
+
+#[test]
 fn dae_in_tunnel_delay() {
     let f = Fixture::new();
     let s = f.load(&f.base()).unwrap();

@@ -146,7 +146,10 @@ impl Server {
             None => None,
         };
 
-        let radius = Arc::new(RadiusState::new(&keyring).context("preparing the internal API")?);
+        let radius = Arc::new(
+            RadiusState::new(&keyring, config.radius.reject_audit_window_secs)
+                .context("preparing the internal API")?,
+        );
         let dae = Arc::new(Dae::new(&config.nas, &secrets.dae));
         if config.geo.enabled {
             let geo = Mmdb::load(&config.geo).map_err(|e| anyhow::anyhow!(e))?;
@@ -303,6 +306,7 @@ impl Server {
             state.pool.clone(),
             state.config.clone(),
             state.dae.clone(),
+            state.radius.clone(),
         ));
         background.spawn(notify::run(state.notifier.clone(), state.pool.clone()));
         if state.config.audit.export != crate::config::AuditExport::None {
@@ -346,6 +350,10 @@ impl Server {
             }
         }
         background.shutdown().await;
+        let n = crate::radius::flush_rejects(&state.pool, &state.radius, storage::now_ms(), true).await;
+        if n > 0 {
+            tracing::info!(rows = n, "merged RADIUS rejects written");
+        }
         state.pool.close().await;
         tracing::info!("ikepass stopped");
         match failure {

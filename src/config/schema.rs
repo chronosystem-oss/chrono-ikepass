@@ -337,6 +337,9 @@ pub struct RadiusConfig {
     /// Delay of the Disconnect-Request for a session whose Framed-IP-Address made the
     /// request that disconnects it, so the response can still pass the tunnel (0 = none).
     pub dae_in_tunnel_delay_secs: u32,
+    /// Identical `radius.reject` rows (login name, reason, NAS) within this many seconds are
+    /// written as one row with a count (0 = one row per reject).
+    pub reject_audit_window_secs: u32,
 }
 
 impl Default for RadiusConfig {
@@ -346,6 +349,7 @@ impl Default for RadiusConfig {
             username: "freeradius".into(),
             acct_interim_secs: 300,
             dae_in_tunnel_delay_secs: 3,
+            reject_audit_window_secs: 60,
         }
     }
 }
