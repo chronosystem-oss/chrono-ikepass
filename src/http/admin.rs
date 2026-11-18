@@ -115,6 +115,7 @@ pub(super) struct DeviceView {
 #[template(path = "admin_devices.html")]
 struct DevicesPage<'a> {
     t: &'a Ui,
+    brand: &'a crate::theme::Brand,
     lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
@@ -188,6 +189,7 @@ pub(super) async fn devices(
     render(
         DevicesPage {
             t,
+            brand: &state.theme.brand,
             lang_next: Some("/admin/devices".into()),
             signed_in: true,
             csrf: &admin.0.session.csrf_token,
@@ -297,6 +299,7 @@ pub(super) struct SessionView {
 #[template(path = "admin_sessions.html")]
 struct SessionsPage<'a> {
     t: &'a Ui,
+    brand: &'a crate::theme::Brand,
     lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
@@ -340,6 +343,7 @@ pub(super) async fn sessions(
     render(
         SessionsPage {
             t,
+            brand: &state.theme.brand,
             lang_next: Some("/admin/sessions".into()),
             signed_in: true,
             csrf: &admin.0.session.csrf_token,
@@ -477,6 +481,7 @@ pub(super) struct AuditView {
 #[template(path = "admin_audit.html")]
 struct AuditPage<'a> {
     t: &'a Ui,
+    brand: &'a crate::theme::Brand,
     lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
@@ -521,6 +526,7 @@ pub(super) async fn audit_page(
     render(
         AuditPage {
             t,
+            brand: &state.theme.brand,
             lang_next: Some("/admin/audit".into()),
             signed_in: true,
             csrf: &admin.0.session.csrf_token,
@@ -635,6 +641,7 @@ pub fn policy_toml(cfg: &Config) -> String {
 #[template(path = "admin_policy.html")]
 struct PolicyPage<'a> {
     t: &'a Ui,
+    brand: &'a crate::theme::Brand,
     lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
@@ -650,6 +657,7 @@ pub(super) async fn policy(
     render(
         PolicyPage {
             t: i18n::ui(locale),
+            brand: &state.theme.brand,
             lang_next: Some("/admin/policy".into()),
             signed_in: true,
             csrf: &admin.0.session.csrf_token,

@@ -651,7 +651,15 @@ pools {
 - 拒否: 監査 `login.denied` (result fail)・`ikepass_login_denied_total{reason}`・エラー画面 `E_ACCOUNT_NOT_ALLOWED` (403・ja / en)。監査とメトリクスにメールアドレス全体は入れない (ドメインかクレーム名だけ)
 - RADIUS の authorize / post-auth は email を見ない (変えない)。一覧から外れた人の既存の端末は今の承認の終わりまで使え 次の承認のログインで止まる。すぐ止めるなら管理画面で失効する
 - cookie は `__Host-` 接頭辞・Secure・HttpOnly・SameSite=Lax。セッションは絶対 8 時間・無操作 1 時間・管理者のセッションは絶対 1 時間 (`[session]`。S-6・M6)
-- htmx は部分更新だけに使い JS 無しでも主要操作が成立する
+- htmx は部分更新だけに使い JS 無しでも主要操作が成立する (v0.1 は htmx を使っていない。スクリプトは同一オリジンの app.js 1 つでコピーのボタンだけ)
+- 画面は shadcn/ui の見た目に寄せた手書きの CSS 1 つ (static/app.css・ビルド無し・バイナリに埋め込み)。色は CSS 変数 (`--primary` など shadcn と同じ名前)・明暗は `prefers-color-scheme`・スマートフォンを先に作る。端末の一覧に承認の状態と残りの時間を出し 一覧から「承認」/「もう一度承認」/「承認を取り消して切断」を押せる (POST に `next=/devices` を付けると一覧へ戻る。それ以外の値は端末の画面へ)
+- 見た目の差し替え (`[ui]`)。`theme_dir` の theme.css を app.css の後に読み込み ロゴ (logo.svg / .png・暗い色用の logo-dark)・favicon を出す。`product_name` と `logo_alt` で名前を変える
+
+| 経路 | 内容 |
+|---|---|
+| GET /static/app.css・/static/app.js | 埋め込み。画面からは `?v=<SHA-256 の先頭>` を付けて参照。`max-age=3600` |
+| GET /theme/{name} | `theme_dir` のファイル。起動時にメモリへ読み 要求ではファイルを開かない (経路の操作で他のファイルに届かない)。直下の通常のファイルで 名前が英数字と `._-`・拡張子が css / svg / png / ico / woff2 のものだけ (他は警告して飛ばす)。1 ファイル 1 MiB・64 個・計 8 MiB まで (超えたら設定のエラー)。拡張子の Content-Type・nosniff・`max-age=86400`・ETag (If-None-Match で 304)・CORP same-origin。SVG は CSP `default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox` でスクリプトを止める。無い名前は 404 |
+
 - 言語: cookie `__Host-ikepass-lang` → Accept-Language → `server.default_locale`。切り替えは各画面の見出しの横 (受け取り画面には出さない: 再読み込みすると 1 回限りの URL を使い切る)。`POST /lang` は表示の好みだけを変えるので CSRF トークンは取らず Origin / Sec-Fetch-Site だけを見る。エラー画面も同じ言語。problem+json の title は英語のまま (プログラム向け)
 
 ### 4.4 管理 UI と管理 API
@@ -987,6 +995,11 @@ expiry_grace_secs = 120        # 期限後の DAE までの猶予 (0..=3600)
 absolute_secs = 28800          # 絶対 8 時間
 admin_absolute_secs = 3600     # 管理者は絶対 1 時間 (S-6)。absolute_secs 以下
 idle_secs = 3600               # 無操作 1 時間
+
+[ui]                           # 画面の見た目 (任意。§4.3)
+theme_dir = "/etc/ikepass/theme"   # /theme/ で配る。theme.css・logo.svg・favicon.ico など
+product_name = "Example VPN"   # 見出しと <title>。既定は i18n の app-title
+logo_alt = "Example Corp"      # ロゴの代替テキスト。既定は product_name
 ```
 
 - 環境変数は `IKEPASS__POLICY__APPROVAL_HOURS=12` の形で上書き (区切り `__`)

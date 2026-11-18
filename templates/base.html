@@ -3,24 +3,30 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}{% endblock %} - {{ t.get("app-title") }}</title>
-<link rel="stylesheet" href="/static/app.css">
-<script src="/static/app.js" defer></script>
+<meta name="color-scheme" content="light dark">
+<title>{% block doctitle %}{% block title %}{% endblock %} - {{ brand.name(t) }}{% endblock %}</title>
+<link rel="stylesheet" href="{{ brand.app_css }}">
+{% if let Some(css) = brand.theme_css %}<link rel="stylesheet" href="{{ css }}">
+{% endif %}{% if let Some((href, kind)) = brand.favicon %}<link rel="icon" href="{{ href }}" type="{{ kind }}">
+{% endif %}<script src="{{ brand.app_js }}" defer></script>
 </head>
 <body>
-<header class="top">
-<a class="brand" href="/devices">{{ t.get("app-title") }}</a>
-<span class="tools">
+<a class="skip" href="#main">{{ t.get("skip-to-content") }}</a>
+<header class="topbar">
+<div class="topbar-inner">
+<a class="brand" href="{% if signed_in %}/devices{% else %}/{% endif %}">{% if let Some(logo) = brand.logo %}<picture>{% if let Some(dark) = brand.logo_dark %}<source srcset="{{ dark }}" media="(prefers-color-scheme: dark)">{% endif %}<img class="logo" src="{{ logo }}" alt="{{ brand.logo_alt(t) }}"></picture>{% endif %}<span class="brand-name">{{ brand.name(t) }}</span></a>
+<div class="topbar-tools">
 {% include "lang.html" %}
 {% if signed_in %}
 <form method="post" action="/logout" class="inline">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit" class="link">{{ t.get("sign-out") }}</button>
+<button type="submit" class="btn btn-ghost btn-sm">{{ t.get("sign-out") }}</button>
 </form>
 {% endif %}
-</span>
+</div>
+</div>
 </header>
-<main>
+<main id="main" class="container">
 {% block content %}{% endblock %}
 </main>
 </body>

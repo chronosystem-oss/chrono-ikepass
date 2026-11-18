@@ -6,6 +6,13 @@
 #   scripts/e2e-browser.sh                    webkit and chromium
 #   scripts/e2e-browser.sh webkit             one engine
 #   IKEPASS_E2E_KEEP=1 scripts/...            leave everything running for debugging
+#   IKEPASS_E2E_SCREENS=0 scripts/...         skip the screenshots
+#   IKEPASS_E2E_SCREENS_ONLY=1 scripts/...    only the screenshots
+#
+# Screenshots (light and dark; webkit at 390x844, chromium at 1280x800) land in
+# target/e2e-screens/<theme>/: "default" (no theme) and the theme directory
+# IKEPASS_E2E_THEME_DIR (examples/theme by default) named IKEPASS_E2E_THEME_NAME ("sample"),
+# with IKEPASS_E2E_PRODUCT_NAME as [ui] product_name. IKEPASS_E2E_LOCALE picks the language.
 #
 # Needs Docker, Node 20+ and DNS for *.localtest.me (127.0.0.1). Results, the nginx access
 # log and the ikepass log end up in target/e2e-browser/.
@@ -20,15 +27,20 @@ public_port="${IKEPASS_E2E_PUBLIC_PORT:-8443}"
 idp_port="${IKEPASS_E2E_IDP_PORT:-9443}"
 app_port="${IKEPASS_E2E_APP_PORT:-18580}"
 name="ikepass-e2e-nginx-$$"
+screens_root="${IKEPASS_E2E_SCREENS_DIR:-$root/target/e2e-screens}"
+theme_dir="${IKEPASS_E2E_THEME_DIR:-$root/examples/theme}"
+theme_name="${IKEPASS_E2E_THEME_NAME:-sample}"
+product_name="${IKEPASS_E2E_PRODUCT_NAME:-Example VPN}"
 browsers=("$@")
 [[ ${#browsers[@]} -gt 0 ]] || browsers=(webkit chromium)
 
 pids=()
+app_pid=""
 cleanup() {
     if [[ -z "${IKEPASS_E2E_KEEP:-}" ]]; then
         docker logs "$name" >"$work/nginx.log" 2>&1 || true
         docker rm -f "$name" >/dev/null 2>&1 || true
-        for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
+        for p in "${pids[@]}" $app_pid; do kill "$p" 2>/dev/null || true; done
     fi
 }
 trap cleanup EXIT
@@ -112,13 +124,37 @@ IDP_CLIENT_SECRET="$client_secret" node "$e2e/idp.mjs" "$idp_port" "$issuer" \
     "$work/tls/cert.pem" "$work/tls/key.pem" >"$work/idp.log" 2>&1 &
 pids+=($!)
 
-IKEPASS_KEYS="k1=base64:$(head -c32 /dev/urandom | base64)" \
-IKEPASS_RADIUS_TOKEN="e2e-radius-token-0123456789abcdef-0123456789" \
-IKEPASS_DAE_SECRET_GW1="e2e-dae-secret-0123456789" \
-IKEPASS_OIDC_CLIENT_SECRET="$client_secret" \
-RUST_LOG="${RUST_LOG:-info}" \
-    "$root/target/debug/ikepass" --config "$work/config.toml" serve >"$work/ikepass.log" 2>&1 &
-pids+=($!)
+keys="k1=base64:$(head -c32 /dev/urandom | base64)"
+
+# Starts (or restarts, which also resets the rate limits) ikepass with a config file.
+start_ikepass() {
+    if [[ -n "$app_pid" ]]; then
+        kill "$app_pid" 2>/dev/null || true
+        wait "$app_pid" 2>/dev/null || true
+    fi
+    IKEPASS_KEYS="$keys" \
+    IKEPASS_RADIUS_TOKEN="e2e-radius-token-0123456789abcdef-0123456789" \
+    IKEPASS_DAE_SECRET_GW1="e2e-dae-secret-0123456789" \
+    IKEPASS_OIDC_CLIENT_SECRET="$client_secret" \
+    RUST_LOG="${RUST_LOG:-info}" \
+        "$root/target/debug/ikepass" --config "$1" serve >>"$work/ikepass.log" 2>&1 &
+    app_pid=$!
+}
+
+wait_ready() {
+    for _ in $(seq 1 60); do
+        if curl -fsS --cacert "$work/tls/ca.pem" "$public_url/readyz" 2>/dev/null | grep -q '"status":"ready"'; then
+            return 0
+        fi
+        sleep 1
+    done
+    echo "FAIL: ikepass is not ready behind nginx" >&2
+    tail -n 30 "$work/ikepass.log" "$work/idp.log" >&2
+    docker logs "$name" 2>&1 | tail -n 20 >&2
+    exit 1
+}
+
+start_ikepass "$work/config.toml"
 
 sed "s/@UPSTREAM@/host.docker.internal:$app_port/" "$e2e/nginx.conf" >"$work/nginx.conf"
 docker run -d --name "$name" \
@@ -128,36 +164,44 @@ docker run -d --name "$name" \
     -v "$work/tls:/etc/nginx/tls:ro" \
     "$nginx_image" >/dev/null
 
-ready=""
-for _ in $(seq 1 60); do
-    if curl -fsS --cacert "$work/tls/ca.pem" "$public_url/readyz" 2>/dev/null | grep -q '"status":"ready"'; then
-        ready=1
-        break
-    fi
-    sleep 1
-done
-if [[ -z "$ready" ]]; then
-    echo "FAIL: ikepass is not ready behind nginx" >&2
-    tail -n 30 "$work/ikepass.log" "$work/idp.log" >&2
-    docker logs "$name" 2>&1 | tail -n 20 >&2
-    exit 1
-fi
+wait_ready
 
 status=0
-(cd "$e2e" && E2E_BASE_URL="$public_url" E2E_IDP_ORIGIN="https://idp.localtest.me:$idp_port" \
-    node run.mjs "$work/out" "${browsers[@]}") || status=$?
-echo "--- ikepass refusals and restarts"
-grep -E 'request refused|sign-in re' "$work/ikepass.log" || true
-# The forged-token scenario must leave a refusal line naming the route and the check, and
-# no form token may reach the log.
-if ! grep -q 'request refused code="E_CSRF" method=POST route="/devices" reason="token_mismatch' "$work/ikepass.log"; then
-    echo "FAIL: no refusal log line for the forged token" >&2
-    status=1
+if [[ -z "${IKEPASS_E2E_SCREENS_ONLY:-}" ]]; then
+    (cd "$e2e" && E2E_BASE_URL="$public_url" E2E_IDP_ORIGIN="https://idp.localtest.me:$idp_port" \
+        node run.mjs "$work/out" "${browsers[@]}") || status=$?
+    echo "--- ikepass refusals and restarts"
+    grep -E 'request refused|sign-in re' "$work/ikepass.log" || true
+    # The forged-token scenario must leave a refusal line naming the route and the check, and
+    # no form token may reach the log.
+    if ! grep -q 'request refused code="E_CSRF" method=POST route="/devices" reason="token_mismatch' "$work/ikepass.log"; then
+        echo "FAIL: no refusal log line for the forged token" >&2
+        status=1
+    fi
+    if grep -q 'forged-token' "$work/ikepass.log"; then
+        echo "FAIL: a form token value reached the log" >&2
+        status=1
+    fi
+    grep -q 'sign-in restarted reason="state_mismatch"' "$work/ikepass.log" || { echo "FAIL: no restart log line" >&2; status=1; }
 fi
-if grep -q 'forged-token' "$work/ikepass.log"; then
-    echo "FAIL: a form token value reached the log" >&2
-    status=1
+
+if [[ "${IKEPASS_E2E_SCREENS:-1}" != 0 ]]; then
+    cp "$work/config.toml" "$work/config-themed.toml"
+    printf '\n[ui]\ntheme_dir = "%s"\nproduct_name = "%s"\n' "$theme_dir" "$product_name" >>"$work/config-themed.toml"
+    for theme in default "$theme_name"; do
+        config="$work/config.toml"
+        [[ "$theme" == default ]] || config="$work/config-themed.toml"
+        rm -rf "${screens_root:?}/$theme"
+        for b in "${browsers[@]}"; do
+            # A fresh process per engine: every sign-in here counts against the per-IP limits.
+            start_ikepass "$config"
+            wait_ready
+            (cd "$e2e" && E2E_BASE_URL="$public_url" E2E_IDP_ORIGIN="https://idp.localtest.me:$idp_port" \
+                E2E_LOCALE="${IKEPASS_E2E_LOCALE:-en}" \
+                node screens.mjs "$screens_root/$theme" "$b" "shot-$theme-$b-$RANDOM") || status=1
+        done
+    done
+    echo "screenshots: $screens_root"
 fi
-grep -q 'sign-in restarted reason="state_mismatch"' "$work/ikepass.log" || { echo "FAIL: no restart log line" >&2; status=1; }
 [[ "$status" == 0 ]] && echo "PASS e2e-browser (${browsers[*]})"
 exit "$status"

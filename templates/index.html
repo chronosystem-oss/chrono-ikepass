@@ -1,20 +1,9 @@
-<!doctype html>
-<html lang="{{ t.lang() }}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ t.get("index-title") }}</title>
-<link rel="stylesheet" href="/static/app.css">
-</head>
-<body>
-<header class="top">
-<span class="brand">{{ t.get("app-title") }}</span>
-<span class="tools">{% include "lang.html" %}</span>
-</header>
-<main>
+{% extends "base.html" %}
+{% block doctitle %}{{ brand.name(t) }}{% endblock %}
+{% block content %}
+<section class="card card-narrow hero">
 <h1>{{ t.get("index-title") }}</h1>
-<p>{{ t.get("index-message") }}</p>
-{% if sign_in_available %}<p><a class="button" href="/login">{{ t.get("sign-in") }}</a></p>{% endif %}
-</main>
-</body>
-</html>
+<p class="muted">{{ t.get("index-message") }}</p>
+{% if sign_in_available %}<p><a class="btn btn-primary btn-block" href="/login">{{ t.get("sign-in") }}</a></p>{% endif %}
+</section>
+{% endblock %}

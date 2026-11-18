@@ -57,6 +57,7 @@ pub(crate) fn validate(c: &Config, r: &mut Report) {
     nas(&c.nas, r);
     notify(&c.notify, r);
     geo(&c.geo, r);
+    ui(&c.ui, r);
     retention(&c.retention, r);
     r.range("scheduler.interval_secs", c.scheduler.interval_secs, 1..=3600);
     r.range(
@@ -480,6 +481,21 @@ fn geo(g: &GeoConfig, r: &mut Report) {
             {
                 r.error(format!("{key} {} is not a readable file", p.display()));
             }
+        }
+    }
+}
+
+fn ui(u: &UiConfig, r: &mut Report) {
+    for e in crate::theme::check_names(u) {
+        r.error(e);
+    }
+    if let Some(dir) = &u.theme_dir {
+        let s = crate::theme::scan(dir);
+        for e in s.errors {
+            r.error(e);
+        }
+        for w in s.warnings {
+            r.warn(w);
         }
     }
 }

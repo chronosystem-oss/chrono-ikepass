@@ -1,9 +1,13 @@
 {% extends "base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
+<section class="card card-narrow error-page" role="alert">
 <h1>{{ title }}</h1>
 <p>{{ message }}</p>
-<p class="muted">{{ t.get("error-code") }}: <code>{{ code }}</code>{% if let Some(c) = correlation %} &middot; {{ t.get("correlation") }}: <code>{{ c }}</code>{% endif %}</p>
-{% if let Some(a) = action %}<p><a class="button" href="{{ a }}">{{ t.get("try-again") }}</a></p>{% endif %}
-<p><a href="/devices">{{ t.get("back-to-devices") }}</a></p>
+<p class="muted small">{{ t.get("error-code") }}: <code>{{ code }}</code>{% if let Some(c) = correlation %} &middot; {{ t.get("correlation") }}: <code>{{ c }}</code>{% endif %}</p>
+<div class="row">
+{% if let Some(a) = action %}<a class="btn btn-primary" href="{{ a }}">{{ t.get("try-again") }}</a>{% endif %}
+<a class="btn btn-outline" href="/devices">{{ t.get("back-to-devices") }}</a>
+</div>
+</section>
 {% endblock %}

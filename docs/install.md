@@ -161,6 +161,7 @@ Any key can be overridden with `IKEPASS__<SECTION>__<KEY>`, e.g. `IKEPASS__POLIC
 | `[session]` | Browser sign-in lifetime: 8 h absolute, 1 h idle; admin sessions 1 h absolute |
 | `[geo]` | Optional country / ASN mismatch flags from MMDB files (GeoLite2 or DB-IP Lite) |
 | `[audit]` | `export = "syslog"` or `"stdout"` to copy audit rows out of the database |
+| `[ui]` | Optional: `theme_dir`, `product_name`, `logo_alt` (4.4) |
 
 Check it at any time; exit status 78 means invalid:
 
@@ -197,6 +198,63 @@ printf 'k2026a = "base64:%s"\n' "$(head -c32 /dev/urandom | base64)" \
 and `[crypto] primary = "k2026a"`, `key_file = "/etc/ikepass/keys.toml"`. ikepass refuses a key
 file readable by others. Back the keys up separately from the database (section 10). Rotation:
 docs/operations.md.
+
+### 4.4 Theming
+
+The pages use a neutral look that follows the browser's light / dark setting. To match your
+organisation's other sites, point `[ui] theme_dir` at a directory and optionally rename the
+product:
+
+```toml
+[ui]
+theme_dir = "/etc/ikepass/theme"
+product_name = "Example VPN"     # top bar and page titles; default "VPN device approval" / 「VPN 端末の承認」
+logo_alt = "Example Corp"        # alternative text of the logo; default product_name
+```
+
+| File in `theme_dir` | Effect |
+|---|---|
+| `theme.css` | Loaded after the built-in stylesheet on every page. Override the colour variables, for light and inside `@media (prefers-color-scheme: dark)` |
+| `logo.svg` or `logo.png` | Shown before the product name in the top bar (height 24 px) |
+| `logo-dark.svg` or `logo-dark.png` | Used instead of the logo in dark mode |
+| `favicon.svg`, `favicon.png` or `favicon.ico` | The browser tab icon (first one found) |
+| other `*.css`, `*.svg`, `*.png`, `*.ico`, `*.woff2` | Served as `/theme/<name>` for `url(...)` in `theme.css` (fonts, images) |
+
+The variables, as in shadcn/ui: `--background`, `--foreground`, `--canvas` (page behind the cards),
+`--card`, `--card-foreground`, `--primary`, `--primary-foreground`, `--muted`, `--muted-foreground`,
+`--accent`, `--accent-foreground`, `--destructive`, `--destructive-foreground`, `--border`,
+`--input` (field and outline-button borders), `--ring` (focus), `--success`, `--warning`,
+`--radius`, `--font-sans`, `--font-mono`. A variable set outside the dark block also applies in
+dark mode, so set each one you change in both. `examples/theme/` (installed under
+`/usr/share/ikepass/examples/theme/`) is a complete example. Keep text on `--primary`,
+`--destructive` and the cards at 4.5:1 contrast and `--input` / `--ring` at 3:1.
+
+```sh
+sudo install -d -m 0750 -o root -g ikepass /etc/ikepass/theme
+sudo install -m 0640 -o root -g ikepass theme.css logo.svg favicon.ico /etc/ikepass/theme/
+sudo restorecon -R /etc/ikepass/theme   # SELinux
+sudo -u ikepass sh -c 'set -a; . /etc/ikepass/env; exec ikepass config check'
+sudo systemctl restart ikepass
+```
+
+What ikepass does with the directory:
+
+- It reads the files once at start-up into memory and serves only those; changes need a
+  restart. Requests never reach the file system, so no URL can name another file.
+- Only regular files directly in the directory whose name is ASCII letters, digits, `.`, `_`
+  and `-` with one of the extensions above. Subdirectories, symlinks, hidden files and other
+  extensions are skipped with a warning (`config check` lists them). Each file at most 1 MiB,
+  at most 64 files and 8 MiB in all; `theme.css` must be UTF-8. A larger file or a missing
+  directory is a configuration error.
+- Responses carry the type for the extension, `X-Content-Type-Options: nosniff`,
+  `Cache-Control: public, max-age=86400`, an `ETag` and `Cross-Origin-Resource-Policy:
+  same-origin`. Pages link the files with `?v=<hash>`, so a changed file is fetched again
+  after the restart.
+- SVG files get their own `Content-Security-Policy: default-src 'none'; style-src
+  'unsafe-inline'; img-src data:; sandbox`: scripts in an SVG never run (also when the file is
+  opened directly), its own `<style>` still applies. The pages keep their policy
+  (`default-src 'self'`), so `theme.css` cannot load anything from another origin, and there are
+  no inline styles or scripts.
 
 ## 5. Set up the identity provider
 

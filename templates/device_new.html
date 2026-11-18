@@ -1,20 +1,24 @@
 {% extends "base.html" %}
 {% block title %}{{ t.get("issue-title") }}{% endblock %}
 {% block content %}
+<p class="back"><a href="/devices">{{ t.get("back-to-devices") }}</a></p>
+<div class="page-header">
 <h1>{{ t.get("issue-title") }}</h1>
-<p>{{ t.get("issue-intro") }}</p>
-<form method="post" action="/devices">
+</div>
+<form method="post" action="/devices" class="card stack">
+<p class="muted">{{ t.get("issue-intro") }}</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
-<p><label for="label">{{ t.get("label") }}</label>
-<input id="label" name="label" required maxlength="64" autocomplete="off"></p>
-<fieldset class="os">
+<div class="field">
+<label for="label">{{ t.get("label") }}</label>
+<input id="label" name="label" required maxlength="64" autocomplete="off">
+</div>
+<fieldset class="choices" aria-describedby="os-hint">
 <legend>{{ t.get("os") }}</legend>
-<p class="muted">{{ t.get("os-hint") }}</p>
-{% for (value, name, selected) in os_options %}<label class="choice"><input type="radio" name="os" value="{{ value }}" required{% if *selected %} checked{% endif %}> {{ name }}</label>
+<p class="hint" id="os-hint">{{ t.get("os-hint") }}</p>
+{% for (value, name, selected) in os_options %}<label class="choice"><input type="radio" name="os" value="{{ value }}" required{% if *selected %} checked{% endif %}> <span>{{ name }}</span></label>
 {% endfor %}
 </fieldset>
-<p><button type="submit">{{ t.get("issue-submit") }}</button></p>
+<button type="submit" class="btn btn-primary btn-block">{{ t.get("issue-submit") }}</button>
 </form>
-<p><a href="/devices">{{ t.get("back-to-devices") }}</a></p>
 {% endblock %}

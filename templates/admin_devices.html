@@ -2,20 +2,20 @@
 {% block title %}{{ t.get("admin-devices") }}{% endblock %}
 {% block content %}
 {% include "admin_nav.html" %}
-<h1>{{ t.get("admin-devices") }}</h1>
+<div class="page-header"><h1>{{ t.get("admin-devices") }}</h1></div>
 <form method="get" action="/admin/devices" class="filters">
 <label>{{ t.get("admin-search") }} <input name="q" value="{{ q }}" maxlength="100"></label>
 <label>{{ t.get("col-status") }} <select name="status">
 <option value="">{{ t.get("admin-any") }}</option>
 {% for (value, label, selected) in statuses %}<option value="{{ value }}"{% if *selected %} selected{% endif %}>{{ label }}</option>
 {% endfor %}</select></label>
-<button type="submit">{{ t.get("admin-filter") }}</button>
+<button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button>
 </form>
-{% if pending > 0 %}<p class="notice">{{ pending_note }}</p>{% endif %}
+{% if pending > 0 %}<p class="alert">{{ pending_note }}</p>{% endif %}
 {% if devices.is_empty() %}
 <p>{{ t.get("admin-no-results") }}</p>
 {% else %}
-<table class="admin">
+<div class="table-wrap"><table class="admin">
 <thead><tr><th>{{ t.get("admin-col-user") }}</th><th>{{ t.get("col-name") }}</th><th>{{ t.get("col-status") }}</th><th>{{ t.get("col-login") }}</th><th>{{ t.get("col-approval") }}</th><th>{{ t.get("admin-col-last-connect") }}</th><th>{{ t.get("col-expires") }}</th><th></th></tr></thead>
 <tbody>
 {% for d in devices %}
@@ -29,17 +29,17 @@
 <td>{{ d.expires }}</td>
 <td>
 {% if d.pending %}
-<form method="post" action="/admin/devices/{{ d.id }}/allow" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{{ t.get("admin-allow") }}</button></form>
-<form method="post" action="/admin/devices/{{ d.id }}/reject" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="danger">{{ t.get("admin-reject") }}</button></form>
+<form method="post" action="/admin/devices/{{ d.id }}/allow" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn btn-primary btn-sm">{{ t.get("admin-allow") }}</button></form>
+<form method="post" action="/admin/devices/{{ d.id }}/reject" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn btn-destructive btn-sm">{{ t.get("admin-reject") }}</button></form>
 {% else if d.live %}
-<form method="post" action="/admin/devices/{{ d.id }}/revoke" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="danger">{{ t.get("revoke") }}</button></form>
+<form method="post" action="/admin/devices/{{ d.id }}/revoke" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn btn-destructive btn-sm">{{ t.get("revoke") }}</button></form>
 {% endif %}
 <a href="/admin/audit?target={{ d.id }}">{{ t.get("admin-history") }}</a>
 </td>
 </tr>
 {% endfor %}
 </tbody>
-</table>
+</table></div>
 {% endif %}
 {% if let Some(next) = next_page %}<p><a href="{{ next }}">{{ t.get("admin-next-page") }}</a></p>{% endif %}
 <p class="muted">{{ t.get("admin-revoke-hint") }}</p>

@@ -2,7 +2,7 @@
 {% block title %}{{ t.get("admin-policy") }}{% endblock %}
 {% block content %}
 {% include "admin_nav.html" %}
-<h1>{{ t.get("admin-policy") }}</h1>
+<div class="page-header"><h1>{{ t.get("admin-policy") }}</h1></div>
 <p class="muted">{{ t.get("admin-policy-hint") }}</p>
 <pre class="policy">{{ toml }}</pre>
 {% endblock %}

@@ -81,6 +81,8 @@ pub(super) struct DeviceView {
     can_approve: bool,
     live: bool,
     replaces: Option<Uuid>,
+    /// Badge style of the status: `ok`, `wait` or `off`.
+    tone: &'static str,
 }
 
 impl DeviceView {
@@ -100,6 +102,11 @@ impl DeviceView {
             approval: until.map(fmt_ms).unwrap_or_else(|| t.get("none").into()),
             label: d.label,
             login_name: d.login_name,
+            tone: match d.status.as_str() {
+                "active" => "ok",
+                "pending_admin" => "wait",
+                _ => "off",
+            },
             live,
             replaces: d.replaces_device_id,
         }
@@ -110,6 +117,7 @@ impl DeviceView {
 #[template(path = "devices.html")]
 struct DevicesPage<'a> {
     t: &'a Ui,
+    brand: &'a crate::theme::Brand,
     lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
@@ -136,6 +144,7 @@ pub(super) async fn list(
     render(
         DevicesPage {
             t,
+            brand: &state.theme.brand,
             lang_next: Some("/devices".into()),
             signed_in: true,
             csrf: &auth.session.csrf_token,
@@ -153,6 +162,7 @@ pub(super) async fn list(
 #[template(path = "device_new.html")]
 struct NewDevicePage<'a> {
     t: &'a Ui,
+    brand: &'a crate::theme::Brand,
     lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
@@ -208,6 +218,7 @@ pub(super) async fn new_form(
     render(
         NewDevicePage {
             t,
+            brand: &state.theme.brand,
             lang_next: Some("/devices/new".into()),
             signed_in: true,
             csrf: &auth.session.csrf_token,
@@ -292,6 +303,7 @@ pub(super) async fn issue(
 #[template(path = "device.html")]
 struct DevicePage<'a> {
     t: &'a Ui,
+    brand: &'a crate::theme::Brand,
     lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
@@ -317,6 +329,7 @@ pub(super) async fn detail(
     render(
         DevicePage {
             t,
+            brand: &state.theme.brand,
             lang_next: Some(format!("/devices/{id}")),
             signed_in: true,
             csrf: &auth.session.csrf_token,
@@ -331,6 +344,7 @@ pub(super) async fn detail(
 #[template(path = "device_review.html")]
 struct ReviewPage<'a> {
     t: &'a Ui,
+    brand: &'a crate::theme::Brand,
     lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
@@ -350,6 +364,7 @@ pub(super) async fn review(
     render(
         ReviewPage {
             t,
+            brand: &state.theme.brand,
             lang_next: Some(format!("/devices/{id}/review")),
             signed_in: true,
             csrf: &auth.session.csrf_token,
@@ -487,6 +502,25 @@ fn context<'a>(state: &AppState, auth: &'a Authed) -> devices::Context<'a> {
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct ApprovalForm {
+    #[serde(default)]
+    csrf: String,
+    /// `/devices` when the button is on the list; anything else returns to the device.
+    #[serde(default)]
+    next: String,
+}
+
+impl ApprovalForm {
+    fn back(&self, id: Uuid) -> String {
+        if self.next == "/devices" {
+            self.next.clone()
+        } else {
+            format!("/devices/{id}")
+        }
+    }
+}
+
 /// Design §2.5: approves one device after a fresh sign-in (`approval_max_age_secs` /
 /// `acr_values`). Without one the browser is sent to sign in again and comes back here.
 pub(super) async fn approve(
@@ -494,13 +528,13 @@ pub(super) async fn approve(
     auth: Authed,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Form(f): Form<RevokeForm>,
+    Form(f): Form<ApprovalForm>,
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
     if !approvals::session_may_approve(&auth.session, &state.config.policy, now_ms()) {
         // The device must exist and be the caller's before sending them to the IdP.
         owned(&state, &auth, id).await?;
-        let next = format!("/devices/{id}");
+        let next = f.back(id);
         return Ok(see_other(&format!("/login?purpose=approve&next={next}")));
     }
     state
@@ -514,7 +548,7 @@ pub(super) async fn approve(
         .map_err(approval_error)?;
     tx.commit().await?;
     tracing::info!(device = %id, user = %auth.user.id, until = created.expires_at, "device approved");
-    Ok(see_other(&format!("/devices/{id}")))
+    Ok(see_other(&f.back(id)))
 }
 
 /// Design §2.8: ends the approval and disconnects the device; the device stays active.
@@ -523,7 +557,7 @@ pub(super) async fn revoke_approval(
     auth: Authed,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Form(f): Form<RevokeForm>,
+    Form(f): Form<ApprovalForm>,
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -534,7 +568,7 @@ pub(super) async fn revoke_approval(
     if ended > 0 {
         state.dae.wake();
     }
-    Ok(see_other(&format!("/devices/{id}")))
+    Ok(see_other(&f.back(id)))
 }
 
 /// What the pickup page shows for the device's OS (design §7).
@@ -563,6 +597,7 @@ impl PickupKind {
 #[template(path = "pickup.html")]
 struct PickupPage<'a> {
     t: &'a Ui,
+    brand: &'a crate::theme::Brand,
     lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
@@ -701,6 +736,7 @@ pub(super) async fn pickup_page(
     };
     let page = PickupPage {
         t,
+        brand: &state.theme.brand,
         // Reloading would hit the single-use token; switch the language before issuing.
         lang_next: None,
         signed_in: true,
@@ -789,14 +825,11 @@ pub(super) async fn pickup_ps1(
 }
 
 pub(super) async fn static_css() -> Response {
-    asset("text/css; charset=utf-8", include_str!("../../static/app.css"))
+    asset("text/css; charset=utf-8", crate::theme::APP_CSS)
 }
 
 pub(super) async fn static_js() -> Response {
-    asset(
-        "text/javascript; charset=utf-8",
-        include_str!("../../static/app.js"),
-    )
+    asset("text/javascript; charset=utf-8", crate::theme::APP_JS)
 }
 
 fn asset(content_type: &'static str, body: &'static str) -> Response {
@@ -808,6 +841,50 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
         body,
     )
         .into_response()
+}
+
+/// Scripts never run in a theme SVG, also when it is opened on its own; its own `<style>`
+/// still applies. The other security headers come from the public router.
+pub(crate) const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+
+/// `GET /theme/{name}`: a file of `[ui] theme_dir`, from memory (see [`crate::theme`]).
+pub(super) async fn theme_file(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(f) = state.theme.file(&name) else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    let etag = format!("\"{}\"", f.version);
+    let fresh = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag));
+    let mut resp = if fresh {
+        axum::http::StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        f.body.clone().into_response()
+    };
+    let h = resp.headers_mut();
+    if !fresh {
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static(f.content_type));
+    }
+    if let Ok(v) = HeaderValue::from_str(&etag) {
+        h.insert(header::ETAG, v);
+    }
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    if f.content_type == "image/svg+xml" {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SVG_CSP));
+    }
+    resp
 }
 
 #[cfg(test)]

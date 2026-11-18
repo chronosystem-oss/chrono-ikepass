@@ -1,53 +1,66 @@
 {% extends "base.html" %}
 {% block title %}{{ d.label }}{% endblock %}
 {% block content %}
+<p class="back"><a href="/devices">{{ t.get("back-to-devices") }}</a></p>
+<div class="page-header">
 <h1>{{ d.label }}</h1>
-<dl>
-<dt>{{ t.get("col-status") }}</dt><dd>{{ d.status }}</dd>
+<span class="badge badge-{{ d.tone }}">{{ d.status }}</span>
+</div>
+{% if d.can_approve %}
+<section class="card approval{% if d.approved %} is-approved{% endif %}" aria-labelledby="approval-title">
+<h2 id="approval-title">{{ t.get("section-approval") }}</h2>
+{% if let Some(left) = d.approval_left %}<p><span class="badge badge-ok">{{ t.get("approved") }}</span> <strong class="left">{{ left }}</strong></p>
+<p class="muted small">{{ t.get("col-approval") }}: {{ d.approval }}</p>
+{% else %}<p><span class="badge badge-off">{{ t.get("not-approved") }}</span></p>{% endif %}
+<p class="muted small">{{ t.get("approve-hint") }}</p>
+<div class="row">
+<form method="post" action="/devices/{{ d.id }}/approve" class="inline">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit" class="btn {% if d.approved %}btn-outline{% else %}btn-primary{% endif %}">{% if d.approved %}{{ t.get("extend-approval") }}{% else %}{{ t.get("approve") }}{% endif %}</button>
+</form>
+{% if d.approved %}<form method="post" action="/devices/{{ d.id }}/approval/revoke" class="inline">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit" class="btn btn-outline" aria-describedby="revoke-approval-hint">{{ t.get("revoke-approval") }}</button>
+</form>{% endif %}
+</div>
+{% if d.approved %}<p id="revoke-approval-hint" class="hint">{{ t.get("revoke-approval-hint") }}</p>{% endif %}
+</section>
+{% endif %}
+<section class="card" aria-labelledby="device-title">
+<h2 id="device-title">{{ t.get("section-device") }}</h2>
+<dl class="kv">
 <dt>{{ t.get("col-os") }}</dt><dd>{{ d.os_name }}</dd>
 <dt>{{ t.get("col-login") }}</dt><dd><code>{{ d.login_name }}</code></dd>
 <dt>{{ t.get("created") }}</dt><dd>{{ d.created }}</dd>
-<dt>{{ t.get("col-approval") }}</dt><dd>{% if let Some(left) = d.approval_left %}{{ d.approval }} ({{ left }}){% else %}{{ t.get("not-approved") }}{% endif %}</dd>
 <dt>{{ t.get("col-expires") }}</dt><dd>{{ d.expires }}</dd>
 {% if let Some(r) = d.replaces %}<dt>{{ t.get("replaces") }}</dt><dd><a href="/devices/{{ r }}">{{ r }}</a></dd>{% endif %}
 </dl>
-<form method="post" action="/devices/{{ d.id }}/rename">
+<form method="post" action="/devices/{{ d.id }}/rename" class="field-row">
 <input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field">
 <label for="label">{{ t.get("label") }}</label>
 <input id="label" name="label" value="{{ d.label }}" required maxlength="64">
-<button type="submit">{{ t.get("rename") }}</button>
+</div>
+<button type="submit" class="btn btn-outline">{{ t.get("rename") }}</button>
 </form>
-{% if d.can_approve %}
-<section>
-<p>{{ t.get("approve-hint") }}</p>
-<form method="post" action="/devices/{{ d.id }}/approve">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit">{% if d.approved %}{{ t.get("extend-approval") }}{% else %}{{ t.get("approve") }}{% endif %}</button>
-</form>
-{% if d.approved %}
-<form method="post" action="/devices/{{ d.id }}/approval/revoke">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit">{{ t.get("revoke-approval") }}</button>
-</form>
-{% endif %}
 </section>
-{% endif %}
 {% if d.live %}
-<section>
-<p>{{ t.get("rotate-hint") }}</p>
+<section class="card" aria-labelledby="rotate-title">
+<h2 id="rotate-title">{{ t.get("rotate") }}</h2>
+<p class="muted">{{ t.get("rotate-hint") }}</p>
 <form method="post" action="/devices/{{ d.id }}/rotate">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
-<button type="submit">{{ t.get("rotate") }}</button>
+<button type="submit" class="btn btn-outline">{{ t.get("rotate") }}</button>
 </form>
 </section>
-<section class="danger">
-<p>{{ t.get("revoke-confirm") }}</p>
+<section class="card danger-zone" aria-labelledby="revoke-title">
+<h2 id="revoke-title">{{ t.get("section-revoke") }}</h2>
+<p class="muted">{{ t.get("revoke-confirm") }}</p>
 <form method="post" action="/devices/{{ d.id }}/revoke">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit" class="danger">{{ t.get("revoke") }}</button>
+<button type="submit" class="btn btn-destructive">{{ t.get("revoke") }}</button>
 </form>
 </section>
 {% endif %}
-<p><a href="/devices">{{ t.get("back-to-devices") }}</a></p>
 {% endblock %}

@@ -120,7 +120,7 @@ through your organisation's network (your administrator decides which).
 |---|---|
 | Renew a credential (email reminders 14 and 3 days before it ends) | Devices → device → **Renew credentials** → install the new settings on that device. The new profile replaces the old one on iPhone, iPad, Mac and Windows; on Android edit or delete the old VPN entry. The old login stops working after the new one connects (or after 7 days) |
 | Rename | Devices → device → **Rename** |
-| Stop a device connecting now | Devices → device → **End approval and disconnect** |
+| Stop a device connecting now | Devices → **Cancel approval and disconnect** (on the list or the device page). The device stays; approve it again to reconnect |
 | A device is lost or replaced | Devices → device → **Revoke** (cannot be undone). Then remove the VPN from the device if you still have it |
 | Several devices lost, or you suspect misuse | Devices → **Revoke all devices** from another browser, and tell your administrator |
 

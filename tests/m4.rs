@@ -92,14 +92,14 @@ async fn android_copy_screen() {
     // Android's labels in dialog order.
     let mut at = 0;
     for label in [
-        "<th scope=\"row\">Name</th>",
-        "<th scope=\"row\">Type</th>",
-        "<th scope=\"row\">Server address</th>",
-        "<th scope=\"row\">IPSec identifier</th>",
-        "<th scope=\"row\">IPSec CA certificate</th>",
-        "<th scope=\"row\">IPSec server certificate</th>",
-        "<th scope=\"row\">Username</th>",
-        "<th scope=\"row\">Password</th>",
+        "<p class=\"label\">Name</p>",
+        "<p class=\"label\">Type</p>",
+        "<p class=\"label\">Server address</p>",
+        "<p class=\"label\">IPSec identifier</p>",
+        "<p class=\"label\">IPSec CA certificate</p>",
+        "<p class=\"label\">IPSec server certificate</p>",
+        "<p class=\"label\">Username</p>",
+        "<p class=\"label\">Password</p>",
     ] {
         let i = html[at..]
             .find(label)

@@ -1,25 +1,29 @@
 {% extends "base.html" %}
 {% block title %}{{ t.get("review-title") }}{% endblock %}
 {% block content %}
+<div class="page-header">
 <h1>{{ t.get("review-title") }}</h1>
+</div>
+<section class="card">
 <p>{{ t.get("review-intro") }}</p>
-<dl>
+<dl class="kv">
 <dt>{{ t.get("col-name") }}</dt><dd>{{ d.label }}</dd>
 <dt>{{ t.get("col-os") }}</dt><dd>{{ d.os_name }}</dd>
 <dt>{{ t.get("col-login") }}</dt><dd><code>{{ d.login_name }}</code></dd>
 <dt>{{ t.get("created") }}</dt><dd>{{ d.created }}</dd>
-<dt>{{ t.get("col-status") }}</dt><dd>{{ d.status }}</dd>
+<dt>{{ t.get("col-status") }}</dt><dd><span class="badge badge-{{ d.tone }}">{{ d.status }}</span></dd>
 </dl>
+</section>
 {% if d.live %}
-<section class="danger">
+<section class="card danger-zone">
 <p>{{ t.get("review-not-me") }}</p>
 <form method="post" action="/devices/{{ d.id }}/revoke">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit" class="danger">{{ t.get("revoke") }}</button>
+<button type="submit" class="btn btn-destructive">{{ t.get("revoke") }}</button>
 </form>
 </section>
 {% else %}
-<p class="notice">{{ t.get("review-already-inactive") }}</p>
+<p class="alert">{{ t.get("review-already-inactive") }}</p>
 {% endif %}
-<p><a href="/devices/{{ d.id }}">{{ t.get("review-looks-fine") }}</a></p>
+<p class="back"><a href="/devices/{{ d.id }}">{{ t.get("review-looks-fine") }}</a></p>
 {% endblock %}

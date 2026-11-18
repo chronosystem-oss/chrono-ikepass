@@ -27,12 +27,21 @@ idp.mjs  https://idp.localtest.me:9443/realms/e2e
 to it, then `302` to `/oidc/callback` with `state`, `session_state`, `iss` and `code`; an SSO cookie
 skips the form unless `prompt=login`.
 
+Afterwards `screens.mjs` captures each user page (landing, device list, add device, pickup for
+iOS / Windows / Android, device detail, error) in light and dark: WebKit at an iPhone viewport
+(390x844) and Chromium at 1280x800, once without a theme and once with `examples/theme/`.
+
 ## Run
 
 ```sh
 scripts/e2e-browser.sh             # webkit and chromium (about 1.5 minutes)
 scripts/e2e-browser.sh webkit      # one engine
 IKEPASS_E2E_KEEP=1 scripts/e2e-browser.sh   # leave nginx, the IdP and ikepass running
+IKEPASS_E2E_SCREENS=0 scripts/e2e-browser.sh      # no screenshots
+IKEPASS_E2E_SCREENS_ONLY=1 scripts/e2e-browser.sh # only screenshots
+# your own theme, in Japanese:
+IKEPASS_E2E_SCREENS_ONLY=1 IKEPASS_E2E_THEME_DIR=/path/to/theme IKEPASS_E2E_THEME_NAME=mine \
+  IKEPASS_E2E_PRODUCT_NAME="Example VPN" IKEPASS_E2E_LOCALE=ja scripts/e2e-browser.sh
 ```
 
 Needs Docker, Node 20+ and DNS for `*.localtest.me` (a public name that resolves to 127.0.0.1).
@@ -45,6 +54,7 @@ Results land in `target/e2e-browser/`:
 | `out/<engine>-<scenario>.json` | navigations, and for each form POST: Origin, Sec-Fetch-Site, Sec-Fetch-Mode, Referer, cookie names |
 | `nginx.log` | method, path, status, protocol, Origin and Sec-Fetch-Site as ikepass received them |
 | `ikepass.log` | the server log (`request refused`, `sign-in restarted`) |
+| `../e2e-screens/<theme>/<iphone-webkit\|desktop-chromium>-<page>-<light\|dark>.png` | the screenshots (`default`, `sample` or `IKEPASS_E2E_THEME_NAME`) |
 
 Playwright's WebKit does not act on a click on `<a download>`, so for WebKit the profile link is
 opened as a navigation.

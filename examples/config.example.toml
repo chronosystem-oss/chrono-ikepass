@@ -158,3 +158,9 @@ idle_secs = 3600                 # ends after this long without a request
 [log]
 format = "text"                  # text | json
 level = "info"                   # RUST_LOG overrides
+
+[ui]
+# Branding of the web pages (docs/install.md "Theming"). Read at start-up; restart to apply.
+# theme_dir = "/etc/ikepass/theme"   # theme.css, logo.svg, logo-dark.svg, favicon.ico... served under /theme/
+# product_name = "Example VPN"       # top bar and page titles (default: the localised "VPN device approval")
+# logo_alt = "Example Corp"          # alternative text of the logo (default: product_name)

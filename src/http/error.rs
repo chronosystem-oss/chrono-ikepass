@@ -182,6 +182,7 @@ impl From<sqlx::Error> for AppError {
 #[template(path = "error.html")]
 struct ErrorPage<'a> {
     t: &'a i18n::Ui,
+    brand: &'a crate::theme::Brand,
     title: &'a str,
     message: &'a str,
     code: &'a str,
@@ -194,11 +195,12 @@ struct ErrorPage<'a> {
 
 impl AppError {
     /// The HTML error page in `locale`.
-    fn page(&self, locale: Locale) -> Response {
+    fn page(&self, locale: Locale, brand: &crate::theme::Brand) -> Response {
         let t = i18n::ui(locale);
         let (title, message) = t.error(&self.code.slug());
         let page = ErrorPage {
             t,
+            brand,
             title: &title,
             message: &message,
             code: self.code.as_str(),
@@ -224,7 +226,7 @@ impl AppError {
 impl IntoResponse for AppError {
     /// English here; [`negotiate`] re-renders the page in the request's language.
     fn into_response(self) -> Response {
-        self.page(Locale::En)
+        self.page(Locale::En, crate::theme::Brand::plain())
     }
 }
 
@@ -260,7 +262,7 @@ pub(super) async fn negotiate(State(state): State<AppState>, req: Request, next:
         );
     }
     if !json {
-        let mut page = err.page(locale);
+        let mut page = err.page(locale, &state.theme.brand);
         if let Some(v) = resp.headers().get(header::WWW_AUTHENTICATE) {
             page.headers_mut().insert(header::WWW_AUTHENTICATE, v.clone());
         }

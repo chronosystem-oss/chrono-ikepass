@@ -1,48 +1,55 @@
 {% extends "base.html" %}
 {% block title %}{{ t.get("pickup-title") }}{% endblock %}
 {% block content %}
+<div class="page-header">
 <h1>{{ t.get("pickup-title") }}</h1>
-<p class="notice">{{ t.get("pickup-once") }}</p>
+</div>
+<p class="alert alert-warning">{{ t.get("pickup-once") }}</p>
 {% if let Some((url, label)) = download %}
-<p><a class="button" href="{{ url }}" download>{{ label }}</a></p>
+<p><a class="btn btn-primary btn-block btn-lg" href="{{ url }}" download>{{ label }}</a></p>
 {% endif %}
-<h2>{{ t.get("steps-title") }}</h2>
+<section class="card" aria-labelledby="steps-title">
+<h2 id="steps-title">{{ t.get("steps-title") }}</h2>
 <ol class="steps">
 {% for s in steps %}<li>{{ s }}</li>
 {% endfor %}
 </ol>
 {% if let Some(cmd) = command %}
-<p><strong>{{ t.get("windows-command") }}</strong></p>
-<p><code class="command">{{ cmd }}</code> <button type="button" class="copy" data-copy="{{ cmd }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></p>
+<p class="label">{{ t.get("windows-command") }}</p>
+<div class="copy-row"><code class="command">{{ cmd }}</code> <button type="button" class="copy btn btn-outline btn-sm" data-copy="{{ cmd }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></div>
 {% endif %}
+</section>
 {% if !android_fields.is_empty() %}
-<table class="android">
-<thead><tr><th>#</th><th>{{ t.get("android-col-field") }}</th><th>{{ t.get("android-col-value") }}</th></tr></thead>
-<tbody>
+<section class="card flush" aria-label="{{ t.get("android-col-field") }}">
+<ol class="fields">
 {% for f in android_fields %}
-<tr>
-<td>{{ loop.index }}</td>
-<th scope="row">{{ f.label }}</th>
-<td>{% if f.is_copy() %}<code>{{ f.value }}</code> <button type="button" class="copy" data-copy="{{ f.value }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button>
-{% else if f.is_secret() %}<details class="secret"><summary>{{ t.get("show") }}</summary><code class="secret">{{ f.value }}</code></details> <button type="button" class="copy" data-copy="{{ f.value }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button>
-{% else %}{{ f.action_label(t) }}: <code>{{ f.value }}</code>{% endif %}
-{% if let Some(n) = f.note %}<br><small class="muted">{{ n }}</small>{% endif %}</td>
-</tr>
+<li>
+<span class="num" aria-hidden="true">{{ loop.index }}</span>
+<div class="field-body">
+<p class="label">{{ f.label }}</p>
+{% if f.is_copy() %}<div class="copy-row"><code>{{ f.value }}</code> <button type="button" class="copy btn btn-outline btn-sm" data-copy="{{ f.value }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></div>
+{% else if f.is_secret() %}<div class="copy-row"><details class="secret"><summary>{{ t.get("show") }}</summary><code class="secret">{{ f.value }}</code></details> <button type="button" class="copy btn btn-outline btn-sm" data-copy="{{ f.value }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></div>
+{% else %}<p>{{ f.action_label(t) }}: <code>{{ f.value }}</code></p>{% endif %}
+{% if let Some(n) = f.note %}<p class="hint">{{ n }}</p>{% endif %}
+</div>
+</li>
 {% endfor %}
-</tbody>
-</table>
-<p class="muted">{{ t.get("android-note-save") }} {{ t.get("android-note-vendor") }}</p>
-<p class="muted">{{ t.get("secret-hint") }}</p>
+</ol>
+</section>
+<p class="muted small">{{ t.get("android-note-save") }} {{ t.get("android-note-vendor") }}</p>
+<p class="muted small">{{ t.get("secret-hint") }}</p>
 {% else %}
-<h2>{{ t.get("values-title") }}</h2>
-{% if let Some(f) = fallback %}<p class="muted">{{ f }}</p>{% else %}<p class="muted">{{ t.get("manual-hint") }}</p>{% endif %}
+<section class="card" aria-labelledby="values-title">
+<h2 id="values-title">{{ t.get("values-title") }}</h2>
+{% if let Some(f) = fallback %}<p class="muted small">{{ f }}</p>{% else %}<p class="muted small">{{ t.get("manual-hint") }}</p>{% endif %}
 <dl class="values">
-<dt>{{ t.get("server") }}</dt><dd><code>{{ server }}</code> <button type="button" class="copy" data-copy="{{ server }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
-<dt>{{ t.get("remote-id") }}</dt><dd><code>{{ remote_id }}</code> <button type="button" class="copy" data-copy="{{ remote_id }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
-<dt>{{ t.get("login-name") }}</dt><dd><code>{{ login_name }}</code> <button type="button" class="copy" data-copy="{{ login_name }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
-<dt>{{ t.get("secret") }}</dt><dd><details class="secret"><summary>{{ t.get("show") }}</summary><code class="secret">{{ secret }}</code></details> <button type="button" class="copy" data-copy="{{ secret }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
+<dt>{{ t.get("server") }}</dt><dd class="copy-row"><code>{{ server }}</code> <button type="button" class="copy btn btn-outline btn-sm" data-copy="{{ server }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
+<dt>{{ t.get("remote-id") }}</dt><dd class="copy-row"><code>{{ remote_id }}</code> <button type="button" class="copy btn btn-outline btn-sm" data-copy="{{ remote_id }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
+<dt>{{ t.get("login-name") }}</dt><dd class="copy-row"><code>{{ login_name }}</code> <button type="button" class="copy btn btn-outline btn-sm" data-copy="{{ login_name }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
+<dt>{{ t.get("secret") }}</dt><dd class="copy-row"><details class="secret"><summary>{{ t.get("show") }}</summary><code class="secret">{{ secret }}</code></details> <button type="button" class="copy btn btn-outline btn-sm" data-copy="{{ secret }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
 </dl>
-<p class="muted">{{ t.get("secret-hint") }}</p>
+<p class="muted small">{{ t.get("secret-hint") }}</p>
+</section>
 {% endif %}
-<p><a href="/devices">{{ t.get("back-to-devices") }}</a></p>
+<p class="back"><a href="/devices">{{ t.get("back-to-devices") }}</a></p>
 {% endblock %}

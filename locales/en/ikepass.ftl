@@ -7,6 +7,7 @@ app-title = VPN device approval
 sign-out = Sign out
 language = Language
 back-to-devices = Back to your devices
+skip-to-content = Skip to content
 
 ## Start page
 
@@ -41,7 +42,13 @@ none = -
 approve = Approve
 extend-approval = Approve again
 approve-hint = Approving lets this device connect for the next hours. You will be asked to sign in again. A connection that is already up keeps its current end time.
-revoke-approval = End approval and disconnect
+revoke-approval = Cancel approval and disconnect
+revoke-approval-hint = Cancelling the approval disconnects the device now. The device and its credentials stay, so you can approve it again to reconnect. If you no longer use the device or lost it, use Revoke below instead; revoking cannot be undone.
+approved = Approved
+approve-needed = Approve the device before connecting.
+section-approval = Connection approval
+section-device = Device details
+section-revoke = Revoke this device
 not-approved = Not approved
 remaining = left: { $time }
 duration-hm = { $h }h { $m }m

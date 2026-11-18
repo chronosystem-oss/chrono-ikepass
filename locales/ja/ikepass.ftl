@@ -7,6 +7,7 @@ app-title = VPN 端末の承認
 sign-out = ログアウト
 language = 言語
 back-to-devices = 端末の一覧へ戻る
+skip-to-content = 本文へ移動
 
 ## 最初の画面
 
@@ -41,7 +42,13 @@ none = -
 approve = 承認
 extend-approval = もう一度承認
 approve-hint = 承認すると この端末はこれから数時間 接続できます。もう一度ログインを求められます。接続中のものは 今の終わりの時刻のままです。
-revoke-approval = 承認を終えて切断
+revoke-approval = 承認を取り消して切断
+revoke-approval-hint = 承認を取り消すと 今の接続をすぐに切ります。端末と資格情報は残るので もう一度承認すれば また接続できます。端末を使わなくなったときや なくしたときは 下の「失効」を使います。失効は元に戻せません。
+approved = 承認中
+approve-needed = 接続する前に承認してください。
+section-approval = 接続の承認
+section-device = 端末の情報
+section-revoke = 端末の失効
 not-approved = 未承認
 remaining = 残り { $time }
 duration-hm = { $h } 時間 { $m } 分

@@ -44,6 +44,8 @@ pub struct Config {
     pub audit: AuditConfig,
     #[serde(default)]
     pub log: LogConfig,
+    #[serde(default)]
+    pub ui: UiConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -604,6 +606,21 @@ impl Default for LogConfig {
             level: "info".into(),
         }
     }
+}
+
+/// `[ui]`: branding of the web pages. Every key is optional.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct UiConfig {
+    /// Directory whose files are served under `/theme/` (`theme.css`, `logo.svg`, ...).
+    #[serde(deserialize_with = "empty_path_as_none")]
+    pub theme_dir: Option<PathBuf>,
+    /// Replaces the localised product name in the top bar and the page titles.
+    #[serde(deserialize_with = "empty_string_as_none")]
+    pub product_name: Option<String>,
+    /// Alternative text of the logo. Defaults to the product name.
+    #[serde(deserialize_with = "empty_string_as_none")]
+    pub logo_alt: Option<String>,
 }
 
 fn empty_path_as_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {

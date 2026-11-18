@@ -1,45 +1,62 @@
 {% extends "base.html" %}
 {% block title %}{{ t.get("devices") }}{% endblock %}
 {% block content %}
+<div class="page-header">
 <h1>{{ t.get("devices") }}</h1>
-{% if is_admin %}<p><a href="/admin/devices">{{ t.get("admin-link") }}</a></p>{% endif %}
+<div class="actions">
+{% if is_admin %}<a class="btn btn-outline" href="/admin/devices">{{ t.get("admin-link") }}</a>{% endif %}
+{% if has_class && !at_limit %}<a class="btn btn-primary" href="/devices/new">{{ t.get("new-device") }}</a>{% endif %}
+</div>
+</div>
 {% if !has_class %}
-<p class="notice">{{ t.get("no-class") }}</p>
+<p class="alert alert-warning">{{ t.get("no-class") }}</p>
 {% else if at_limit %}
-<p class="notice">{{ t.get("limit-reached") }}</p>
-{% else %}
-<p><a class="button" href="/devices/new">{{ t.get("new-device") }}</a></p>
+<p class="alert">{{ t.get("limit-reached") }}</p>
 {% endif %}
 {% if devices.is_empty() %}
-<p>{{ t.get("no-devices") }}</p>
+<p class="card empty muted">{{ t.get("no-devices") }}</p>
 {% else %}
-<table>
-<thead><tr><th>{{ t.get("col-name") }}</th><th>{{ t.get("col-os") }}</th><th>{{ t.get("col-status") }}</th><th>{{ t.get("col-login") }}</th><th>{{ t.get("col-approval") }}</th><th>{{ t.get("col-expires") }}</th><th></th></tr></thead>
-<tbody>
+<ul class="device-list">
 {% for d in devices %}
-<tr>
-<td>{{ d.label }}</td>
-<td>{{ d.os_name }}</td>
-<td>{{ d.status }}</td>
-<td><code>{{ d.login_name }}</code></td>
-<td>{% if let Some(left) = d.approval_left %}{{ d.approval }} <small>({{ left }})</small>{% else %}{{ t.get("not-approved") }}{% endif %}
-{% if d.can_approve %}<form method="post" action="/devices/{{ d.id }}/approve" class="inline">
+<li class="card device">
+<div class="device-head">
+<div>
+<h2 class="device-name"><a href="/devices/{{ d.id }}">{{ d.label }}</a></h2>
+<p class="muted small">{{ d.os_name }} &middot; <code>{{ d.login_name }}</code></p>
+</div>
+<span class="badge badge-{{ d.tone }}">{{ d.status }}</span>
+</div>
+{% if d.can_approve %}
+<div class="approval{% if d.approved %} is-approved{% endif %}">
+{% if let Some(left) = d.approval_left %}<p><span class="badge badge-ok">{{ t.get("approved") }}</span> <strong class="left">{{ left }}</strong></p>
+<p class="muted small">{{ t.get("col-approval") }}: {{ d.approval }}</p>
+{% else %}<p><span class="badge badge-off">{{ t.get("not-approved") }}</span> <span class="muted small">{{ t.get("approve-needed") }}</span></p>{% endif %}
+<div class="row">
+<form method="post" action="/devices/{{ d.id }}/approve" class="inline">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit">{% if d.approved %}{{ t.get("extend-approval") }}{% else %}{{ t.get("approve") }}{% endif %}</button>
-</form>{% endif %}</td>
-<td>{{ d.expires }}</td>
-<td><a href="/devices/{{ d.id }}">{{ t.get("details") }}</a></td>
-</tr>
+<input type="hidden" name="next" value="/devices">
+<button type="submit" class="btn {% if d.approved %}btn-outline{% else %}btn-primary{% endif %}">{% if d.approved %}{{ t.get("extend-approval") }}{% else %}{{ t.get("approve") }}{% endif %}</button>
+</form>
+{% if d.approved %}<form method="post" action="/devices/{{ d.id }}/approval/revoke" class="inline">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="/devices">
+<button type="submit" class="btn btn-outline">{{ t.get("revoke-approval") }}</button>
+</form>{% endif %}
+</div>
+</div>
+{% endif %}
+<p class="device-foot muted small"><span>{{ t.get("col-expires") }}: {{ d.expires }}</span> <a href="/devices/{{ d.id }}">{{ t.get("details") }}</a></p>
+</li>
 {% endfor %}
-</tbody>
-</table>
+</ul>
 {% endif %}
 {% if any_live %}
-<section class="danger">
-<p>{{ t.get("revoke-all-hint") }}</p>
+<section class="card danger-zone">
+<h2>{{ t.get("revoke-all") }}</h2>
+<p class="muted">{{ t.get("revoke-all-hint") }}</p>
 <form method="post" action="/devices/revoke-all">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit" class="danger">{{ t.get("revoke-all") }}</button>
+<button type="submit" class="btn btn-destructive">{{ t.get("revoke-all") }}</button>
 </form>
 </section>
 {% endif %}

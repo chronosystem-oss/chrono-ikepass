@@ -2,7 +2,7 @@
 {% block title %}{{ t.get("admin-audit") }}{% endblock %}
 {% block content %}
 {% include "admin_nav.html" %}
-<h1>{{ t.get("admin-audit") }}</h1>
+<div class="page-header"><h1>{{ t.get("admin-audit") }}</h1></div>
 <form method="get" action="/admin/audit" class="filters">
 <label>{{ t.get("admin-col-action") }} <input name="action" value="{{ f.action }}" maxlength="64" placeholder="device."></label>
 <label>{{ t.get("admin-col-actor") }} <input name="actor" value="{{ f.actor }}" maxlength="64"></label>
@@ -14,13 +14,13 @@
 </select></label>
 <label>{{ t.get("admin-from") }} <input name="from" type="date" value="{{ f.from }}"></label>
 <label>{{ t.get("admin-to") }} <input name="to" type="date" value="{{ f.to }}"></label>
-<button type="submit">{{ t.get("admin-filter") }}</button>
-<a class="button" href="{{ csv_link }}">{{ t.get("admin-csv") }}</a>
+<button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button>
+<a class="btn btn-outline" href="{{ csv_link }}">{{ t.get("admin-csv") }}</a>
 </form>
 {% if rows.is_empty() %}
 <p>{{ t.get("admin-no-results") }}</p>
 {% else %}
-<table class="admin audit">
+<div class="table-wrap"><table class="admin audit">
 <thead><tr><th>#</th><th>{{ t.get("admin-col-time") }}</th><th>{{ t.get("admin-col-action") }}</th><th>{{ t.get("admin-col-result") }}</th><th>{{ t.get("admin-col-actor") }}</th><th>{{ t.get("admin-col-target") }}</th><th>{{ t.get("admin-col-ip") }}</th><th>{{ t.get("admin-col-details") }}</th></tr></thead>
 <tbody>
 {% for r in rows %}
@@ -36,7 +36,7 @@
 </tr>
 {% endfor %}
 </tbody>
-</table>
+</table></div>
 {% endif %}
 {% if let Some(older) = older %}<p><a href="{{ older }}">{{ t.get("admin-older") }}</a></p>{% endif %}
 {% endblock %}

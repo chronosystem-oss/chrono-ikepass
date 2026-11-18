@@ -855,3 +855,33 @@ threat-model.md も直した: §4.2 に 3 行 (ヘッダー・管理者の権限
 | 古いタブの state_mismatch | 先に開いたサインインのタブを後から進めると 別のタブの /login が flow の cookie を上書きしているので state が合わず 403 だった。想定内の動き (ログイン CSRF の防止) だが利用者には行き止まりになる。callback が state の flow を見つけたら code を使わずに消し 同じ目的と戻り先で /login からやり直す。やり直しは 1 回だけ (0006 で `oidc_flows.restarted`)。cookie を保てないブラウザは 2 度目に 403 になり往復しない。他人の state を踏まされても その人のサインインが始まるだけで code は交換しない。flow が無い state は従来どおり 403。m1 と e2e-browser (両エンジン) で確認 |
 | WebKit の download 属性 | Playwright の WebKit は `<a download>` の .mobileconfig のリンクを押しても要求を出さなかった (Chromium は取得する)。e2e は WebKit だけ リンクを遷移として開いて取得する。iOS の Safari が download 属性付きのプロファイルをどう扱うか (設定 App への案内か ファイル App への保存か) は実機で確かめる |
 
+
+## UI (UI-1)
+
+画面の作り直しと見た目の差し替え。PO の決定 UI-1。
+
+### 決めたこと
+
+| 項目 | 決定 | 理由 |
+|---|---|---|
+| CSS | shadcn/ui の見た目を手書きの static/app.css 1 つで再現 (約 260 行・14 KB)。Tailwind は使わない | 実行時もビルド時も道具が要らない。CSP `default-src 'self'` のまま |
+| 色の名前 | shadcn と同じ CSS 変数 (`--primary`・`--muted-foreground`・`--ring` など) と `--canvas`・`--success`・`--warning` | shadcn を使うサイトのトークンをそのまま theme.css に写せる |
+| 色の混合 | `color-mix(in srgb, ...)`。oklch で混ぜない | 無彩色 (`oklch(1 0 0)`) の色相 0 と混ざって 緑や黄の背景が桃色になった |
+| 端末の一覧 | 表をやめてカード。状態のバッジ・承認の残り時間を大きく・一覧から承認 / 取り消し | スマートフォンが主。詳細の画面まで行かずに承認できる |
+| 一覧からの POST | `next=/devices` のときだけ一覧へ戻る。それ以外は従来どおり端末の画面 | 開いたリダイレクトを作らない |
+| ラベル | 「承認を終えて切断」→「承認を取り消して切断」(en Cancel approval and disconnect)。詳細に失効との違いの説明 | 失効と区別が付かなかった |
+| `[ui] theme_dir` | 起動時に読み込んでメモリから配る。直下の通常のファイル・決まった拡張子だけ。symlink・下位のディレクトリ・他の拡張子は警告して飛ばす | 要求でファイルシステムを触らない。経路の操作を考えなくてよい |
+| SVG | 専用の CSP (`default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox`)。`<img>` でだけ使う | ロゴの SVG は中の `<style>` で色を付けることが多い。画面の CSP をそのまま返すと色が消える。スクリプトは止める |
+| キャッシュ | app.css / app.js / theme のファイルは `?v=<SHA-256 の先頭 16 桁>` で参照。theme は ETag と 304 | 版を変えたときに古い CSS が残らない |
+| 名前 | `product_name` は見出しと `<title>`。最初の画面は名前だけ | 会社の他のサービスと名前を合わせる |
+
+### 試験
+
+| 試験 | 中身 |
+|---|---|
+| tests/theme.rs | /theme/ の型・ヘッダー・SVG の CSP・ETag と 304・経路の操作 / symlink / 下位のディレクトリ / 他の拡張子が 404・画面の link の順序と名前・テーマ無し・`config check` (無いディレクトリ・相対パス・大きすぎるファイル・名前の制御文字・未知のキー)・一覧からの承認と取り消しの戻り先 |
+| theme.rs の単体 | 名前の規則・スキャン・大きさと UTF-8 |
+| m4 | Android の欄の順序 (表から番号付きの一覧に変えた) |
+| scripts/e2e-browser.sh | 機能の試験の後に スクリーンショット (webkit 390x844・chromium 1280x800・明暗・テーマ無しとサンプル) を target/e2e-screens/ へ。撮るたびに ikepass を起動し直す (IP ごとのログインの制限) |
+
+- 撮影は `reducedMotion: "reduce"`。色の切り替えのトランジションの途中が写っていた

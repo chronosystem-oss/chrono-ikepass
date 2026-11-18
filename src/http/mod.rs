@@ -53,6 +53,8 @@ pub struct Inner {
     pub radius: Arc<RadiusState>,
     pub dae: Arc<Dae>,
     pub notifier: Arc<crate::notify::Notifier>,
+    /// `[ui]`: the theme files and the page branding.
+    pub theme: Arc<crate::theme::Theme>,
 }
 
 impl AppState {

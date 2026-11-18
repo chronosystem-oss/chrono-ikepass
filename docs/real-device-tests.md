@@ -105,7 +105,7 @@ connect time; strongSwan sends the client AUTH_LIFETIME = Session-Timeout − 30
 
 | Step | Expected | Evidence |
 |---|---|---|
-| Connected; on another browser "End approval and disconnect" | The device disconnects within seconds; reconnect fails | `approval.revoke`, `dae.send` result `ack`, `session.stop` (`User-Request`, as strongSwan 6.0.1 reports it), strongSwan `received Disconnect-Request, sending Disconnect-ACK` |
+| Connected; on another browser "Cancel approval and disconnect" | The device disconnects within seconds; reconnect fails | `approval.revoke`, `dae.send` result `ack`, `session.stop` (`User-Request`, as strongSwan 6.0.1 reports it), strongSwan `received Disconnect-Request, sending Disconnect-ACK` |
 | What the device does after the DAE | No endless reconnect attempts (Apple On Demand is off by default) | Screenshot; count of `radius.reject` in the next 5 minutes |
 | Approve again, connect, then Revoke the device | Disconnects; reconnect fails with `revoked` | `device.revoke`, `dae.send` `ack` |
 

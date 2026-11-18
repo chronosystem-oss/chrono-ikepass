@@ -157,6 +157,8 @@ impl Server {
         let notifier = Arc::new(
             Notifier::new(config.clone(), &secrets).map_err(|e| anyhow::anyhow!("notifications: {e}"))?,
         );
+        let theme =
+            crate::theme::Theme::load(&config.ui).map_err(|e| anyhow::anyhow!("[ui]: {}", e.join("; ")))?;
         let state = AppState::new(Inner {
             config: config.clone(),
             pool,
@@ -169,6 +171,7 @@ impl Server {
             radius,
             dae,
             notifier,
+            theme: Arc::new(theme),
         });
         crate::radius::refresh_session_gauge(&state.pool, &state.config).await;
         state

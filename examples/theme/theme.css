@@ -1,0 +1,31 @@
+/* Sample theme for ikepass ([ui] theme_dir). Loaded after app.css: override the variables
+   for light and dark, and add rules if needed. Fonts and images are referenced relative to
+   this file, e.g. url(brand.woff2). A variable set only in the first block applies in dark
+   mode too: set it again in the dark block. */
+:root {
+  --radius: 0.5rem;
+  --canvas: oklch(0.975 0.008 265);
+  --primary: oklch(0.45 0.19 265);
+  --primary-foreground: oklch(0.99 0 0);
+  --ring: oklch(0.45 0.19 265);
+  --accent: oklch(0.95 0.02 265);
+  --muted: oklch(0.96 0.01 265);
+  --muted-foreground: oklch(0.46 0.03 265);
+  --border: oklch(0.91 0.015 265);
+  --input: oklch(0.66 0.03 265);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: oklch(0.16 0.025 265);
+    --background: oklch(0.16 0.025 265);
+    --card: oklch(0.2 0.03 265);
+    --primary: oklch(0.78 0.11 265);
+    --primary-foreground: oklch(0.18 0.04 265);
+    --ring: oklch(0.78 0.11 265);
+    --accent: oklch(0.28 0.04 265);
+    --muted: oklch(0.27 0.035 265);
+    --muted-foreground: oklch(0.76 0.03 265);
+    --input: oklch(0.55 0.04 265);
+    --border: oklch(1 0 0 / 12%);
+  }
+}

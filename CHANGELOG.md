@@ -18,6 +18,20 @@ All notable changes are recorded here. The format follows
 
 - `request refused` log lines (info) for 403 responses, naming the route and the failed check
 - `scripts/e2e-browser.sh`: WebKit and Chromium through nginx to ikepass and a test IdP
+- `[ui]` theming: `theme_dir` (served under `/theme/`: `theme.css` after the built-in
+  stylesheet, `logo.svg` / `logo-dark.svg`, a favicon, fonts), `product_name` and `logo_alt`.
+  `config check` validates the directory; `examples/theme/` is a sample
+- Screenshots of every user page (iPhone and desktop, light and dark, with and without a theme)
+  from `scripts/e2e-browser.sh` into `target/e2e-screens/`
+
+### Changed
+
+- New look for the web pages: cards, badges and button styles after shadcn/ui, built for phones
+  first, dark mode from the system setting. Still one hand-written stylesheet without a build step
+- The device list shows whether each device is approved and the time left, with the approve and
+  cancel buttons on the list itself
+- "End approval and disconnect" is now "Cancel approval and disconnect" (ja「承認を取り消して切断」),
+  with a note on how it differs from revoking
 
 ## [0.1.0] - unreleased
 

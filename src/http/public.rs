@@ -54,6 +54,7 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/lang", post(i18n::switch))
         .route("/static/app.css", get(ui::static_css))
         .route("/static/app.js", get(ui::static_js))
+        .route("/theme/{name}", get(ui::theme_file))
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -82,8 +83,11 @@ async fn client_ip_layer(State(state): State<AppState>, mut req: Request, next: 
 #[template(path = "index.html")]
 struct IndexPage<'a> {
     t: &'a i18n::Ui,
+    brand: &'a crate::theme::Brand,
     sign_in_available: bool,
     lang_next: Option<String>,
+    signed_in: bool,
+    csrf: &'a str,
 }
 
 async fn index(State(state): State<AppState>, auth: Option<Authed>, Lang(locale): Lang) -> Response {
@@ -92,8 +96,11 @@ async fn index(State(state): State<AppState>, auth: Option<Authed>, Lang(locale)
     }
     let page = IndexPage {
         t: i18n::ui(locale),
+        brand: &state.theme.brand,
         sign_in_available: state.oidc.is_some(),
         lang_next: Some("/".into()),
+        signed_in: false,
+        csrf: "",
     };
     match page.render() {
         Ok(body) => {
