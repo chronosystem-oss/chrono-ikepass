@@ -68,6 +68,6 @@ zeroize = { version = "1.9.1", features = ["derive"] }
 insta = "1.49.0"
 rcgen = "0.14.10"
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["test-util"] }
+tokio = { version = "1.54.1", features = ["test-util", "io-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "0.5.3", features = ["util"] }

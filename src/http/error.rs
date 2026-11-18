@@ -222,7 +222,11 @@ pub(super) async fn negotiate(State(state): State<AppState>, req: Request, next:
         return resp;
     };
     if !json {
-        return err.page(locale);
+        let mut page = err.page(locale);
+        if let Some(v) = resp.headers().get(header::WWW_AUTHENTICATE) {
+            page.headers_mut().insert(header::WWW_AUTHENTICATE, v.clone());
+        }
+        return page;
     }
     let t = i18n::ui(Locale::En);
     let (title, _) = t.error(&err.code.slug());
@@ -244,6 +248,9 @@ pub(super) async fn negotiate(State(state): State<AppState>, req: Request, next:
     }
     let mut out = (err.code.status(), body.to_string()).into_response();
     let h = out.headers_mut();
+    if let Some(v) = resp.headers().get(header::WWW_AUTHENTICATE) {
+        h.insert(header::WWW_AUTHENTICATE, v.clone());
+    }
     h.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/problem+json"),

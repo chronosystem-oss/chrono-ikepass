@@ -37,8 +37,14 @@ pub const CLIENT_SECRET: &str = "client-secret-for-tests";
 pub const RADIUS_TOKEN: &str = "0123456789abcdef0123456789abcdef-test";
 pub const PUBLIC_URL: &str = "https://vpn.example.com";
 /// Queued only: the tests that use it do not run the delivery worker.
-pub const DEFAULT_NOTIFY: &str =
-    "[notify.smtp]\nhost = \"smtp.example.com\"\nfrom = \"ikepass@example.com\"\n";
+pub const DEFAULT_NOTIFY: &str = r#"[notify]
+notify_user_on = ["device_issued", "device_revoked"]
+notify_admin_on = []
+
+[notify.smtp]
+host = "smtp.example.com"
+from = "ikepass@example.com"
+"#;
 
 pub fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -404,8 +410,10 @@ pub struct Options {
     pub extra_policy: String,
     pub issuer_override: Option<String>,
     pub default_class: String,
-    /// Appended after `[notify]`: keys of that section, then further sections.
+    /// The `[notify]` section and anything after it (`[geo]`, `[audit]`...).
     pub notify: String,
+    /// More environment variables (secrets named by `*_env`).
+    pub env: Vec<(String, String)>,
 }
 
 impl Default for Options {
@@ -416,6 +424,7 @@ impl Default for Options {
             issuer_override: None,
             default_class: String::new(),
             notify: DEFAULT_NOTIFY.into(),
+            env: Vec::new(),
         }
     }
 }
@@ -488,9 +497,6 @@ nas_identifier = "gw1"
 dae_address = "127.0.0.1:3799"
 dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
 
-[notify]
-notify_user_on = ["device_issued", "device_revoked"]
-notify_admin_on = []
 {notify}
 "#,
             db = dir.path().join("ikepass.db").display(),
@@ -503,11 +509,14 @@ notify_admin_on = []
         );
         let path = dir.path().join("config.toml");
         std::fs::write(&path, toml).unwrap();
-        let env = EnvMap::from_pairs([
+        let mut env = EnvMap::from_pairs([
             ("IKEPASS_RADIUS_TOKEN", RADIUS_TOKEN),
             ("IKEPASS_OIDC_CLIENT_SECRET", CLIENT_SECRET),
             ("IKEPASS_DAE_SECRET_GW1", "dae-secret-0123456789"),
         ]);
+        for (k, v) in &opts.env {
+            env.insert(k.clone(), v.clone());
+        }
         let settings = Settings::load(&path, &env).unwrap();
         let srv = Server::prepare(settings).await.unwrap();
         let state = srv.state().clone();
@@ -668,6 +677,11 @@ notify_admin_on = []
             ],
         )
         .await
+    }
+
+    /// The config file the server was started with (CLI tests).
+    pub fn config_path(&self) -> std::path::PathBuf {
+        self._dir.path().join("config.toml")
     }
 
     pub async fn csrf(&mut self) -> String {

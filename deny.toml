@@ -32,6 +32,9 @@ allow = [
     "CC0-1.0",
     "MPL-2.0",
     "CDLA-Permissive-2.0",
+    # BSD Zero Clause (no conditions at all): quoted_printable, used by lettre's message
+    # builder for email bodies (M5).
+    "0BSD",
 ]
 confidence-threshold = 0.9
 unused-allowed-license = "allow"
