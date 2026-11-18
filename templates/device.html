@@ -3,51 +3,51 @@
 {% block content %}
 <h1>{{ d.label }}</h1>
 <dl>
-<dt>{{ t.col_status }}</dt><dd>{{ d.status }}</dd>
-<dt>{{ t.col_os }}</dt><dd>{{ d.os_name }}</dd>
-<dt>{{ t.col_login }}</dt><dd><code>{{ d.login_name }}</code></dd>
-<dt>{{ t.created }}</dt><dd>{{ d.created }}</dd>
-<dt>{{ t.col_approval }}</dt><dd>{% if let Some(left) = d.approval_left %}{{ d.approval }} ({{ t.remaining }} {{ left }}){% else %}{{ t.not_approved }}{% endif %}</dd>
-<dt>{{ t.col_expires }}</dt><dd>{{ d.expires }}</dd>
-{% if let Some(r) = d.replaces %}<dt>{{ t.replaces }}</dt><dd><a href="/devices/{{ r }}">{{ r }}</a></dd>{% endif %}
+<dt>{{ t.get("col-status") }}</dt><dd>{{ d.status }}</dd>
+<dt>{{ t.get("col-os") }}</dt><dd>{{ d.os_name }}</dd>
+<dt>{{ t.get("col-login") }}</dt><dd><code>{{ d.login_name }}</code></dd>
+<dt>{{ t.get("created") }}</dt><dd>{{ d.created }}</dd>
+<dt>{{ t.get("col-approval") }}</dt><dd>{% if let Some(left) = d.approval_left %}{{ d.approval }} ({{ left }}){% else %}{{ t.get("not-approved") }}{% endif %}</dd>
+<dt>{{ t.get("col-expires") }}</dt><dd>{{ d.expires }}</dd>
+{% if let Some(r) = d.replaces %}<dt>{{ t.get("replaces") }}</dt><dd><a href="/devices/{{ r }}">{{ r }}</a></dd>{% endif %}
 </dl>
 <form method="post" action="/devices/{{ d.id }}/rename">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<label for="label">{{ t.label }}</label>
+<label for="label">{{ t.get("label") }}</label>
 <input id="label" name="label" value="{{ d.label }}" required maxlength="64">
-<button type="submit">{{ t.rename }}</button>
+<button type="submit">{{ t.get("rename") }}</button>
 </form>
 {% if d.can_approve %}
 <section>
-<p>{{ t.approve_hint }}</p>
+<p>{{ t.get("approve-hint") }}</p>
 <form method="post" action="/devices/{{ d.id }}/approve">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit">{% if d.approved %}{{ t.extend_approval }}{% else %}{{ t.approve }}{% endif %}</button>
+<button type="submit">{% if d.approved %}{{ t.get("extend-approval") }}{% else %}{{ t.get("approve") }}{% endif %}</button>
 </form>
 {% if d.approved %}
 <form method="post" action="/devices/{{ d.id }}/approval/revoke">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit">{{ t.revoke_approval }}</button>
+<button type="submit">{{ t.get("revoke-approval") }}</button>
 </form>
 {% endif %}
 </section>
 {% endif %}
 {% if d.live %}
 <section>
-<p>{{ t.rotate_hint }}</p>
+<p>{{ t.get("rotate-hint") }}</p>
 <form method="post" action="/devices/{{ d.id }}/rotate">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
-<button type="submit">{{ t.rotate }}</button>
+<button type="submit">{{ t.get("rotate") }}</button>
 </form>
 </section>
 <section class="danger">
-<p>{{ t.revoke_confirm }}</p>
+<p>{{ t.get("revoke-confirm") }}</p>
 <form method="post" action="/devices/{{ d.id }}/revoke">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit" class="danger">{{ t.revoke }}</button>
+<button type="submit" class="danger">{{ t.get("revoke") }}</button>
 </form>
 </section>
 {% endif %}
-<p><a href="/devices">{{ t.back_to_devices }}</a></p>
+<p><a href="/devices">{{ t.get("back-to-devices") }}</a></p>
 {% endblock %}

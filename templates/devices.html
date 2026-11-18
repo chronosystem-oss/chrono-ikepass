@@ -1,19 +1,19 @@
 {% extends "base.html" %}
-{% block title %}{{ t.devices }}{% endblock %}
+{% block title %}{{ t.get("devices") }}{% endblock %}
 {% block content %}
-<h1>{{ t.devices }}</h1>
+<h1>{{ t.get("devices") }}</h1>
 {% if !has_class %}
-<p class="notice">{{ t.no_class }}</p>
+<p class="notice">{{ t.get("no-class") }}</p>
 {% else if at_limit %}
-<p class="notice">{{ t.limit_reached }}</p>
+<p class="notice">{{ t.get("limit-reached") }}</p>
 {% else %}
-<p><a class="button" href="/devices/new">{{ t.new_device }}</a></p>
+<p><a class="button" href="/devices/new">{{ t.get("new-device") }}</a></p>
 {% endif %}
 {% if devices.is_empty() %}
-<p>{{ t.no_devices }}</p>
+<p>{{ t.get("no-devices") }}</p>
 {% else %}
 <table>
-<thead><tr><th>{{ t.col_name }}</th><th>{{ t.col_os }}</th><th>{{ t.col_status }}</th><th>{{ t.col_login }}</th><th>{{ t.col_approval }}</th><th>{{ t.col_expires }}</th><th></th></tr></thead>
+<thead><tr><th>{{ t.get("col-name") }}</th><th>{{ t.get("col-os") }}</th><th>{{ t.get("col-status") }}</th><th>{{ t.get("col-login") }}</th><th>{{ t.get("col-approval") }}</th><th>{{ t.get("col-expires") }}</th><th></th></tr></thead>
 <tbody>
 {% for d in devices %}
 <tr>
@@ -21,13 +21,13 @@
 <td>{{ d.os_name }}</td>
 <td>{{ d.status }}</td>
 <td><code>{{ d.login_name }}</code></td>
-<td>{% if let Some(left) = d.approval_left %}{{ d.approval }} <small>({{ t.remaining }} {{ left }})</small>{% else %}{{ t.not_approved }}{% endif %}
+<td>{% if let Some(left) = d.approval_left %}{{ d.approval }} <small>({{ left }})</small>{% else %}{{ t.get("not-approved") }}{% endif %}
 {% if d.can_approve %}<form method="post" action="/devices/{{ d.id }}/approve" class="inline">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit">{% if d.approved %}{{ t.extend_approval }}{% else %}{{ t.approve }}{% endif %}</button>
+<button type="submit">{% if d.approved %}{{ t.get("extend-approval") }}{% else %}{{ t.get("approve") }}{% endif %}</button>
 </form>{% endif %}</td>
 <td>{{ d.expires }}</td>
-<td><a href="/devices/{{ d.id }}">{{ t.details }}</a></td>
+<td><a href="/devices/{{ d.id }}">{{ t.get("details") }}</a></td>
 </tr>
 {% endfor %}
 </tbody>
@@ -35,10 +35,10 @@
 {% endif %}
 {% if any_live %}
 <section class="danger">
-<p>{{ t.revoke_all_hint }}</p>
+<p>{{ t.get("revoke-all-hint") }}</p>
 <form method="post" action="/devices/revoke-all">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit" class="danger">{{ t.revoke_all }}</button>
+<button type="submit" class="danger">{{ t.get("revoke-all") }}</button>
 </form>
 </section>
 {% endif %}

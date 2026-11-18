@@ -690,15 +690,15 @@ async fn pickup_token_expiry_session_binding_and_no_profile_os() {
     let r = app.get(&format!("/p/{}", "A".repeat(43))).await;
     assert_eq!(html_code(&r), "E_TOKEN_EXPIRED");
 
-    // An OS without a profile in M1: the page is the only (single) use.
-    let pickup = app.issue("pc", "windows").await.location();
+    // An OS without a profile (Android, M4): the page is the only (single) use.
+    let pickup = app.issue("phone", "android").await.location();
     let r = app.get(&pickup).await;
     assert_eq!(r.status, StatusCode::OK);
-    assert!(!r.text().contains("profile.mobileconfig"));
+    assert!(!r.text().contains("profile.mobileconfig") && !r.text().contains("install.ps1"));
     let r = app.get(&format!("{pickup}/profile.mobileconfig")).await;
     assert_eq!(r.status, StatusCode::GONE);
     let left: Option<Vec<u8>> = sqlx::query_scalar(
-        "SELECT t.payload_ct FROM download_tokens t JOIN devices d ON d.id = t.device_id WHERE d.label = 'pc'",
+        "SELECT t.payload_ct FROM download_tokens t JOIN devices d ON d.id = t.device_id WHERE d.label = 'phone'",
     )
     .fetch_one(&app.state.pool)
     .await

@@ -1,22 +1,25 @@
 <!doctype html>
-<html lang="{{ t.lang }}">
+<html lang="{{ t.lang() }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>{% block title %}{% endblock %} - {{ t.app_title }}</title>
+<title>{% block title %}{% endblock %} - {{ t.get("app-title") }}</title>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script>
 </head>
 <body>
 <header class="top">
-<a class="brand" href="/devices">{{ t.app_title }}</a>
+<a class="brand" href="/devices">{{ t.get("app-title") }}</a>
+<span class="tools">
+{% include "lang.html" %}
 {% if signed_in %}
 <form method="post" action="/logout" class="inline">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit" class="link">{{ t.sign_out }}</button>
+<button type="submit" class="link">{{ t.get("sign-out") }}</button>
 </form>
 {% endif %}
+</span>
 </header>
 <main>
 {% block content %}{% endblock %}

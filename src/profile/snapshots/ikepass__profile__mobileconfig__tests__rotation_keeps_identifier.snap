@@ -1,0 +1,95 @@
+---
+source: src/profile/mobileconfig.rs
+expression: "String::from_utf8(new_r.body.to_vec()).unwrap()"
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+  <key>PayloadIdentifier</key>
+  <string>com.example.vpn.0190a1b2c3d47e5f8a9b0c1d2e3f4a5b</string>
+  <key>PayloadUUID</key>
+  <string>3F06873B-E24D-87DC-AC22-A6B93D291867</string>
+  <key>PayloadDisplayName</key>
+  <string>Example VPN (alice+p2wd)</string>
+  <key>PayloadDescription</key>
+  <string>VPN settings for alice+p2wd@vpn.example.com. Installing a renewed profile replaces this one.</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>com.apple.vpn.managed</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadIdentifier</key>
+      <string>com.example.vpn.0190a1b2c3d47e5f8a9b0c1d2e3f4a5b.vpn</string>
+      <key>PayloadUUID</key>
+      <string>71C03C84-3C90-89BF-8795-185CF11B2B42</string>
+      <key>PayloadDisplayName</key>
+      <string>Example VPN</string>
+      <key>UserDefinedName</key>
+      <string>Example VPN</string>
+      <key>VPNType</key>
+      <string>IKEv2</string>
+      <key>IKEv2</key>
+      <dict>
+        <key>RemoteAddress</key>
+        <string>vpn.example.com</string>
+        <key>RemoteIdentifier</key>
+        <string>vpn.example.com</string>
+        <key>LocalIdentifier</key>
+        <string>alice+p2wd@vpn.example.com</string>
+        <key>AuthenticationMethod</key>
+        <string>None</string>
+        <key>ExtendedAuthEnabled</key>
+        <integer>1</integer>
+        <key>AuthName</key>
+        <string>alice+p2wd@vpn.example.com</string>
+        <key>AuthPassword</key>
+        <string>zzzz-zzzz-zzzz-zzzz-zzzz-zzzz</string>
+        <key>EnablePFS</key>
+        <integer>1</integer>
+        <key>DeadPeerDetectionRate</key>
+        <string>Medium</string>
+        <key>DisableMOBIKE</key>
+        <integer>0</integer>
+        <key>EnableCertificateRevocationCheck</key>
+        <integer>0</integer>
+        <key>IKESecurityAssociationParameters</key>
+        <dict>
+          <key>EncryptionAlgorithm</key>
+          <string>AES-256-GCM</string>
+          <key>IntegrityAlgorithm</key>
+          <string>SHA2-384</string>
+          <key>DiffieHellmanGroup</key>
+          <integer>20</integer>
+          <key>LifeTimeInMinutes</key>
+          <integer>480</integer>
+        </dict>
+        <key>ChildSecurityAssociationParameters</key>
+        <dict>
+          <key>EncryptionAlgorithm</key>
+          <string>AES-256-GCM</string>
+          <key>IntegrityAlgorithm</key>
+          <string>SHA2-256</string>
+          <key>DiffieHellmanGroup</key>
+          <integer>19</integer>
+          <key>LifeTimeInMinutes</key>
+          <integer>60</integer>
+        </dict>
+      </dict>
+      <key>IPv4</key>
+      <dict>
+        <key>OverridePrimary</key>
+        <integer>0</integer>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>

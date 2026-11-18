@@ -13,11 +13,12 @@ use uuid::Uuid;
 use super::AppState;
 use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
-use super::i18n::{self, Ui};
+use super::i18n::{self, Lang, Ui};
 use super::session::{self, Authed, PURPOSE_ISSUE};
 use crate::approvals::{self, ApprovalError};
+use crate::config::Locale;
 use crate::devices::{self, Device, DeviceError, IssueRequest, PickupError, PickupStep};
-use crate::profile::{self, Format};
+use crate::profile::{self, Format, android};
 use crate::storage::now_ms;
 
 fn fmt_ms(ms: i64) -> String {
@@ -34,21 +35,12 @@ fn fmt_ms(ms: i64) -> String {
     }
 }
 
-/// Remaining time, rounded down to minutes: `8h 12m`, `45m`, `<1m`.
-fn fmt_left(ms: i64) -> String {
-    let mins = ms.max(0) / 60_000;
-    match (mins / 60, mins % 60) {
-        (0, 0) => "<1m".into(),
-        (0, m) => format!("{m}m"),
-        (h, m) => format!("{h}h {m:02}m"),
-    }
-}
-
-fn render(t: impl Template) -> Result<Response, AppError> {
-    let body = t.render().map_err(AppError::internal)?;
+fn render(page: impl Template, locale: Locale) -> Result<Response, AppError> {
+    let body = page.render().map_err(AppError::internal)?;
     let mut resp = Html(body).into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    i18n::mark(&mut resp, locale);
     Ok(resp)
 }
 
@@ -79,7 +71,7 @@ pub(super) struct DeviceView {
     created: String,
     expires: String,
     approval: String,
-    /// Time left on the approval, e.g. `8h 12m`.
+    /// Time left on the approval, e.g. `left: 8h 12m`.
     approval_left: Option<String>,
     approved: bool,
     /// Active with a valid credential: may be (re-)approved.
@@ -89,12 +81,12 @@ pub(super) struct DeviceView {
 }
 
 impl DeviceView {
-    fn new(t: &Ui, d: Device, now: i64) -> Self {
+    fn new(t: &'static Ui, d: Device, now: i64) -> Self {
         let live = d.status == "active" || d.status == "pending_admin";
         let can_approve = d.status == "active" && d.expires_at > now;
         let until = d.approval_until.filter(|u| can_approve && *u > now);
         Self {
-            approval_left: until.map(|u| fmt_left(u - now)),
+            approval_left: until.map(|u| t.fmt("remaining", &[("time", &t.duration(u - now))])),
             approved: until.is_some(),
             can_approve,
             id: d.id,
@@ -102,7 +94,7 @@ impl DeviceView {
             status: t.status(&d.status),
             created: fmt_ms(d.created_at),
             expires: fmt_ms(d.expires_at),
-            approval: until.map(fmt_ms).unwrap_or_else(|| t.none.into()),
+            approval: until.map(fmt_ms).unwrap_or_else(|| t.get("none").into()),
             label: d.label,
             login_name: d.login_name,
             live,
@@ -115,6 +107,7 @@ impl DeviceView {
 #[template(path = "devices.html")]
 struct DevicesPage<'a> {
     t: &'a Ui,
+    lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
     devices: Vec<DeviceView>,
@@ -123,8 +116,12 @@ struct DevicesPage<'a> {
     any_live: bool,
 }
 
-pub(super) async fn list(State(state): State<AppState>, auth: Authed) -> Result<Response, AppError> {
-    let t = i18n::ui();
+pub(super) async fn list(
+    State(state): State<AppState>,
+    auth: Authed,
+    Lang(locale): Lang,
+) -> Result<Response, AppError> {
+    let t = i18n::ui(locale);
     let mut conn = state.pool.acquire().await?;
     let rows = devices::list(&mut conn, auth.user.id).await?;
     let now = now_ms();
@@ -132,21 +129,26 @@ pub(super) async fn list(State(state): State<AppState>, auth: Authed) -> Result<
         .iter()
         .filter(|d| d.status == "active" || d.status == "pending_admin")
         .count();
-    render(DevicesPage {
-        t,
-        signed_in: true,
-        csrf: &auth.session.csrf_token,
-        has_class: auth.user.vpn_class.is_some(),
-        at_limit: live >= state.config.policy.max_devices_per_user as usize,
-        any_live: live > 0,
-        devices: rows.into_iter().map(|d| DeviceView::new(t, d, now)).collect(),
-    })
+    render(
+        DevicesPage {
+            t,
+            lang_next: Some("/devices".into()),
+            signed_in: true,
+            csrf: &auth.session.csrf_token,
+            has_class: auth.user.vpn_class.is_some(),
+            at_limit: live >= state.config.policy.max_devices_per_user as usize,
+            any_live: live > 0,
+            devices: rows.into_iter().map(|d| DeviceView::new(t, d, now)).collect(),
+        },
+        locale,
+    )
 }
 
 #[derive(Template)]
 #[template(path = "device_new.html")]
 struct NewDevicePage<'a> {
     t: &'a Ui,
+    lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
     idempotency_key: String,
@@ -183,8 +185,9 @@ pub(super) async fn new_form(
     State(state): State<AppState>,
     auth: Authed,
     headers: HeaderMap,
+    Lang(locale): Lang,
 ) -> Result<Response, AppError> {
-    let t = i18n::ui();
+    let t = i18n::ui(locale);
     if auth.user.vpn_class.is_none() {
         return Err(Code::NoVpnClass.into());
     }
@@ -197,19 +200,23 @@ pub(super) async fn new_form(
     if !auth.session.is_fresh_for(PURPOSE_ISSUE, now_ms()) {
         return Ok(issue_login());
     }
-    render(NewDevicePage {
-        t,
-        signed_in: true,
-        csrf: &auth.session.csrf_token,
-        idempotency_key: Uuid::now_v7().to_string(),
-        os_options: {
-            let suggested = suggest_os(&headers);
-            devices::OS_VALUES
-                .iter()
-                .map(|o| (*o, t.os_name(o), *o == suggested))
-                .collect()
+    render(
+        NewDevicePage {
+            t,
+            lang_next: Some("/devices/new".into()),
+            signed_in: true,
+            csrf: &auth.session.csrf_token,
+            idempotency_key: Uuid::now_v7().to_string(),
+            os_options: {
+                let suggested = suggest_os(&headers);
+                devices::OS_VALUES
+                    .iter()
+                    .map(|o| (*o, t.os_name(o), *o == suggested))
+                    .collect()
+            },
         },
-    })
+        locale,
+    )
 }
 
 #[derive(Deserialize)]
@@ -280,6 +287,7 @@ pub(super) async fn issue(
 #[template(path = "device.html")]
 struct DevicePage<'a> {
     t: &'a Ui,
+    lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
     d: DeviceView,
@@ -297,16 +305,21 @@ pub(super) async fn detail(
     State(state): State<AppState>,
     auth: Authed,
     Path(id): Path<Uuid>,
+    Lang(locale): Lang,
 ) -> Result<Response, AppError> {
-    let t = i18n::ui();
+    let t = i18n::ui(locale);
     let d = owned(&state, &auth, id).await?;
-    render(DevicePage {
-        t,
-        signed_in: true,
-        csrf: &auth.session.csrf_token,
-        d: DeviceView::new(t, d, now_ms()),
-        idempotency_key: Uuid::now_v7().to_string(),
-    })
+    render(
+        DevicePage {
+            t,
+            lang_next: Some(format!("/devices/{id}")),
+            signed_in: true,
+            csrf: &auth.session.csrf_token,
+            d: DeviceView::new(t, d, now_ms()),
+            idempotency_key: Uuid::now_v7().to_string(),
+        },
+        locale,
+    )
 }
 
 #[derive(Deserialize)]
@@ -478,17 +491,73 @@ pub(super) async fn revoke_approval(
     Ok(see_other(&format!("/devices/{id}")))
 }
 
+/// What the pickup page shows for the device's OS (design §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PickupKind {
+    Ios,
+    MacOs,
+    Windows,
+    Android,
+    Other,
+}
+
+impl PickupKind {
+    fn for_os(os: &str) -> Self {
+        match os {
+            "ios" | "ipados" => PickupKind::Ios,
+            "macos" => PickupKind::MacOs,
+            "windows" => PickupKind::Windows,
+            "android" => PickupKind::Android,
+            _ => PickupKind::Other,
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "pickup.html")]
 struct PickupPage<'a> {
     t: &'a Ui,
+    lang_next: Option<String>,
     signed_in: bool,
     csrf: &'a str,
-    profile_url: Option<String>,
+    /// (URL, button label) of the profile download.
+    download: Option<(String, &'a str)>,
+    steps: Vec<String>,
+    /// Windows: the command that runs the script.
+    command: Option<String>,
+    /// Windows: what to do when the script could not save the password.
+    fallback: Option<&'a str>,
+    android_fields: Vec<android::Field>,
     server: &'a str,
     remote_id: &'a str,
     login_name: &'a str,
     secret: &'a str,
+}
+
+fn steps(t: &Ui, kind: PickupKind, vpn: &crate::config::VpnConfig, file: &str) -> Vec<String> {
+    let ids: &[&str] = match kind {
+        PickupKind::Ios => &["steps-ios-1", "steps-ios-2", "steps-ios-3", "steps-ios-4"],
+        PickupKind::MacOs => &["steps-macos-1", "steps-macos-2", "steps-macos-3", "steps-macos-4"],
+        PickupKind::Windows => &[
+            "steps-windows-1",
+            "steps-windows-2",
+            "steps-windows-3",
+            "steps-windows-4",
+            "steps-windows-5",
+            "steps-windows-6",
+        ],
+        PickupKind::Android => &["android-intro"],
+        PickupKind::Other => &["steps-other-1"],
+    };
+    ids.iter()
+        .map(|id| t.fmt(id, &[("file", file), ("name", &vpn.display_name)]))
+        .collect()
+}
+
+/// `powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\ikepass-alice-k7mq.ps1"`.
+/// The file name is ASCII letters, digits, `.` and `-` only ([`profile::file_stem`]).
+fn windows_command(file: &str) -> String {
+    format!("powershell -ExecutionPolicy Bypass -File \"$HOME\\Downloads\\{file}\"")
 }
 
 fn pickup_error(e: PickupError) -> AppError {
@@ -543,42 +612,88 @@ pub(super) async fn pickup_page(
     ip: Option<Extension<ClientIp>>,
     auth: Option<Authed>,
     Path(token): Path<String>,
+    Lang(locale): Lang,
 ) -> Result<Response, AppError> {
-    let t = i18n::ui();
+    let t = i18n::ui(locale);
     let (auth, released) = release(&state, ip, auth, &token, PickupStep::Page).await?;
     let vpn = &state.config.vpn;
-    let profile_url = Format::for_os(&released.device.os).map(|f| match f {
-        Format::MobileConfig => format!("/p/{token}/profile.mobileconfig"),
+    let device = &released.device;
+    let secret = released.secret.expose_secret();
+    let kind = PickupKind::for_os(&device.os);
+    let format = Format::for_os(&device.os);
+    let file = match format {
+        Some(Format::PowerShell) => profile::windows::filename(&device.login_name),
+        _ => String::new(),
+    };
+    let download = format.map(|f| {
+        let label = match f {
+            Format::MobileConfig => t.get("download-profile"),
+            Format::PowerShell => t.get("download-script"),
+        };
+        (format!("/p/{token}/{}", f.path()), label)
     });
+    let android_fields = if kind == PickupKind::Android {
+        android::fields(&profile::Input {
+            device_id: device.id,
+            lineage_id: device.lineage_id(),
+            login_name: &device.login_name,
+            secret,
+            vpn,
+            t,
+        })
+    } else {
+        Vec::new()
+    };
     let page = PickupPage {
         t,
+        // Reloading would hit the single-use token; switch the language before issuing.
+        lang_next: None,
         signed_in: true,
         csrf: &auth.session.csrf_token,
-        profile_url,
+        download,
+        steps: steps(t, kind, vpn, &file),
+        command: (kind == PickupKind::Windows).then(|| windows_command(&file)),
+        fallback: (kind == PickupKind::Windows).then(|| t.get("windows-fallback")),
+        android_fields,
         server: &vpn.server_address,
         remote_id: &vpn.remote_identifier,
-        login_name: &released.device.login_name,
-        secret: released.secret.expose_secret(),
+        login_name: &device.login_name,
+        secret,
     };
     let body = zeroize::Zeroizing::new(page.render().map_err(AppError::internal)?);
-    Ok(no_store(Html(body.to_string()).into_response()))
+    let mut resp = no_store(Html(body.to_string()).into_response());
+    i18n::mark(&mut resp, locale);
+    Ok(resp)
 }
 
-pub(super) async fn pickup_mobileconfig(
-    State(state): State<AppState>,
+async fn pickup_profile(
+    state: AppState,
     ip: Option<Extension<ClientIp>>,
     auth: Option<Authed>,
-    Path(token): Path<String>,
+    token: String,
+    locale: Locale,
+    expected: Format,
 ) -> Result<Response, AppError> {
     let (_, released) = release(&state, ip, auth, &token, PickupStep::Profile).await?;
     let format = Format::for_os(&released.device.os).ok_or(Code::TokenExpired)?;
+    // The payload is gone after this download, so a wrong path (e.g. install.ps1 for an
+    // iPhone) still serves the device's own format rather than an error that wastes it.
+    if format != expected {
+        tracing::debug!(
+            asked = expected.as_str(),
+            served = format.as_str(),
+            "profile path differs from device OS"
+        );
+    }
     let out = profile::render(
         format,
         &profile::Input {
             device_id: released.device.id,
+            lineage_id: released.device.lineage_id(),
             login_name: &released.device.login_name,
             secret: released.secret.expose_secret(),
             vpn: &state.config.vpn,
+            t: i18n::ui(locale),
         },
     )
     .map_err(AppError::internal)?;
@@ -590,6 +705,26 @@ pub(super) async fn pickup_mobileconfig(
         h.insert(header::CONTENT_DISPOSITION, v);
     }
     Ok(no_store(resp))
+}
+
+pub(super) async fn pickup_mobileconfig(
+    State(state): State<AppState>,
+    ip: Option<Extension<ClientIp>>,
+    auth: Option<Authed>,
+    Path(token): Path<String>,
+    Lang(locale): Lang,
+) -> Result<Response, AppError> {
+    pickup_profile(state, ip, auth, token, locale, Format::MobileConfig).await
+}
+
+pub(super) async fn pickup_ps1(
+    State(state): State<AppState>,
+    ip: Option<Extension<ClientIp>>,
+    auth: Option<Authed>,
+    Path(token): Path<String>,
+    Lang(locale): Lang,
+) -> Result<Response, AppError> {
+    pickup_profile(state, ip, auth, token, locale, Format::PowerShell).await
 }
 
 pub(super) async fn static_css() -> Response {
@@ -619,16 +754,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn time_format() {
-        assert_eq!(fmt_ms(0), "1970-01-01 00:00 UTC");
-        assert_eq!(fmt_ms(1_800_000_000_000), "2027-01-15 08:00 UTC");
+    fn steps_exist_in_every_locale() {
+        let vpn = crate::config::VpnConfig {
+            domain: "vpn.example.com".into(),
+            server_address: "vpn.example.com".into(),
+            remote_identifier: "vpn.example.com".into(),
+            display_name: "Example VPN".into(),
+            on_demand: false,
+            include_all_networks: false,
+            windows_split_routes: Vec::new(),
+        };
+        for l in crate::i18n::LOCALES {
+            let t = i18n::ui(l);
+            for kind in [
+                PickupKind::Ios,
+                PickupKind::MacOs,
+                PickupKind::Windows,
+                PickupKind::Android,
+                PickupKind::Other,
+            ] {
+                for s in steps(t, kind, &vpn, "f.ps1") {
+                    assert!(!s.starts_with("steps-") && !s.starts_with("android-"), "{s}");
+                }
+            }
+            let w = steps(t, PickupKind::Windows, &vpn, "ikepass-a-b.ps1").join(" ");
+            assert!(w.contains("ikepass-a-b.ps1") && w.contains("Example VPN"), "{w}");
+        }
     }
 
     #[test]
-    fn remaining_time() {
-        assert_eq!(fmt_left(-5), "<1m");
-        assert_eq!(fmt_left(59_999), "<1m");
-        assert_eq!(fmt_left(45 * 60_000 + 30_000), "45m");
-        assert_eq!(fmt_left((8 * 60 + 2) * 60_000), "8h 02m");
+    fn windows_command_line() {
+        assert_eq!(
+            windows_command("ikepass-alice-k7mq.ps1"),
+            r#"powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\ikepass-alice-k7mq.ps1""#
+        );
+    }
+
+    #[test]
+    fn time_format() {
+        assert_eq!(fmt_ms(0), "1970-01-01 00:00 UTC");
+        assert_eq!(fmt_ms(1_800_000_000_000), "2027-01-15 08:00 UTC");
     }
 }

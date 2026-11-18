@@ -21,3 +21,11 @@ dl.values dd, dl dd { margin: 0 0 .6rem 0; }
 dt { font-weight: 600; }
 label { display: block; font-weight: 600; }
 input, select { font: inherit; padding: .3rem; max-width: 100%; }
+.tools { display: flex; gap: 1rem; align-items: center; }
+details.secret { display: inline-block; }
+details.secret summary { cursor: pointer; color: var(--accent); }
+code.command { display: inline-block; padding: .3rem; border: 1px solid #8884; }
+ol.steps li { margin-bottom: .5rem; }
+fieldset.os { border: 1px solid #8884; border-radius: .3rem; }
+label.choice { font-weight: normal; padding: .2rem 0; }
+table.android th[scope=row] { white-space: nowrap; }

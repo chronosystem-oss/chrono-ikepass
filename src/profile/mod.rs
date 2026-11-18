@@ -1,18 +1,21 @@
-//! Per-OS connection profiles (design §7).
-//!
-//! M1 renders the Apple `.mobileconfig`. The Windows `.ps1` and the Android copy screen
-//! (design §7.3, §7.4) arrive in M4 as further [`Format`] variants fed by the same [`Input`].
+//! Per-OS connection profiles (design §7): the Apple `.mobileconfig`, the Windows
+//! PowerShell script and the Android copy-and-paste field list, all fed by the same [`Input`].
 
+pub mod android;
 mod mobileconfig;
+pub mod windows;
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::config::VpnConfig;
+use crate::i18n::Ui;
 
-/// Proposals shared by all generators (design §7.1).
+/// Proposals per client (design §7.1). The `STRONGSWAN_*` strings are the same proposals in
+/// swanctl.conf syntax; a test checks that contrib/strongswan/swanctl.conf accepts each.
 pub mod proposals {
+    // Apple (.mobileconfig).
     pub const IKE_ENCRYPTION: &str = "AES-256-GCM";
     pub const IKE_INTEGRITY: &str = "SHA2-384";
     pub const IKE_DH_GROUP: i64 = 20;
@@ -21,19 +24,42 @@ pub mod proposals {
     pub const CHILD_INTEGRITY: &str = "SHA2-256";
     pub const CHILD_DH_GROUP: i64 = 19;
     pub const CHILD_LIFETIME_MINUTES: i64 = 60;
+    pub const STRONGSWAN_APPLE_IKE: &str = "aes256gcm16-prfsha384-ecp384";
+    pub const STRONGSWAN_APPLE_ESP: &str = "aes256gcm16-ecp256";
+
+    // Windows (Set-VpnConnectionIPsecConfiguration). IKE uses CBC + SHA-256 + MODP-2048 for
+    // compatibility (GCM in Windows IKE: to be tested on devices, design §7.3).
+    pub const WINDOWS_ENCRYPTION_METHOD: &str = "AES256";
+    pub const WINDOWS_INTEGRITY_CHECK_METHOD: &str = "SHA256";
+    pub const WINDOWS_DH_GROUP: &str = "Group14";
+    pub const WINDOWS_CIPHER_TRANSFORM: &str = "GCMAES256";
+    pub const WINDOWS_AUTH_TRANSFORM: &str = "GCMAES256";
+    pub const WINDOWS_PFS_GROUP: &str = "ECP256";
+    pub const STRONGSWAN_WINDOWS_IKE: &str = "aes256-sha256-modp2048";
+    pub const STRONGSWAN_WINDOWS_ESP: &str = "aes256gcm16-ecp256";
+
+    // Android's built-in client offers fixed proposals (AOSP VpnIkev2Utils): IKE with MODP
+    // 2048-4096 or Curve25519 only (no ECP), the first Child SA without a DH group. Of the
+    // gateway's proposals it matches these.
+    pub const STRONGSWAN_ANDROID_IKE: &str = "aes256-sha256-modp2048";
+    pub const STRONGSWAN_ANDROID_ESP: &str = "aes256gcm16";
 }
 
+/// A downloadable profile. Android has none: its values are copied by hand ([`android`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     /// iOS / iPadOS / macOS.
     MobileConfig,
+    /// Windows 10 / 11: a PowerShell script run without administrator rights.
+    PowerShell,
 }
 
 impl Format {
-    /// The profile format offered for a device OS, if any (M1: Apple only).
+    /// The profile format offered for a device OS, if any.
     pub fn for_os(os: &str) -> Option<Self> {
         match os {
             "ios" | "ipados" | "macos" => Some(Format::MobileConfig),
+            "windows" => Some(Format::PowerShell),
             _ => None,
         }
     }
@@ -41,6 +67,15 @@ impl Format {
     pub fn as_str(self) -> &'static str {
         match self {
             Format::MobileConfig => "mobileconfig",
+            Format::PowerShell => "ps1",
+        }
+    }
+
+    /// The download path below `/p/{token}/` (design §4.3).
+    pub fn path(self) -> &'static str {
+        match self {
+            Format::MobileConfig => "profile.mobileconfig",
+            Format::PowerShell => "install.ps1",
         }
     }
 }
@@ -48,15 +83,21 @@ impl Format {
 /// Everything a generator needs. `secret` is embedded in the output.
 pub struct Input<'a> {
     pub device_id: Uuid,
+    /// The first device of a rotation chain. Apple's `PayloadIdentifier` is derived from it
+    /// so that a renewed profile replaces the installed one (design §2.9).
+    pub lineage_id: Uuid,
     pub login_name: &'a str,
     pub secret: &'a str,
     pub vpn: &'a VpnConfig,
+    /// Language of the texts inside the profile (descriptions, script messages).
+    pub t: &'a Ui,
 }
 
 impl std::fmt::Debug for Input<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Input")
             .field("device_id", &self.device_id)
+            .field("lineage_id", &self.lineage_id)
             .field("login_name", &self.login_name)
             .field("secret", &"[REDACTED]")
             .finish()
@@ -77,6 +118,7 @@ pub struct ProfileError(String);
 pub fn render(format: Format, input: &Input<'_>) -> Result<Rendered, ProfileError> {
     match format {
         Format::MobileConfig => mobileconfig::render(input),
+        Format::PowerShell => windows::render(input),
     }
 }
 
@@ -127,6 +169,37 @@ mod tests {
         assert_ne!(stable_uuid(id, "a"), stable_uuid(id, "b"));
         assert_eq!(stable_uuid(id, "a").get_version_num(), 8);
         assert_eq!(Format::for_os("ios"), Some(Format::MobileConfig));
-        assert_eq!(Format::for_os("windows"), None);
+        assert_eq!(Format::for_os("windows"), Some(Format::PowerShell));
+        assert_eq!(Format::for_os("android"), None);
+        assert_eq!(Format::for_os("other"), None);
+    }
+
+    /// Every client's proposal is offered by every connection of the contrib gateway config.
+    #[test]
+    fn contrib_strongswan_accepts_client_proposals() {
+        let conf = include_str!("../../contrib/strongswan/swanctl.conf");
+        let list = |key: &str| -> Vec<Vec<String>> {
+            conf.lines()
+                .map(str::trim)
+                .filter_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('='))
+                .map(|v| v.split(',').map(|p| p.trim().to_owned()).collect())
+                .collect()
+        };
+        let ike = list("proposals");
+        let esp = list("esp_proposals");
+        assert_eq!(ike.len(), 2);
+        assert_eq!(esp.len(), 2);
+        for (name, want, lists) in [
+            ("apple ike", proposals::STRONGSWAN_APPLE_IKE, &ike),
+            ("apple esp", proposals::STRONGSWAN_APPLE_ESP, &esp),
+            ("windows ike", proposals::STRONGSWAN_WINDOWS_IKE, &ike),
+            ("windows esp", proposals::STRONGSWAN_WINDOWS_ESP, &esp),
+            ("android ike", proposals::STRONGSWAN_ANDROID_IKE, &ike),
+            ("android esp", proposals::STRONGSWAN_ANDROID_ESP, &esp),
+        ] {
+            for l in lists {
+                assert!(l.iter().any(|p| p == want), "{name}: {want} not in {l:?}");
+            }
+        }
     }
 }

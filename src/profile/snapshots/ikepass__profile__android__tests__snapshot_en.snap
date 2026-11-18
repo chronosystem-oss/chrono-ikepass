@@ -1,0 +1,15 @@
+---
+source: src/profile/android.rs
+expression: "table(Locale::En)"
+---
+1. Name = Example VPN [Copy]
+2. Type = IKEv2/IPSec MSCHAPv2 [Select]
+   note: Android 13 and 14 list old types (PPTP, L2TP) only for profiles that already use them. Android 15 and later offer only IKEv2 types.
+3. Server address = vpn.example.com [Copy]
+   note: Android uses the server address to identify the server, so type it exactly.
+4. IPSec identifier = alice+k7mq@vpn.example.com [Copy]
+5. IPSec CA certificate = (don’t verify server) [KeepDefault]
+   note: For IKEv2 this setting means “use the certificate authorities built into Android”. The server certificate is still verified (it is issued by a public authority such as Let’s Encrypt).
+6. IPSec server certificate = (received from server) [KeepDefault]
+7. Username = alice+k7mq@vpn.example.com [Copy]
+8. Password = abcd-efgh-jkmn-pqrs-tuvw-xyz2 [Secret]

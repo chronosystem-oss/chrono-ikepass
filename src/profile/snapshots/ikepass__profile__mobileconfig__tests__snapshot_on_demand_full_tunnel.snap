@@ -16,6 +16,8 @@ expression: "String::from_utf8(r.body.to_vec()).unwrap()"
   <string>B58F090E-3FDC-82AB-B574-2AE514DE2DB0</string>
   <key>PayloadDisplayName</key>
   <string>Example VPN (alice+k7mq)</string>
+  <key>PayloadDescription</key>
+  <string>VPN settings for alice+k7mq@vpn.example.com. Installing a renewed profile replaces this one.</string>
   <key>PayloadRemovalDisallowed</key>
   <false/>
   <key>PayloadContent</key>

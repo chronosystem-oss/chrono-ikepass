@@ -546,6 +546,11 @@ notify_admin_on = []
                 .join("; ");
             req.headers_mut().insert(header::COOKIE, c.parse().unwrap());
         }
+        // The pages are localised; the assertions read English unless a test asks otherwise.
+        if !req.headers().contains_key(header::ACCEPT_LANGUAGE) {
+            req.headers_mut()
+                .insert(header::ACCEPT_LANGUAGE, header::HeaderValue::from_static("en"));
+        }
         req.extensions_mut().insert(ConnectInfo(self.ip));
         let resp = self.router.clone().oneshot(req).await.unwrap();
         let status = resp.status();

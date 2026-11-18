@@ -227,16 +227,18 @@ pub async fn issue(
     if live >= i64::from(policy.max_devices_per_user) {
         return Err(DeviceError::Limit);
     }
+    let mut profile_id: Option<Uuid> = None;
     if let Some(old) = req.replaces {
-        let status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM devices WHERE id = ?1 AND user_id = ?2")
-                .bind(old)
-                .bind(user.id)
-                .fetch_optional(&mut *conn)
-                .await?;
-        match status.as_deref() {
+        let row: Option<(String, Uuid)> = sqlx::query_as(
+            "SELECT status, COALESCE(profile_id, id) FROM devices WHERE id = ?1 AND user_id = ?2",
+        )
+        .bind(old)
+        .bind(user.id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        match row {
             None => return Err(DeviceError::NotFound),
-            Some("active") => {}
+            Some((status, lineage)) if status == "active" => profile_id = Some(lineage),
             Some(_) => return Err(DeviceError::NotActive),
         }
     }
@@ -272,8 +274,8 @@ pub async fn issue(
     let expires_at = now + i64::from(policy.credential_days) * 86_400_000;
     sqlx::query(
         "INSERT INTO devices (id, user_id, login_name, suffix, label, os, status, nt_hash_ct, nt_hash_nonce, \
-         key_id, created_at, expires_at, replaces_device_id) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         key_id, created_at, expires_at, replaces_device_id, profile_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )
     .bind(device_id)
     .bind(user.id)
@@ -288,6 +290,7 @@ pub async fn issue(
     .bind(now)
     .bind(expires_at)
     .bind(req.replaces)
+    .bind(profile_id)
     .execute(&mut *conn)
     .await?;
 
@@ -411,9 +414,18 @@ pub struct Device {
     pub expires_at: i64,
     pub revoked_at: Option<i64>,
     pub replaces_device_id: Option<Uuid>,
+    /// Profile identity carried across rotations (NULL = `id`).
+    pub profile_id: Option<Uuid>,
     pub last_connect_at: Option<i64>,
     /// Latest unrevoked approval end, if still in the future.
     pub approval_until: Option<i64>,
+}
+
+impl Device {
+    /// The first device of this device's rotation chain (Apple `PayloadIdentifier`).
+    pub fn lineage_id(&self) -> Uuid {
+        self.profile_id.unwrap_or(self.id)
+    }
 }
 
 /// `?1` = user id, `?2` = now (ms).
@@ -421,7 +433,7 @@ macro_rules! select_devices {
     ($tail:literal) => {
         concat!(
             "SELECT d.id, d.login_name, d.label, d.os, d.status, d.created_at, d.expires_at, ",
-            "d.revoked_at, d.replaces_device_id, d.last_connect_at, ",
+            "d.revoked_at, d.replaces_device_id, d.profile_id, d.last_connect_at, ",
             "(SELECT MAX(a.expires_at) FROM approvals a WHERE a.device_id = d.id AND a.revoked_at IS NULL ",
             "AND a.expires_at > ?2) AS approval_until FROM devices d WHERE d.user_id = ?1 ",
             $tail

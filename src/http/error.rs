@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::i18n;
+use crate::config::Locale;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Code {
@@ -32,6 +33,25 @@ pub enum Code {
 }
 
 impl Code {
+    pub const ALL: [Code; 16] = [
+        Code::AuthRequired,
+        Code::FreshAuthRequired,
+        Code::Forbidden,
+        Code::Csrf,
+        Code::DeviceNotFound,
+        Code::DeviceLimit,
+        Code::DeviceNotActive,
+        Code::TokenUsed,
+        Code::TokenExpired,
+        Code::IdempotencyConflict,
+        Code::RateLimited,
+        Code::Internal,
+        Code::BadRequest,
+        Code::NoVpnClass,
+        Code::LoginNameUnavailable,
+        Code::Unavailable,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Code::AuthRequired => "E_AUTH_REQUIRED",
@@ -142,31 +162,42 @@ struct ErrorPage<'a> {
     action: Option<&'a str>,
     signed_in: bool,
     csrf: &'a str,
+    lang_next: Option<String>,
 }
 
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        let t = i18n::ui();
-        let (title, message) = t.error(self.code);
+impl AppError {
+    /// The HTML error page in `locale`.
+    fn page(&self, locale: Locale) -> Response {
+        let t = i18n::ui(locale);
+        let (title, message) = t.error(&self.code.slug());
         let page = ErrorPage {
             t,
-            title,
-            message,
+            title: &title,
+            message: &message,
             code: self.code.as_str(),
             correlation: self.correlation.map(|c| c.to_string()),
             action: self.action.as_deref(),
             signed_in: false,
             csrf: "",
+            lang_next: None,
         };
         let body = page.render().unwrap_or_else(|_| self.code.as_str().to_owned());
         let mut resp = (self.code.status(), Html(body)).into_response();
+        i18n::mark(&mut resp, locale);
         let h = resp.headers_mut();
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         if let Some(s) = self.retry_after {
             h.insert(header::RETRY_AFTER, HeaderValue::from(s));
         }
-        resp.extensions_mut().insert(self);
+        resp.extensions_mut().insert(self.clone());
         resp
+    }
+}
+
+impl IntoResponse for AppError {
+    /// English here; [`negotiate`] re-renders the page in the request's language.
+    fn into_response(self) -> Response {
+        self.page(Locale::En)
     }
 }
 
@@ -176,18 +207,20 @@ fn wants_json(accept: Option<&HeaderValue>) -> bool {
         .is_some_and(|a| a.contains("application/json") || a.contains("application/problem+json"))
 }
 
-/// Rewrites [`AppError`] responses to problem+json when the client asks for JSON.
+/// Renders [`AppError`] responses in the request's language, or as problem+json when the
+/// client asks for JSON (titles in English: they are for programs).
 pub(super) async fn negotiate(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let json = wants_json(req.headers().get(header::ACCEPT));
+    let locale = i18n::resolve(req.headers(), state.config.server.default_locale);
     let resp = next.run(req).await;
-    if !json {
-        return resp;
-    }
     let Some(err) = resp.extensions().get::<AppError>().cloned() else {
         return resp;
     };
-    let t = i18n::ui();
-    let (title, _) = t.error(err.code);
+    if !json {
+        return err.page(locale);
+    }
+    let t = i18n::ui(Locale::En);
+    let (title, _) = t.error(&err.code.slug());
     let type_url = state
         .config
         .server

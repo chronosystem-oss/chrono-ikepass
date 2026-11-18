@@ -455,3 +455,39 @@ fn radius_m2_settings() {
         f.errors(&bad)
     );
 }
+
+#[test]
+fn vpn_m4_settings() {
+    let f = Fixture::new();
+    let s = f.load(&f.base()).unwrap();
+    assert!(s.config.vpn.windows_split_routes.is_empty());
+    let hostile = f
+        .base()
+        .replace(
+            "server_address = \"vpn.example.com\"",
+            "server_address = \"vpn.example.com'; calc\"",
+        )
+        .replace(
+            "remote_identifier = \"vpn.example.com\"",
+            "remote_identifier = \"vpn.example.com\"\nwindows_split_routes = [\"192.0.2.0/24\", \"10.0.0.0/33\"]",
+        );
+    let e = f.errors(&hostile);
+    assert!(has(&e, "vpn.server_address"), "{e:?}");
+    assert!(has(&e, "\"10.0.0.0/33\" is not a CIDR prefix"), "{e:?}");
+    assert_eq!(
+        e.iter().filter(|m| m.contains("windows_split_routes")).count(),
+        1,
+        "{e:?}"
+    );
+
+    let ip = f.base().replace(
+        "server_address = \"vpn.example.com\"",
+        "server_address = \"192.0.2.10\"",
+    );
+    let s = f.load(&ip).unwrap();
+    assert!(
+        s.warnings.iter().any(|w| w.contains("Android")),
+        "{:?}",
+        s.warnings
+    );
+}

@@ -5,13 +5,14 @@ use std::time::Duration;
 
 use askama::Template;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use super::client_ip::{self, ClientIp};
+use super::i18n::Lang;
 use super::session::Authed;
 use super::{AppState, auth, error, i18n, ui};
 use crate::config::TlsMode;
@@ -35,6 +36,8 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/devices/{id}/rotate", post(ui::rotate))
         .route("/p/{token}", get(ui::pickup_page))
         .route("/p/{token}/profile.mobileconfig", get(ui::pickup_mobileconfig))
+        .route("/p/{token}/install.ps1", get(ui::pickup_ps1))
+        .route("/lang", post(i18n::switch))
         .route("/static/app.css", get(ui::static_css))
         .route("/static/app.js", get(ui::static_js))
         .fallback(not_found)
@@ -64,36 +67,26 @@ async fn client_ip_layer(State(state): State<AppState>, mut req: Request, next: 
 #[derive(Template)]
 #[template(path = "index.html")]
 struct IndexPage<'a> {
-    lang: &'a str,
-    title: &'a str,
-    message: &'a str,
-    sign_in: &'a str,
+    t: &'a i18n::Ui,
     sign_in_available: bool,
+    lang_next: Option<String>,
 }
 
-async fn index(State(state): State<AppState>, auth: Option<Authed>, headers: HeaderMap) -> Response {
+async fn index(State(state): State<AppState>, auth: Option<Authed>, Lang(locale): Lang) -> Response {
     if auth.is_some() {
         return axum::response::Redirect::to("/devices").into_response();
     }
-    let accept = headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok());
-    let locale = i18n::negotiate(accept, state.config.server.default_locale);
-    let text = i18n::index_text(locale);
     let page = IndexPage {
-        lang: locale.as_str(),
-        title: text.title,
-        message: text.message,
-        sign_in: text.sign_in,
+        t: i18n::ui(locale),
         sign_in_available: state.oidc.is_some(),
+        lang_next: Some("/".into()),
     };
     match page.render() {
-        Ok(body) => (
-            [
-                (header::CONTENT_LANGUAGE, locale.as_str()),
-                (header::VARY, "Accept-Language"),
-            ],
-            Html(body),
-        )
-            .into_response(),
+        Ok(body) => {
+            let mut resp = Html(body).into_response();
+            i18n::mark(&mut resp, locale);
+            resp
+        }
         Err(e) => {
             tracing::error!(error = %e, "template render failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()

@@ -2,6 +2,11 @@
 //!
 //! Unsigned in v0.1 (N-10). The server is authenticated by `RemoteIdentifier` against the
 //! public-CA certificate; no issuer CN is pinned (N-11).
+//!
+//! `PayloadIdentifier` comes from the rotation chain's first device (`lineage_id`): installing
+//! a renewed profile replaces the old one, as Apple replaces an installed profile that has the
+//! same identifier. The `PayloadUUID`s come from the device itself, so a renewed profile is a
+//! new version of the same profile rather than the same bytes.
 
 use plist::{Dictionary, Value};
 use zeroize::Zeroizing;
@@ -37,7 +42,7 @@ fn sa_params(enc: &str, integ: &str, dh: i64, minutes: i64) -> Value {
 
 pub(super) fn render(input: &Input<'_>) -> Result<Rendered, ProfileError> {
     let vpn = input.vpn;
-    let id = format!("{}.{}", reverse_dns(&vpn.domain), input.device_id.simple());
+    let id = format!("{}.{}", reverse_dns(&vpn.domain), input.lineage_id.simple());
     let local = input.login_name.split('@').next().unwrap_or(input.login_name);
 
     let mut ikev2 = vec![
@@ -114,6 +119,10 @@ pub(super) fn render(input: &Input<'_>) -> Result<Rendered, ProfileError> {
             "PayloadDisplayName",
             s(&format!("{} ({local})", vpn.display_name)),
         ),
+        (
+            "PayloadDescription",
+            s(&input.t.fmt("profile-description", &[("login", input.login_name)])),
+        ),
         ("PayloadRemovalDisallowed", Value::Boolean(false)),
         ("PayloadContent", Value::Array(vec![vpn_payload])),
     ]);
@@ -134,7 +143,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::config::VpnConfig;
+    use crate::config::{Locale, VpnConfig};
+    use crate::i18n::ui;
 
     fn vpn() -> VpnConfig {
         VpnConfig {
@@ -144,15 +154,21 @@ mod tests {
             display_name: "Example VPN".into(),
             on_demand: false,
             include_all_networks: false,
+            windows_split_routes: Vec::new(),
         }
     }
 
+    const DEVICE: &str = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+
     fn input<'a>(vpn: &'a VpnConfig, secret: &'a str) -> Input<'a> {
+        let id = Uuid::parse_str(DEVICE).unwrap();
         Input {
-            device_id: Uuid::parse_str("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b").unwrap(),
+            device_id: id,
+            lineage_id: id,
             login_name: "alice+k7mq@vpn.example.com",
             secret,
             vpn,
+            t: ui(Locale::En),
         }
     }
 
@@ -219,5 +235,56 @@ mod tests {
             parsed.as_dictionary().unwrap()["PayloadDisplayName"].as_string(),
             Some("A & B <VPN> (alice+k7mq)")
         );
+    }
+
+    /// A renewed device keeps the first device's PayloadIdentifier (so iOS / macOS replace
+    /// the installed profile) but gets new PayloadUUIDs and the new credentials.
+    #[test]
+    fn rotation_keeps_identifier() {
+        let v = vpn();
+        let old = input(&v, SECRET);
+        let old_r = render(&old).unwrap();
+        let new_id = Uuid::parse_str("0190a1b3-0000-7000-8000-000000000001").unwrap();
+        let new = Input {
+            device_id: new_id,
+            login_name: "alice+p2wd@vpn.example.com",
+            ..input(&v, "zzzz-zzzz-zzzz-zzzz-zzzz-zzzz")
+        };
+        let new_r = render(&new).unwrap();
+        let read = |b: &[u8]| {
+            plist::Value::from_reader_xml(b)
+                .unwrap()
+                .into_dictionary()
+                .unwrap()
+        };
+        let (a, b) = (read(&old_r.body), read(&new_r.body));
+        assert_eq!(a["PayloadIdentifier"], b["PayloadIdentifier"]);
+        assert_ne!(a["PayloadUUID"], b["PayloadUUID"]);
+        let pa = a["PayloadContent"].as_array().unwrap()[0]
+            .as_dictionary()
+            .unwrap();
+        let pb = b["PayloadContent"].as_array().unwrap()[0]
+            .as_dictionary()
+            .unwrap();
+        assert_eq!(pa["PayloadIdentifier"], pb["PayloadIdentifier"]);
+        assert_ne!(pa["PayloadUUID"], pb["PayloadUUID"]);
+        let ib = pb["IKEv2"].as_dictionary().unwrap();
+        assert_eq!(ib["AuthName"].as_string(), Some("alice+p2wd@vpn.example.com"));
+        insta::assert_snapshot!(String::from_utf8(new_r.body.to_vec()).unwrap());
+    }
+
+    #[test]
+    fn description_is_localised() {
+        let v = vpn();
+        let ja = Input {
+            t: ui(Locale::Ja),
+            ..input(&v, SECRET)
+        };
+        let parsed = plist::Value::from_reader_xml(render(&ja).unwrap().body.as_slice()).unwrap();
+        let d = parsed.as_dictionary().unwrap()["PayloadDescription"]
+            .as_string()
+            .unwrap()
+            .to_owned();
+        assert!(d.starts_with("alice+k7mq@vpn.example.com の VPN の設定"), "{d}");
     }
 }

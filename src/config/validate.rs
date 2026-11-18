@@ -206,13 +206,48 @@ fn vpn(v: &VpnConfig, r: &mut Report) {
     }
     if v.server_address.trim().is_empty() {
         r.error("vpn.server_address must not be empty");
+    } else if !host_like(&v.server_address) {
+        r.error(format!(
+            "vpn.server_address {:?} must be a DNS name or an IP address",
+            v.server_address
+        ));
     }
     if v.remote_identifier.trim().is_empty() {
         r.error("vpn.remote_identifier must not be empty (must match the server certificate SAN)");
+    } else if !host_like(&v.remote_identifier) {
+        r.error(format!(
+            "vpn.remote_identifier {:?} must be a DNS name or an IP address",
+            v.remote_identifier
+        ));
+    }
+    // Android's built-in client uses the server address as the server's IKE identity.
+    if !v.server_address.eq_ignore_ascii_case(&v.remote_identifier) {
+        r.warn(format!(
+            "vpn.server_address {:?} differs from vpn.remote_identifier {:?}: Android identifies the server \
+             by its address, so Android devices may fail to connect",
+            v.server_address, v.remote_identifier
+        ));
     }
     if v.display_name.trim().is_empty() {
         r.error("vpn.display_name must not be empty");
+    } else if v.display_name.chars().count() > 64 || v.display_name.chars().any(|c| c.is_control()) {
+        r.error("vpn.display_name must be at most 64 characters without control characters");
     }
+    for route in &v.windows_split_routes {
+        if route.parse::<ipnet::IpNet>().is_err() {
+            r.error(format!(
+                "vpn.windows_split_routes: {route:?} is not a CIDR prefix (192.0.2.0/24)"
+            ));
+        }
+    }
+}
+
+/// A DNS name or an IP literal: letters, digits, `.`, `-`, and `:` for IPv6.
+fn host_like(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':')
 }
 
 fn policy(p: &PolicyConfig, r: &mut Report) {

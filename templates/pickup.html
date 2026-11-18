@@ -1,19 +1,48 @@
 {% extends "base.html" %}
-{% block title %}{{ t.pickup_title }}{% endblock %}
+{% block title %}{{ t.get("pickup-title") }}{% endblock %}
 {% block content %}
-<h1>{{ t.pickup_title }}</h1>
-<p class="notice">{{ t.pickup_once }}</p>
-{% if let Some(url) = profile_url %}
-<p><a class="button" href="{{ url }}" download>{{ t.download_profile }}</a></p>
-<p class="muted">{{ t.profile_hint }}</p>
-{% else %}
-<p>{{ t.manual_hint }}</p>
+<h1>{{ t.get("pickup-title") }}</h1>
+<p class="notice">{{ t.get("pickup-once") }}</p>
+{% if let Some((url, label)) = download %}
+<p><a class="button" href="{{ url }}" download>{{ label }}</a></p>
 {% endif %}
+<h2>{{ t.get("steps-title") }}</h2>
+<ol class="steps">
+{% for s in steps %}<li>{{ s }}</li>
+{% endfor %}
+</ol>
+{% if let Some(cmd) = command %}
+<p><strong>{{ t.get("windows-command") }}</strong></p>
+<p><code class="command">{{ cmd }}</code> <button type="button" class="copy" data-copy="{{ cmd }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></p>
+{% endif %}
+{% if !android_fields.is_empty() %}
+<table class="android">
+<thead><tr><th>#</th><th>{{ t.get("android-col-field") }}</th><th>{{ t.get("android-col-value") }}</th></tr></thead>
+<tbody>
+{% for f in android_fields %}
+<tr>
+<td>{{ loop.index }}</td>
+<th scope="row">{{ f.label }}</th>
+<td>{% if f.is_copy() %}<code>{{ f.value }}</code> <button type="button" class="copy" data-copy="{{ f.value }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button>
+{% else if f.is_secret() %}<details class="secret"><summary>{{ t.get("show") }}</summary><code class="secret">{{ f.value }}</code></details> <button type="button" class="copy" data-copy="{{ f.value }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button>
+{% else %}{{ f.action_label(t) }}: <code>{{ f.value }}</code>{% endif %}
+{% if let Some(n) = f.note %}<br><small class="muted">{{ n }}</small>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+<p class="muted">{{ t.get("android-note-save") }} {{ t.get("android-note-vendor") }}</p>
+<p class="muted">{{ t.get("secret-hint") }}</p>
+{% else %}
+<h2>{{ t.get("values-title") }}</h2>
+{% if let Some(f) = fallback %}<p class="muted">{{ f }}</p>{% else %}<p class="muted">{{ t.get("manual-hint") }}</p>{% endif %}
 <dl class="values">
-<dt>{{ t.server }}</dt><dd><code>{{ server }}</code> <button type="button" class="copy" data-copy="{{ server }}" data-done="{{ t.copied }}">{{ t.copy }}</button></dd>
-<dt>{{ t.remote_id }}</dt><dd><code>{{ remote_id }}</code> <button type="button" class="copy" data-copy="{{ remote_id }}" data-done="{{ t.copied }}">{{ t.copy }}</button></dd>
-<dt>{{ t.login_name }}</dt><dd><code>{{ login_name }}</code> <button type="button" class="copy" data-copy="{{ login_name }}" data-done="{{ t.copied }}">{{ t.copy }}</button></dd>
-<dt>{{ t.secret }}</dt><dd><code class="secret">{{ secret }}</code> <button type="button" class="copy" data-copy="{{ secret }}" data-done="{{ t.copied }}">{{ t.copy }}</button></dd>
+<dt>{{ t.get("server") }}</dt><dd><code>{{ server }}</code> <button type="button" class="copy" data-copy="{{ server }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
+<dt>{{ t.get("remote-id") }}</dt><dd><code>{{ remote_id }}</code> <button type="button" class="copy" data-copy="{{ remote_id }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
+<dt>{{ t.get("login-name") }}</dt><dd><code>{{ login_name }}</code> <button type="button" class="copy" data-copy="{{ login_name }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
+<dt>{{ t.get("secret") }}</dt><dd><details class="secret"><summary>{{ t.get("show") }}</summary><code class="secret">{{ secret }}</code></details> <button type="button" class="copy" data-copy="{{ secret }}" data-done="{{ t.get("copied") }}">{{ t.get("copy") }}</button></dd>
 </dl>
-<p><a href="/devices">{{ t.back_to_devices }}</a></p>
+<p class="muted">{{ t.get("secret-hint") }}</p>
+{% endif %}
+<p><a href="/devices">{{ t.get("back-to-devices") }}</a></p>
 {% endblock %}

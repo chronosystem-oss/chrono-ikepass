@@ -11,6 +11,7 @@ pub mod dae;
 pub mod devices;
 pub mod domain;
 pub mod http;
+pub mod i18n;
 pub mod oidc;
 pub mod outbox;
 pub mod profile;

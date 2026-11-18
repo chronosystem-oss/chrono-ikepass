@@ -231,6 +231,11 @@ pub struct VpnConfig {
     /// Apple `IncludeAllNetworks` (full tunnel). Organisation policy.
     #[serde(default)]
     pub include_all_networks: bool,
+    /// Windows only (design §7.3). Empty = full tunnel (`-SplitTunneling:$false`); otherwise
+    /// split tunnel with these routes (`Add-VpnConnectionRoute`). Windows does not route by
+    /// the gateway's traffic selectors; Apple and Android do.
+    #[serde(default)]
+    pub windows_split_routes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

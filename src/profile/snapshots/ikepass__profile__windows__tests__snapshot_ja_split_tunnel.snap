@@ -1,0 +1,97 @@
+---
+source: src/profile/windows.rs
+expression: text(&r)
+---
+# ikepass: IKEv2 VPN connection for the current Windows user.
+# Run in Windows PowerShell (not as administrator):
+#   powershell -ExecutionPolicy Bypass -File <this file>
+# This file contains the device password. Delete it after running it.
+$ErrorActionPreference = 'Stop'
+
+$name   = '社内 VPN'
+$server = 'vpn.example.com'
+$user   = 'alice+k7mq@vpn.example.com'
+$secret = 'abcd-efgh-jkmn-pqrs-tuvw-xyz2'
+$splitRoutes = @('192.0.2.0/24', '2001:db8::/32')
+
+$msgNotWindows = 'このスクリプトは Windows 10 / 11 の Windows PowerShell で実行してください。'
+$msgCreating   = '現在の利用者の VPN 接続を作っています...'
+$msgSaving     = 'パスワードを保存するため 1 回接続しています...'
+$msgSaved      = 'パスワードを保存しました。'
+$msgNotSaved   = '接続は作りましたが 接続に失敗したため パスワードを保存できていない可能性があります。この端末は承認済みですか。承認してからもう一度スクリプトを実行するか 最初の接続でパスワードを入れてください。'
+$msgDone       = '完了しました。このスクリプトのファイルを今すぐ削除してください。パスワードが入っています。'
+
+if (-not (Get-Command Add-VpnConnection -ErrorAction SilentlyContinue)) {
+    Write-Host $msgNotWindows -ForegroundColor Red
+    exit 1
+}
+
+# EAP-MSCHAPv2 without the Windows logon credentials.
+$eapXml = [xml]@'
+<EapHostConfig xmlns="http://www.microsoft.com/provisioning/EapHostConfig">
+  <EapMethod>
+    <Type xmlns="http://www.microsoft.com/provisioning/EapCommon">26</Type>
+    <VendorId xmlns="http://www.microsoft.com/provisioning/EapCommon">0</VendorId>
+    <VendorType xmlns="http://www.microsoft.com/provisioning/EapCommon">0</VendorType>
+    <AuthorId xmlns="http://www.microsoft.com/provisioning/EapCommon">0</AuthorId>
+  </EapMethod>
+  <Config xmlns="http://www.microsoft.com/provisioning/EapHostConfig">
+    <Eap xmlns="http://www.microsoft.com/provisioning/BaseEapConnectionPropertiesV1">
+      <Type>26</Type>
+      <EapType xmlns="http://www.microsoft.com/provisioning/MsChapV2ConnectionPropertiesV1">
+        <UseWinLogonCredentials>false</UseWinLogonCredentials>
+      </EapType>
+    </Eap>
+  </Config>
+</EapHostConfig>
+'@
+
+Write-Host $msgCreating
+# Re-running (or a renewed device) replaces the connection of the same name.
+if (Get-VpnConnection -Name $name -ErrorAction SilentlyContinue) {
+    rasdial $name /disconnect | Out-Null
+    Remove-VpnConnection -Name $name -Force
+}
+
+$split = $splitRoutes.Count -gt 0
+$params = @{
+    Name                 = $name
+    ServerAddress        = $server
+    TunnelType           = 'Ikev2'
+    AuthenticationMethod = 'Eap'
+    EapConfigXmlStream   = $eapXml
+    EncryptionLevel      = 'Required'
+    RememberCredential   = $true
+    SplitTunneling       = $split
+    Force                = $true
+}
+Add-VpnConnection @params
+
+# Design 7.1: replaces the Windows defaults (3DES, SHA-1, MODP-1024).
+$ipsec = @{
+    ConnectionName                   = $name
+    EncryptionMethod                 = 'AES256'
+    IntegrityCheckMethod             = 'SHA256'
+    DHGroup                          = 'Group14'
+    CipherTransformConstants         = 'GCMAES256'
+    AuthenticationTransformConstants = 'GCMAES256'
+    PfsGroup                         = 'ECP256'
+    Force                            = $true
+}
+Set-VpnConnectionIPsecConfiguration @ipsec
+foreach ($route in $splitRoutes) {
+    Add-VpnConnectionRoute -ConnectionName $name -DestinationPrefix $route
+}
+
+# Connect once so that Windows saves the password (RememberCredential).
+Write-Host $msgSaving
+rasdial $name $user $secret | Out-Null
+$saved = $LASTEXITCODE -eq 0
+rasdial $name /disconnect | Out-Null
+Remove-Variable secret
+if ($saved) {
+    Write-Host $msgSaved -ForegroundColor Green
+} else {
+    Write-Host $msgNotSaved -ForegroundColor Yellow
+}
+Write-Host $msgDone -ForegroundColor Yellow

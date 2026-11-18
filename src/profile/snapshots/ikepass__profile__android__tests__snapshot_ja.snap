@@ -1,0 +1,15 @@
+---
+source: src/profile/android.rs
+expression: "table(Locale::Ja)"
+---
+1. 名前 = Example VPN [Copy]
+2. タイプ = IKEv2/IPSec MSCHAPv2 [Select]
+   note: Android 13・14 は 古い種類 (PPTP・L2TP) を すでにその種類を使っている設定にだけ出します。Android 15 以降は IKEv2 の種類だけです。
+3. サーバー アドレス = vpn.example.com [Copy]
+   note: Android はサーバー アドレスでサーバーを確かめるので そのまま正確に入れてください。
+4. IPSec ID = alice+k7mq@vpn.example.com [Copy]
+5. IPSec CA 証明書 = （サーバーを確認しない） [KeepDefault]
+   note: IKEv2 ではこの選択は「Android に入っている認証局を使う」という意味です。サーバー証明書は検証されます (Let’s Encrypt などの公的な認証局が発行)。
+6. IPSecサーバー証明書 = （サーバーから受信） [KeepDefault]
+7. ユーザー名 = alice+k7mq@vpn.example.com [Copy]
+8. パスワード = abcd-efgh-jkmn-pqrs-tuvw-xyz2 [Secret]
