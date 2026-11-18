@@ -53,6 +53,14 @@ pub enum Command {
         #[command(subcommand)]
         command: AuditCommand,
     },
+    /// Data key rotation (docs/operations.md)
+    Keys {
+        #[command(subcommand)]
+        command: KeysCommand,
+    },
+    /// Exit 0 if the running server answers `/healthz` on the metrics listener (for container
+    /// HEALTHCHECK; distroless images have no curl)
+    Healthcheck,
     /// Print the version
     Version,
 }
@@ -90,6 +98,14 @@ pub enum TokenCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum KeysCommand {
+    /// Count stored values per key id
+    Status,
+    /// Re-seal every device secret that is not under crypto.primary
+    Rotate,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum AuditCommand {
     /// Check the hash chain and that every device and approval has the audit row that
     /// created it. Exit status 1 names the first bad row
@@ -122,6 +138,22 @@ pub fn run(cli: Cli) -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::GenSecret { count } => gen_secret(count),
+        Command::Healthcheck => healthcheck(&path, &env),
+        Command::Keys {
+            command: KeysCommand::Status,
+        } => with_storage(&path, &env, keys_status),
+        Command::Keys {
+            command: KeysCommand::Rotate,
+        } => {
+            let keyring = match config::load_raw(&path, &env).and_then(|c| config::load_keyring(&c, &env)) {
+                Ok(k) => k,
+                Err(e) => {
+                    eprintln!("{}: {e}", path.display());
+                    return ExitCode::from(EXIT_CONFIG);
+                }
+            };
+            with_storage(&path, &env, move |pool| keys_rotate(pool, keyring))
+        }
         Command::Config {
             command: ConfigCommand::Check,
         } => config_check(&path, &env),
@@ -145,6 +177,73 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Audit {
             command: AuditCommand::Export { since },
         } => with_storage(&path, &env, move |pool| audit_export(pool, since)),
+    }
+}
+
+async fn keys_status(pool: sqlx::SqlitePool) -> Result<ExitCode, anyhow::Error> {
+    println!("{:<18} {:<12} {:>8}", "TABLE", "KEY_ID", "ROWS");
+    for u in crate::keys::status(&pool).await? {
+        println!("{:<18} {:<12} {:>8}", u.table, u.key_id, u.rows);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn keys_rotate(
+    pool: sqlx::SqlitePool,
+    keyring: crate::crypto::Keyring,
+) -> Result<ExitCode, anyhow::Error> {
+    let n = crate::keys::reseal_devices(&pool, &keyring).await?;
+    eprintln!(
+        "re-sealed {n} device secret(s) under {}; check `ikepass keys status` before removing an old key",
+        keyring.primary_id()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Plain HTTP/1.1 GET of `/healthz` on `server.metrics_listen` (a wildcard address is reached
+/// through loopback).
+fn healthcheck(path: &Path, env: &EnvMap) -> ExitCode {
+    use std::io::{Read as _, Write as _};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let config = match config::load_raw(path, env) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return ExitCode::from(EXIT_CONFIG);
+        }
+    };
+    let mut addr = config.server.metrics_listen;
+    if addr.ip().is_unspecified() {
+        let lo = match addr.ip() {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        };
+        addr = SocketAddr::new(lo, addr.port());
+    }
+    let timeout = Duration::from_secs(3);
+    let result = (|| -> std::io::Result<String> {
+        let mut s = TcpStream::connect_timeout(&addr, timeout)?;
+        s.set_read_timeout(Some(timeout))?;
+        s.set_write_timeout(Some(timeout))?;
+        s.write_all(
+            format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )?;
+        let mut buf = Vec::new();
+        s.take(4096).read_to_end(&mut buf)?;
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    })();
+    match result {
+        Ok(r) if r.starts_with("HTTP/1.1 200") => ExitCode::SUCCESS,
+        Ok(r) => {
+            eprintln!("unhealthy: {}", r.lines().next().unwrap_or_default());
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("unhealthy: {addr}: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

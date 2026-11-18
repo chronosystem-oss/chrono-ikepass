@@ -116,7 +116,7 @@ fn required(env: &EnvMap, field: &str, name: &str, min_len: usize, r: &mut Repor
     }
 }
 
-fn load_keyring(c: &Config, env: &EnvMap, r: &mut Report) -> Option<Keyring> {
+pub(crate) fn load_keyring(c: &Config, env: &EnvMap, r: &mut Report) -> Option<Keyring> {
     let mut entries: Vec<(String, String)> = Vec::new();
     if let Some(path) = &c.crypto.key_file {
         match read_key_file(path, r) {

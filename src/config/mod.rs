@@ -106,6 +106,21 @@ pub fn load_raw(path: &Path, env: &EnvMap) -> Result<Config, ConfigError> {
     fig.extract_lossy().map_err(|e| ConfigError::Parse(Box::new(e)))
 }
 
+/// Loads only the data keys (for CLI tools that do not need the service's other secrets).
+pub fn load_keyring(config: &Config, env: &EnvMap) -> Result<Keyring, ConfigError> {
+    let mut report = validate::Report::default();
+    let keyring = secrets::load_keyring(config, env, &mut report);
+    match keyring {
+        Some(k) if report.errors.is_empty() => Ok(k),
+        _ => {
+            if report.errors.is_empty() {
+                report.errors.push("crypto: no key_file or keys_env".into());
+            }
+            Err(ConfigError::Invalid(report.errors))
+        }
+    }
+}
+
 /// Fully loaded configuration: validated, with secrets and keys resolved.
 #[derive(Debug)]
 pub struct Settings {

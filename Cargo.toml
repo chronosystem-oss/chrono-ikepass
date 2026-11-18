@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 description = "Per-device, time-limited IKEv2 VPN approval via OIDC, with FreeRADIUS rlm_rest integration"
-repository = ""
+repository = ""   # set at publication (OWNER)
 readme = "README.md"
 publish = false
 
@@ -14,9 +14,12 @@ name = "ikepass"
 path = "src/main.rs"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
+# Unwind (the default): a panic in one request ends that task only; tokio and hyper keep
+# serving. Aborting would turn one bad request into an outage until systemd restarts us.
+panic = "unwind"
 
 [dependencies]
 aes-gcm = "0.11.1"
@@ -72,3 +75,67 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["test-util", "io-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "0.5.3", features = ["util"] }
+
+# Packages: cargo deb --no-build --target <triple> / cargo generate-rpm --target <triple>
+# (the release workflow builds the static musl binaries first). The service is not enabled
+# on install: the configuration, keys and secrets have to be written first (docs/install.md).
+[package.metadata.deb]
+maintainer = "The ikepass Authors"
+copyright = "The ikepass Authors"
+license-file = ["LICENSE-MIT", "0"]
+extended-description = """\
+ikepass lets users approve a device for IKEv2 VPN access with their OIDC login. \
+FreeRADIUS asks ikepass over rlm_rest whether a device is approved; the VPN gateway \
+and the operating systems' built-in IKEv2 clients do the rest."""
+section = "net"
+priority = "optional"
+depends = ""
+recommends = "freeradius (>= 3.2.5), freeradius-rest"
+suggests = "strongswan-swanctl, charon-systemd"
+conf-files = ["/etc/ikepass/config.toml"]
+maintainer-scripts = "packaging/debian/"
+assets = [
+    ["target/release/ikepass", "usr/bin/", "755"],
+    ["examples/config.example.toml", "etc/ikepass/config.toml", "640"],
+    ["packaging/ikepass.service", "usr/lib/systemd/system/ikepass.service", "644"],
+    ["packaging/ikepass.sysusers", "usr/lib/sysusers.d/ikepass.conf", "644"],
+    ["contrib/freeradius/clients.conf", "usr/share/ikepass/contrib/freeradius/", "644"],
+    ["contrib/freeradius/mods-available/*", "usr/share/ikepass/contrib/freeradius/mods-available/", "644"],
+    ["contrib/freeradius/sites-available/*", "usr/share/ikepass/contrib/freeradius/sites-available/", "644"],
+    ["contrib/strongswan/*", "usr/share/ikepass/contrib/strongswan/", "644"],
+    ["contrib/prometheus/*", "usr/share/ikepass/contrib/prometheus/", "644"],
+    ["README.md", "usr/share/doc/ikepass/", "644"],
+    ["CHANGELOG.md", "usr/share/doc/ikepass/", "644"],
+    ["docs/install.md", "usr/share/doc/ikepass/", "644"],
+    ["docs/operations.md", "usr/share/doc/ikepass/", "644"],
+    ["LICENSE-APACHE", "usr/share/doc/ikepass/", "644"],
+    ["LICENSE-MIT", "usr/share/doc/ikepass/", "644"],
+]
+
+[package.metadata.generate-rpm]
+summary = "Per-device, time-limited IKEv2 VPN approval via OIDC"
+license = "MIT OR Apache-2.0"
+url = "https://github.com/OWNER/ikepass"
+post_install_script = "packaging/rpm/post.sh"
+pre_uninstall_script = "packaging/rpm/preun.sh"
+post_uninstall_script = "packaging/rpm/postun.sh"
+assets = [
+    { source = "target/release/ikepass", dest = "/usr/bin/ikepass", mode = "755" },
+    { source = "examples/config.example.toml", dest = "/etc/ikepass/config.toml", mode = "640", config = "noreplace" },
+    { source = "packaging/ikepass.service", dest = "/usr/lib/systemd/system/ikepass.service", mode = "644" },
+    { source = "packaging/ikepass.sysusers", dest = "/usr/lib/sysusers.d/ikepass.conf", mode = "644" },
+    { source = "contrib/freeradius/clients.conf", dest = "/usr/share/ikepass/contrib/freeradius/clients.conf", mode = "644" },
+    { source = "contrib/freeradius/mods-available/*", dest = "/usr/share/ikepass/contrib/freeradius/mods-available/", mode = "644" },
+    { source = "contrib/freeradius/sites-available/*", dest = "/usr/share/ikepass/contrib/freeradius/sites-available/", mode = "644" },
+    { source = "contrib/strongswan/*", dest = "/usr/share/ikepass/contrib/strongswan/", mode = "644" },
+    { source = "contrib/prometheus/*", dest = "/usr/share/ikepass/contrib/prometheus/", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/ikepass/README.md", mode = "644", doc = true },
+    { source = "CHANGELOG.md", dest = "/usr/share/doc/ikepass/CHANGELOG.md", mode = "644", doc = true },
+    { source = "docs/install.md", dest = "/usr/share/doc/ikepass/install.md", mode = "644", doc = true },
+    { source = "docs/operations.md", dest = "/usr/share/doc/ikepass/operations.md", mode = "644", doc = true },
+    { source = "LICENSE-APACHE", dest = "/usr/share/licenses/ikepass/LICENSE-APACHE", mode = "644", doc = true },
+    { source = "LICENSE-MIT", dest = "/usr/share/licenses/ikepass/LICENSE-MIT", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+systemd = "*"

@@ -14,6 +14,7 @@ pub mod devices;
 pub mod domain;
 pub mod http;
 pub mod i18n;
+pub mod keys;
 pub mod notify;
 pub mod oidc;
 pub mod outbox;

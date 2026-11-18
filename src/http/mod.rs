@@ -116,7 +116,10 @@ pub fn internal_router(state: AppState) -> Router {
 }
 
 pub fn metrics_router(state: AppState) -> Router {
-    let r = Router::new().route("/metrics", get(metrics)).with_state(state);
+    let r = Router::new()
+        .route("/metrics", get(metrics))
+        .route("/healthz", get(public::healthz))
+        .with_state(state);
     with_common_layers(r, Listener::Metrics)
 }
 

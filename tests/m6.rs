@@ -209,3 +209,106 @@ async fn cookie_attributes() {
         assert!(seen.iter().any(|s| s == name), "{name} not set: {seen:?}");
     }
 }
+
+fn cli(app: &App, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_ikepass"))
+        .arg("--config")
+        .arg(app.config_path())
+        .args(args)
+        .env_remove("IKEPASS_RADIUS_TOKEN")
+        .output()
+        .unwrap()
+}
+
+/// Key rotation: add k2, make it primary, `keys rotate` re-seals every device secret under
+/// k2 (one audit row), after which k1 can be removed. Without k1 the rotation fails and
+/// changes nothing.
+#[tokio::test]
+async fn keys_rotate_reseals_device_secrets() {
+    use ikepass::crypto::{Keyring, Sealed, encode_key, nonce_from_slice};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (idp, mut app) = setup_with("").await;
+    app.login_for_issue(&idp, "alice").await;
+    for label in ["phone", "laptop"] {
+        assert_eq!(app.issue(label, "ios").await.status, StatusCode::SEE_OTHER);
+    }
+    let pool = app.state.pool.clone();
+    let k1 = encode_key(&[9u8; 32]);
+    let k2 = encode_key(&[8u8; 32]);
+    let dir = app.config_path().parent().unwrap().to_owned();
+    let write_keys = |body: String| {
+        let p = dir.join("keys.toml");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o400)).unwrap();
+    };
+    let cfg = std::fs::read_to_string(app.config_path()).unwrap();
+    std::fs::write(
+        app.config_path(),
+        cfg.replace("primary = \"k1\"", "primary = \"k2\""),
+    )
+    .unwrap();
+
+    // k2 only: the k1 values cannot be opened, nothing changes.
+    write_keys(format!("k2 = \"{k2}\"\n"));
+    let out = cli(&app, &["keys", "rotate"]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE key_id = 'k1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 2);
+
+    write_keys(format!("k1 = \"{k1}\"\nk2 = \"{k2}\"\n"));
+    let out = cli(&app, &["keys", "rotate"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("re-sealed 2 device secret(s) under k2"));
+    let out = cli(&app, &["keys", "status"]);
+    let status = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        status
+            .lines()
+            .any(|l| l.split_whitespace().collect::<Vec<_>>() == ["devices", "k2", "2"]),
+        "{status}"
+    );
+    assert!(
+        !status
+            .lines()
+            .any(|l| l.starts_with("devices") && l.contains("k1")),
+        "{status}"
+    );
+
+    // Opens with k2 alone.
+    let only_k2 = Keyring::from_encoded("k2", [("k2", k2.as_str())]).unwrap();
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(uuid::Uuid, String, Vec<u8>, Vec<u8>, String)> =
+        sqlx::query_as("SELECT id, login_name, nt_hash_ct, nt_hash_nonce, key_id FROM devices")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    for (id, login, ct, nonce, key_id) in rows {
+        let sealed = Sealed {
+            ciphertext: ct,
+            nonce: nonce_from_slice(&nonce).unwrap(),
+            key_id,
+        };
+        assert_eq!(only_k2.open(id, &login, &sealed).unwrap().len(), 16);
+    }
+
+    // Idempotent, one audit row, chain intact.
+    let out = cli(&app, &["keys", "rotate"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("re-sealed 0"));
+    let audits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action = 'keys.reseal'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(audits, 1);
+    let out = cli(&app, &["audit", "verify"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
