@@ -729,6 +729,7 @@ RFC 9457 (problem+json)。UI では同じコードを翻訳文で表示する。
 | E_INTERNAL | 500 | 内部エラー (相関 ID を表示) |
 | E_SESSION_NOT_FOUND | 404 | 管理画面の切断でセッションが無いか終わっている (M5) |
 | E_ACCOUNT_NOT_ALLOWED | 403 | `allowed_email_domains` / `required_claims` でログインを拒否 (S-7) |
+| E_NOT_FOUND | 404 | 無い経路。前は本文の無い 404 だった |
 
 ### 4.6 レート制限
 

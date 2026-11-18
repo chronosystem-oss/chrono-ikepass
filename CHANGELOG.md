@@ -8,6 +8,10 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- The browser e2e no longer runs into 30 s page timeouts: the test nginx used Docker Desktop's
+  IPv6 host address too (ikepass listens on IPv4), and opened a connection per request through
+  Docker Desktop's host proxy, which now and then left one unanswered; it keeps connections
+  alive and retries a connect that went unanswered
 - Device issuance from Safari and Chrome was refused with 403 `E_CSRF`: the page templates still
   set `<meta name="referrer" content="no-referrer">`, so browsers sent `Origin: null` on form
   posts. The meta tag is gone, and `Origin: null` is accepted together with
@@ -27,6 +31,11 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- `scripts/e2e-browser.sh` covers every user and admin page in WebKit and Chromium: 26 scenarios
+  of normal and error paths (each error page checked for status, code and Japanese text, and the
+  database for what did or did not change) under two configs, a scenario x engine table, and
+  `target/e2e-browser.pass` with `scripts/e2e-stamp.sh`'s hash of the UI files after a full pass
+- An error page for unknown paths (404 `E_NOT_FOUND`) instead of an empty response
 - Notices after every action at the top of the resulting page (`?notice=` with known codes only,
   shown as catalogue text with `role="status"`): approved, approval cancelled, renamed, revoked,
   all revoked, signed in again (press the button again), admin allow / reject / revoke /
