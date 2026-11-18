@@ -266,6 +266,7 @@ admin-own-devices = My devices
 admin-search = Search
 admin-any = Any
 admin-filter = Filter
+admin-filters-toggle = Filters
 admin-no-results = Nothing found.
 admin-next-page = Next page
 admin-older = Older entries

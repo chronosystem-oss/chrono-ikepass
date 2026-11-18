@@ -266,6 +266,7 @@ admin-own-devices = 自分の端末
 admin-search = 検索
 admin-any = すべて
 admin-filter = 絞り込む
+admin-filters-toggle = 絞り込み
 admin-no-results = 見つかりません。
 admin-next-page = 次のページ
 admin-older = 古い記録

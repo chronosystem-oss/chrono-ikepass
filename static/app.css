@@ -306,3 +306,20 @@ pre.policy { overflow-x: auto; padding: 1rem; border: 1px solid var(--border); b
 @media print {
   .topbar, .actions, form { display: none; }
 }
+
+/* Audit filters: folded on phones (UI-4); always open on wider screens where the browser can style the details body. */
+details.filter-panel { margin: 0 0 0.75rem; }
+details.filter-panel > summary { list-style: none; cursor: pointer; width: 100%; justify-content: space-between; }
+details.filter-panel > summary::-webkit-details-marker { display: none; }
+details.filter-panel > summary::after { content: "\25BE"; margin-left: 0.5rem; }
+details.filter-panel[open] > summary::after { content: "\25B4"; }
+details.filter-panel[open] > summary { margin-bottom: 0.75rem; }
+p.filter-csv { margin: 0 0 1rem; }
+@media (min-width: 640px) {
+  @supports selector(::details-content) {
+    details.filter-panel > summary { display: none; }
+    details.filter-panel::details-content { content-visibility: visible; display: contents; }
+  }
+  details.filter-panel > summary { width: auto; }
+}
+

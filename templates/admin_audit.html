@@ -3,6 +3,8 @@
 {% block content %}
 {% include "admin_nav.html" %}
 <div class="page-header"><h1>{{ t.get("admin-audit") }}</h1></div>
+<details class="filter-panel"{% if !f.action.is_empty() || !f.actor.is_empty() || !f.target.is_empty() || !f.result.is_empty() %} open{% endif %}>
+<summary class="btn btn-outline">{{ t.get("admin-filters-toggle") }}</summary>
 <form method="get" action="/admin/audit" class="filters">
 <label>{{ t.get("admin-col-action") }} <input name="action" value="{{ f.action }}" maxlength="64" placeholder="device."></label>
 <label>{{ t.get("admin-col-actor") }} <input name="actor" value="{{ f.actor }}" maxlength="64"></label>
@@ -15,9 +17,10 @@
 </select></label>
 <label class="half">{{ t.get("admin-from") }} <input name="from" type="date" value="{{ f.from }}"></label>
 <label class="half">{{ t.get("admin-to") }} <input name="to" type="date" value="{{ f.to }}"></label>
-<div class="filter-actions"><button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button>
-<a class="btn btn-ghost" href="{{ csv_link }}">{{ t.get("admin-csv") }}</a></div>
+<div class="filter-actions"><button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button></div>
 </form>
+</details>
+<p class="filter-csv"><a class="btn btn-ghost" href="{{ csv_link }}">{{ t.get("admin-csv") }}</a></p>
 {% if rows.is_empty() %}
 <p>{{ t.get("admin-no-results") }}</p>
 {% else %}
