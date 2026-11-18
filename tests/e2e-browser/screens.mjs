@@ -39,6 +39,9 @@ const shots = [];
 async function shoot(page, label) {
   for (const scheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: scheme });
+    // <picture> swaps to logo-dark asynchronously; wait until the new image has loaded.
+    await page.waitForTimeout(200);
+    await page.waitForFunction(() => [...document.images].every((i) => i.complete && i.naturalWidth > 0));
     const file = join(outDir, `${size}-${name}-${label}-${scheme}.png`);
     await page.screenshot({ path: file, fullPage: true });
     shots.push(file);
