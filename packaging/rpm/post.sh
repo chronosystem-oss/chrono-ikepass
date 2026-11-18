@@ -1,0 +1,9 @@
+systemd-sysusers /usr/lib/sysusers.d/ikepass.conf || :
+chgrp ikepass /etc/ikepass /etc/ikepass/config.toml || :
+chmod 0750 /etc/ikepass || :
+chmod 0640 /etc/ikepass/config.toml || :
+install -d -m 0700 -o ikepass -g ikepass /var/lib/ikepass || :
+systemctl daemon-reload >/dev/null 2>&1 || :
+if [ "$1" -ge 2 ]; then
+    systemctl try-restart ikepass >/dev/null 2>&1 || :
+fi

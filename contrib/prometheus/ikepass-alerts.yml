@@ -1,0 +1,98 @@
+# Example Prometheus alerting rules for ikepass (docs/operations.md).
+# Load with `rule_files: [ikepass-alerts.yml]`. Thresholds are starting points: tune them
+# to your traffic. Labels: job="ikepass" is assumed; adjust the selectors to your scrape config.
+groups:
+  - name: ikepass
+    rules:
+      - alert: IkepassDown
+        expr: up{job="ikepass"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "ikepass is not answering /metrics"
+          description: "FreeRADIUS rejects every VPN login while ikepass is down (fail-closed)."
+
+      - alert: IkepassNotReady
+        expr: ikepass_ready{job="ikepass"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "ikepass readiness check fails"
+          description: "Database, keyring or OIDC discovery is failing; the internal API answers 503 and VPN logins are rejected. Check GET /readyz."
+
+      - alert: IkepassSchedulerFailing
+        expr: increase(ikepass_scheduler_runs_total{result="error"}[15m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "ikepass scheduler passes are failing"
+          description: "Expiry, disconnects after expiry and retention are not running. See the service log."
+
+      - alert: IkepassSchedulerStalled
+        expr: increase(ikepass_scheduler_runs_total{result="ok"}[10m]) == 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "ikepass scheduler has not completed a pass for 10 minutes"
+
+      - alert: IkepassDaeFailures
+        expr: increase(ikepass_dae_total{result=~"timeout|error"}[30m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Disconnect-Requests to the VPN gateway are failing"
+          description: "Revoked or expired devices may stay connected until Session-Timeout. Check [[nas]] dae_address / secret and the gateway's DAE listener."
+
+      - alert: IkepassDaeNaks
+        expr: increase(ikepass_dae_total{result="nak"}[1h]) > 5
+        labels: {severity: info}
+        annotations:
+          summary: "The VPN gateway NAKs many Disconnect-Requests"
+          description: "Usually sessions already gone (Error-Cause 503). Many NAKs can mean missing accounting Stop records."
+
+      - alert: IkepassRejectSpike
+        expr: sum(increase(ikepass_radius_rejects_total[10m])) > 50
+        labels: {severity: warning}
+        annotations:
+          summary: "Many VPN Access-Rejects in 10 minutes"
+          description: "Look at ikepass_radius_rejects_total by reason and the radius.reject audit rows (password guessing, a misconfigured client, an expired approval wave)."
+
+      - alert: IkepassReauthLoop
+        expr: increase(ikepass_radius_rejects_total{reason="reauth_loop"}[30m]) > 0
+        labels: {severity: info}
+        annotations:
+          summary: "A client is reconnecting in a tight loop"
+
+      - alert: IkepassNotificationsDropped
+        expr: increase(ikepass_notify_dropped_total[1h]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "ikepass gave up delivering notifications"
+          description: "See the notify.give_up audit rows. Check SMTP / webhook reachability and credentials."
+
+      - alert: IkepassAuditExportFailing
+        expr: increase(ikepass_audit_export_total{result="error"}[15m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "The audit JSON Lines export cannot write"
+          description: "Rows stay in the database and are exported once the sink works again."
+
+      - alert: IkepassMismatchFlags
+        expr: increase(ikepass_flags_total[1h]) > 0
+        labels: {severity: info}
+        annotations:
+          summary: "A VPN session came from a different country or ASN than its approval"
+          description: "Not blocked. Review the flag.raise audit rows; revoke the device if unexpected."
+
+      - alert: IkepassGeoNotLoaded
+        expr: ikepass_geo_loaded == 0
+        for: 1h
+        labels: {severity: info}
+        annotations:
+          summary: "GeoIP databases are not loaded (mismatch flags are off)"
+          description: "Ignore if [geo] is disabled on purpose."
+
+      - alert: IkepassApiAuthFailures
+        expr: increase(ikepass_api_requests_total{result=~"unauthorized|forbidden"}[15m]) > 20
+        labels: {severity: warning}
+        annotations:
+          summary: "Many rejected admin API requests"
+          description: "A revoked or expired token still in use, or token guessing."

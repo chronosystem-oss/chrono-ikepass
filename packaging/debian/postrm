@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+# The database (/var/lib/ikepass) and the keys (/etc/ikepass) are never removed
+# automatically, not even on purge: losing the keyring makes every stored device
+# secret unreadable.
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null || true
+fi
+
+exit 0

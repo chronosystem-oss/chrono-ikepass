@@ -1,0 +1,2 @@
+# systemd-sysusers(8): the service account for ikepass.
+u ikepass - "ikepass" /var/lib/ikepass /usr/sbin/nologin

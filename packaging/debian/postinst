@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    if command -v systemd-sysusers >/dev/null 2>&1; then
+        systemd-sysusers /usr/lib/sysusers.d/ikepass.conf
+    elif ! getent passwd ikepass >/dev/null; then
+        adduser --system --group --home /var/lib/ikepass --no-create-home \
+            --shell /usr/sbin/nologin ikepass
+    fi
+    install -d -m 0750 -o root -g ikepass /etc/ikepass
+    chgrp ikepass /etc/ikepass/config.toml
+    chmod 0640 /etc/ikepass/config.toml
+    install -d -m 0700 -o ikepass -g ikepass /var/lib/ikepass
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null || true
+        # Not enabled automatically: edit /etc/ikepass/config.toml and create
+        # /etc/ikepass/env and /etc/ikepass/keys.toml first (docs/install.md).
+        if systemctl is-active --quiet ikepass; then
+            systemctl try-restart ikepass || true
+        fi
+    fi
+fi
+
+exit 0

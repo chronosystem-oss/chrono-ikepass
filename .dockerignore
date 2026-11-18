@@ -1,3 +1,7 @@
 target
 .git
 *.db*
+/config.toml
+/keys.toml
+/env
+.env

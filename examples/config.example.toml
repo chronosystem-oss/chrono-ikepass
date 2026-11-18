@@ -144,6 +144,11 @@ approvals_days = 400
 interval_secs = 60               # 1..=3600
 expiry_grace_secs = 120          # DAE this long after an approval / credential ended (0..=3600)
 
+[session]
+absolute_secs = 28800            # browser sign-in lifetime (8 h)
+admin_absolute_secs = 3600       # admins: group membership is re-read at the next sign-in (S-6)
+idle_secs = 3600                 # ends after this long without a request
+
 [log]
 format = "text"                  # text | json
 level = "info"                   # RUST_LOG overrides
