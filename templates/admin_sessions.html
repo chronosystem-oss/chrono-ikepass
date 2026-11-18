@@ -5,12 +5,12 @@
 <div class="page-header"><h1>{{ t.get("admin-sessions") }}</h1></div>
 <form method="get" action="/admin/sessions" class="filters">
 <label>{{ t.get("admin-search") }} <input name="q" value="{{ q }}" maxlength="100"></label>
-<button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button>
+<div class="filter-actions"><button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button></div>
 </form>
 {% if sessions.is_empty() %}
 <p>{{ t.get("admin-no-sessions") }}</p>
 {% else %}
-<div class="table-wrap"><table class="admin">
+<div class="table-wrap wide-only"><table class="admin">
 <thead><tr><th>{{ t.get("admin-col-user") }}</th><th>{{ t.get("col-login") }}</th><th>{{ t.get("admin-col-nas") }}</th><th>{{ t.get("admin-col-address") }}</th><th>{{ t.get("admin-col-started") }}</th><th>{{ t.get("admin-col-flags") }}</th><th></th></tr></thead>
 <tbody>
 {% for s in sessions %}
@@ -19,13 +19,28 @@
 <td><code>{{ s.login_name }}</code></td>
 <td>{{ s.nas }}</td>
 <td>{{ s.framed_ip }}<br><small class="muted">{{ s.calling_station }}</small></td>
-<td>{{ s.started }}</td>
+<td class="nowrap">{{ s.started }}</td>
 <td>{{ s.flags }}</td>
 <td>{% if s.disconnecting %}{{ t.get("admin-disconnecting") }}{% else %}<form method="post" action="/admin/sessions/{{ s.id }}/disconnect" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn btn-destructive btn-sm">{{ t.get("admin-disconnect") }}</button></form>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>
 </table></div>
+<ul class="rowcards narrow-only">
+{% for s in sessions %}
+<li class="card rowcard">
+<div class="rowcard-head"><strong class="title">{{ s.user }}</strong> <span class="muted small">{{ s.label }}</span></div>
+<dl class="facts">
+<dt>{{ t.get("col-login") }}</dt><dd><code>{{ s.login_name }}</code></dd>
+<dt>{{ t.get("admin-col-nas") }}</dt><dd>{{ s.nas }}</dd>
+<dt>{{ t.get("admin-col-address") }}</dt><dd>{{ s.framed_ip }}{% if !s.calling_station.is_empty() %}<br><small class="muted">{{ s.calling_station }}</small>{% endif %}</dd>
+<dt>{{ t.get("admin-col-started") }}</dt><dd>{{ s.started }}</dd>
+{% if !s.flags.is_empty() %}<dt>{{ t.get("admin-col-flags") }}</dt><dd>{{ s.flags }}</dd>{% endif %}
+</dl>
+<div class="rowcard-actions">{% if s.disconnecting %}<span class="badge badge-wait">{{ t.get("admin-disconnecting") }}</span>{% else %}<form method="post" action="/admin/sessions/{{ s.id }}/disconnect"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn btn-destructive">{{ t.get("admin-disconnect") }}</button></form>{% endif %}</div>
+</li>
+{% endfor %}
+</ul>
 {% endif %}
 <p class="muted">{{ t.get("admin-disconnect-hint") }}</p>
 {% endblock %}

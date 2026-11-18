@@ -9,24 +9,24 @@
 <option value="">{{ t.get("admin-any") }}</option>
 {% for (value, label, selected) in statuses %}<option value="{{ value }}"{% if *selected %} selected{% endif %}>{{ label }}</option>
 {% endfor %}</select></label>
-<button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button>
+<div class="filter-actions"><button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button></div>
 </form>
 {% if pending > 0 %}<p class="alert">{{ pending_note }}</p>{% endif %}
 {% if devices.is_empty() %}
 <p>{{ t.get("admin-no-results") }}</p>
 {% else %}
-<div class="table-wrap"><table class="admin">
+<div class="table-wrap wide-only"><table class="admin">
 <thead><tr><th>{{ t.get("admin-col-user") }}</th><th>{{ t.get("col-name") }}</th><th>{{ t.get("col-status") }}</th><th>{{ t.get("col-login") }}</th><th>{{ t.get("col-approval") }}</th><th>{{ t.get("admin-col-last-connect") }}</th><th>{{ t.get("col-expires") }}</th><th></th></tr></thead>
 <tbody>
 {% for d in devices %}
 <tr>
 <td>{{ d.user }}{% if let Some(e) = d.email %}<br><small class="muted">{{ e }}</small>{% endif %}</td>
 <td>{{ d.label }}<br><small class="muted">{{ d.os }}</small></td>
-<td>{{ d.status }}{% if let Some(r) = d.revoked %}<br><small class="muted">{{ r }}</small>{% endif %}{% if d.sessions > 0 %}<br><small>{{ d.sessions_label }}</small>{% endif %}</td>
+<td><span class="badge badge-{{ d.tone }}">{{ d.status }}</span>{% if let Some(r) = d.revoked %}<br><small class="muted">{{ r }}</small>{% endif %}{% if d.sessions > 0 %}<br><small class="nowrap">{{ d.sessions_label }}</small>{% endif %}</td>
 <td><code>{{ d.login_name }}</code></td>
-<td>{{ d.approval }}</td>
-<td>{{ d.last_connect }}</td>
-<td>{{ d.expires }}</td>
+<td class="nowrap">{{ d.approval }}</td>
+<td class="nowrap">{{ d.last_connect }}</td>
+<td class="nowrap">{{ d.expires }}</td>
 <td>
 {% if d.pending %}
 <form method="post" action="/admin/devices/{{ d.id }}/allow" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn btn-primary btn-sm">{{ t.get("admin-allow") }}</button></form>
@@ -40,7 +40,32 @@
 {% endfor %}
 </tbody>
 </table></div>
+<ul class="rowcards narrow-only">
+{% for d in devices %}
+<li class="card rowcard">
+<div class="rowcard-head"><strong class="title">{{ d.label }}</strong> <span class="badge badge-{{ d.tone }}">{{ d.status }}</span></div>
+<p class="what muted small">{{ d.os }}{% if d.sessions > 0 %} &middot; {{ d.sessions_label }}{% endif %}</p>
+<dl class="facts">
+<dt>{{ t.get("admin-col-user") }}</dt><dd>{{ d.user }}{% if let Some(e) = d.email %}<br><small class="muted">{{ e }}</small>{% endif %}</dd>
+<dt>{{ t.get("col-login") }}</dt><dd><code>{{ d.login_name }}</code></dd>
+<dt>{{ t.get("col-approval") }}</dt><dd>{{ d.approval }}</dd>
+<dt>{{ t.get("admin-col-last-connect") }}</dt><dd>{{ d.last_connect }}</dd>
+<dt>{{ t.get("col-expires") }}</dt><dd>{{ d.expires }}</dd>
+{% if let Some(r) = d.revoked %}<dt>{{ t.get("admin-revoked") }}</dt><dd>{{ r }}</dd>{% endif %}
+</dl>
+<div class="rowcard-actions">
+{% if d.pending %}
+<form method="post" action="/admin/devices/{{ d.id }}/allow"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn btn-primary">{{ t.get("admin-allow") }}</button></form>
+<form method="post" action="/admin/devices/{{ d.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn btn-destructive">{{ t.get("admin-reject") }}</button></form>
+{% else if d.live %}
+<form method="post" action="/admin/devices/{{ d.id }}/revoke"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="btn btn-destructive">{{ t.get("revoke") }}</button></form>
 {% endif %}
-{% if let Some(next) = next_page %}<p><a href="{{ next }}">{{ t.get("admin-next-page") }}</a></p>{% endif %}
+<a class="btn btn-outline" href="/admin/audit?target={{ d.id }}">{{ t.get("admin-history") }}</a>
+</div>
+</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if let Some(next) = next_page %}<p class="pager"><a class="btn btn-outline" href="{{ next }}">{{ t.get("admin-next-page") }}</a></p>{% endif %}
 <p class="muted">{{ t.get("admin-revoke-hint") }}</p>
 {% endblock %}

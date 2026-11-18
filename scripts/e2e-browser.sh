@@ -12,7 +12,9 @@
 # Screenshots (light and dark; webkit at 390x844, chromium at 1280x800) land in
 # target/e2e-screens/<theme>/: "default" (no theme) and the theme directory
 # IKEPASS_E2E_THEME_DIR (examples/theme by default) named IKEPASS_E2E_THEME_NAME ("sample"),
-# with IKEPASS_E2E_PRODUCT_NAME as [ui] product_name. IKEPASS_E2E_LOCALE picks the language.
+# with IKEPASS_E2E_PRODUCT_NAME as [ui] product_name. IKEPASS_E2E_LOCALE picks the language,
+# IKEPASS_E2E_TIME_ZONE the [ui] time_zone (UTC by default). The user pages are followed by the
+# admin pages, with RADIUS accepts, refusals and sessions sent to the internal listener first.
 #
 # Needs Docker, Node 20+ and DNS for *.localtest.me (127.0.0.1). Results, the nginx access
 # log and the ikepass log end up in target/e2e-browser/.
@@ -31,6 +33,8 @@ screens_root="${IKEPASS_E2E_SCREENS_DIR:-$root/target/e2e-screens}"
 theme_dir="${IKEPASS_E2E_THEME_DIR:-$root/examples/theme}"
 theme_name="${IKEPASS_E2E_THEME_NAME:-sample}"
 product_name="${IKEPASS_E2E_PRODUCT_NAME:-Example VPN}"
+time_zone="${IKEPASS_E2E_TIME_ZONE:-UTC}"
+radius_token="e2e-radius-token-0123456789abcdef-0123456789"
 browsers=("$@")
 [[ ${#browsers[@]} -gt 0 ]] || browsers=(webkit chromium)
 
@@ -133,7 +137,7 @@ start_ikepass() {
         wait "$app_pid" 2>/dev/null || true
     fi
     IKEPASS_KEYS="$keys" \
-    IKEPASS_RADIUS_TOKEN="e2e-radius-token-0123456789abcdef-0123456789" \
+    IKEPASS_RADIUS_TOKEN="$radius_token" \
     IKEPASS_DAE_SECRET_GW1="e2e-dae-secret-0123456789" \
     IKEPASS_OIDC_CLIENT_SECRET="$client_secret" \
     RUST_LOG="${RUST_LOG:-info}" \
@@ -186,10 +190,13 @@ if [[ -z "${IKEPASS_E2E_SCREENS_ONLY:-}" ]]; then
 fi
 
 if [[ "${IKEPASS_E2E_SCREENS:-1}" != 0 ]]; then
+    cp "$work/config.toml" "$work/config-default.toml"
+    printf '\n[ui]\ntime_zone = "%s"\n' "$time_zone" >>"$work/config-default.toml"
     cp "$work/config.toml" "$work/config-themed.toml"
-    printf '\n[ui]\ntheme_dir = "%s"\nproduct_name = "%s"\n' "$theme_dir" "$product_name" >>"$work/config-themed.toml"
+    printf '\n[ui]\ntheme_dir = "%s"\nproduct_name = "%s"\ntime_zone = "%s"\n' \
+        "$theme_dir" "$product_name" "$time_zone" >>"$work/config-themed.toml"
     for theme in default "$theme_name"; do
-        config="$work/config.toml"
+        config="$work/config-default.toml"
         [[ "$theme" == default ]] || config="$work/config-themed.toml"
         rm -rf "${screens_root:?}/$theme"
         for b in "${browsers[@]}"; do
@@ -198,6 +205,7 @@ if [[ "${IKEPASS_E2E_SCREENS:-1}" != 0 ]]; then
             wait_ready
             (cd "$e2e" && E2E_BASE_URL="$public_url" E2E_IDP_ORIGIN="https://idp.localtest.me:$idp_port" \
                 E2E_LOCALE="${IKEPASS_E2E_LOCALE:-en}" \
+                E2E_INTERNAL_URL="http://127.0.0.1:$((app_port + 1))" E2E_RADIUS_TOKEN="$radius_token" \
                 node screens.mjs "$screens_root/$theme" "$b" "shot-$theme-$b-$RANDOM") || status=1
         done
     done

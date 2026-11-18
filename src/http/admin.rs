@@ -110,6 +110,8 @@ pub(super) struct DeviceView {
     live: bool,
     sessions: i64,
     sessions_label: String,
+    /// Badge style of the status: `ok`, `wait` or `off`.
+    tone: &'static str,
 }
 
 #[derive(Template)]
@@ -161,6 +163,11 @@ pub(super) async fn devices(
         .take(PAGE as usize)
         .map(|d| DeviceView {
             pending: d.status == "pending_admin",
+            tone: match d.status.as_str() {
+                "active" => "ok",
+                "pending_admin" => "wait",
+                _ => "off",
+            },
             live: d.status == "active" || d.status == "pending_admin",
             status: t.status(&d.status).to_owned(),
             revoked: d.revoked_at.map(|at| {
@@ -419,7 +426,7 @@ impl AuditQuery {
         self.action = short(self.action.trim(), 64);
         self.actor = short(self.actor.trim(), 64);
         self.target = short(self.target.trim(), 64);
-        if self.result != "ok" && self.result != "fail" {
+        if !["ok", "fail", "reject"].contains(&self.result.as_str()) {
             self.result.clear();
         }
         if zone.day_start_ms(&self.from).is_none() {
@@ -470,11 +477,86 @@ pub(super) struct AuditView {
     seq: i64,
     ts: String,
     action: String,
-    result: String,
+    /// The action in words, when the locale has it (`audit-action-radius-reject`).
+    action_label: Option<String>,
+    result_label: String,
+    /// Badge style: `ok`, `fail` or `wait` (reject).
+    tone: &'static str,
     actor: String,
     target: String,
     ip: String,
     details: String,
+    /// Indented details for the collapsed block on the phone cards.
+    details_pretty: String,
+    /// Label, value, monospace: the details worth reading without opening the JSON.
+    facts: Vec<(String, String, bool)>,
+}
+
+/// Details shown as label / value on the phone cards, in this order.
+const AUDIT_FACTS: [(&str, &str, bool); 6] = [
+    ("login_name", "col-login", true),
+    ("reason", "audit-reason", true),
+    ("nas", "admin-col-nas", false),
+    ("calling_station", "audit-client", false),
+    ("class", "audit-class", true),
+    ("label", "col-name", false),
+];
+
+impl AuditView {
+    fn new(t: &Ui, zone: &DisplayZone, r: audit::Row) -> Self {
+        let parsed: Value = serde_json::from_str(&r.details).unwrap_or(Value::Null);
+        let actor = match r.actor_id {
+            Some(id) => format!("{} {id}", r.actor_type),
+            None => r.actor_type,
+        };
+        let target = r.target.unwrap_or_default();
+        let ip = r.ip.unwrap_or_default();
+        let mut facts: Vec<(String, String, bool)> = AUDIT_FACTS
+            .iter()
+            .filter_map(|(key, label, mono)| {
+                let v = match parsed.get(key)? {
+                    Value::String(s) if !s.is_empty() => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => return None,
+                };
+                Some((t.get(label).to_owned(), v, *mono))
+            })
+            .collect();
+        if !target.is_empty() {
+            facts.insert(
+                1.min(facts.len()),
+                (t.get("audit-device").to_owned(), target.clone(), true),
+            );
+        }
+        if !ip.is_empty() {
+            facts.push((t.get("admin-col-ip").to_owned(), ip.clone(), false));
+        }
+        facts.push((t.get("admin-col-actor").to_owned(), actor.clone(), false));
+        let label_id = format!("audit-action-{}", r.action.replace('.', "-"));
+        let result_id = format!("audit-result-{}", r.result);
+        Self {
+            seq: r.seq,
+            ts: zone.format_ms(r.ts),
+            action_label: t.has(&label_id).then(|| t.get(&label_id).to_owned()),
+            result_label: if t.has(&result_id) {
+                t.get(&result_id).to_owned()
+            } else {
+                r.result.clone()
+            },
+            tone: match r.result.as_str() {
+                "ok" => "ok",
+                "reject" => "wait",
+                _ => "fail",
+            },
+            action: r.action,
+            actor,
+            target,
+            ip,
+            details_pretty: serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| r.details.clone()),
+            details: r.details,
+            facts,
+        }
+    }
 }
 
 #[derive(Template)]
@@ -509,19 +591,7 @@ pub(super) async fn audit_page(
     let views = rows
         .into_iter()
         .take(AUDIT_PAGE as usize)
-        .map(|r| AuditView {
-            seq: r.seq,
-            ts: zone.format_ms(r.ts),
-            action: r.action,
-            result: r.result,
-            actor: match r.actor_id {
-                Some(id) => format!("{} {id}", r.actor_type),
-                None => r.actor_type,
-            },
-            target: r.target.unwrap_or_default(),
-            ip: r.ip.unwrap_or_default(),
-            details: r.details,
-        })
+        .map(|r| AuditView::new(t, zone, r))
         .collect();
     let csv_link = format!("/admin/audit.csv?{}", q.query_string());
     render(
@@ -691,6 +761,39 @@ mod tests {
         );
         assert_eq!(csv_cell("{\"a\":1}"), "\"{\"\"a\"\":1}\"");
         assert_eq!(csv_cell(""), "");
+    }
+
+    #[test]
+    fn audit_cards() {
+        let row = |action: &str, result: &str| {
+            audit::Row {
+            seq: 7,
+            ts: 1_795_016_400_000,
+            actor_type: "radius".into(),
+            actor_id: Some("gw1".into()),
+            action: action.into(),
+            target: Some("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".into()),
+            result: result.into(),
+            ip: None,
+            details: r#"{"login_name":"alice+k7mq@vpn.example.com","reason":"not_approved","nas":"gw1","calling_station":null}"#.into(),
+            hash: vec![],
+        }
+        };
+        let t = i18n::ui(crate::config::Locale::Ja);
+        let tokyo = DisplayZone::parse("Asia/Tokyo").unwrap();
+        let v = AuditView::new(t, &tokyo, row("radius.reject", "reject"));
+        assert_eq!(v.ts, "2026-11-19 00:40 JST");
+        assert_eq!(v.action_label.as_deref(), Some("VPN 接続を拒否"));
+        assert_eq!((v.tone, v.result_label.as_str()), ("wait", "拒否"));
+        let labels: Vec<&str> = v.facts.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(labels, ["ログイン名", "端末", "理由", "ゲートウェイ", "実行者"]);
+        assert!(
+            v.details_pretty.contains("\n  \"login_name\""),
+            "{}",
+            v.details_pretty
+        );
+        let unknown = AuditView::new(t, &tokyo, row("future.thing", "fail"));
+        assert_eq!((unknown.action_label, unknown.tone), (None, "fail"));
     }
 
     #[test]

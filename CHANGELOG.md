@@ -30,6 +30,12 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- Admin pages on phones: the audit log, devices and sessions show one card per row (time and a
+  coloured result badge, the action in words, the main details, the JSON folded away) instead of
+  a wide table; filters stack, paging links are full-width buttons. Desktop keeps the tables,
+  with readable action and ID columns. The audit result filter also offers `reject`
+- The screenshot run of `scripts/e2e-browser.sh` covers the admin pages, with RADIUS accepts,
+  refusals and sessions sent to the internal listener first
 - New look for the web pages: cards, badges and button styles after shadcn/ui, built for phones
   first, dark mode from the system setting. Still one hand-written stylesheet without a build step
 - The device list shows whether each device is approved and the time left, with the approve and

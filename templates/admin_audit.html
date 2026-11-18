@@ -9,34 +9,47 @@
 <label>{{ t.get("admin-col-target") }} <input name="target" value="{{ f.target }}" maxlength="64"></label>
 <label>{{ t.get("admin-col-result") }} <select name="result">
 <option value="">{{ t.get("admin-any") }}</option>
-<option value="ok"{% if f.result == "ok" %} selected{% endif %}>ok</option>
-<option value="fail"{% if f.result == "fail" %} selected{% endif %}>fail</option>
+<option value="ok"{% if f.result == "ok" %} selected{% endif %}>{{ t.get("audit-result-ok") }}</option>
+<option value="fail"{% if f.result == "fail" %} selected{% endif %}>{{ t.get("audit-result-fail") }}</option>
+<option value="reject"{% if f.result == "reject" %} selected{% endif %}>{{ t.get("audit-result-reject") }}</option>
 </select></label>
-<label>{{ t.get("admin-from") }} <input name="from" type="date" value="{{ f.from }}"></label>
-<label>{{ t.get("admin-to") }} <input name="to" type="date" value="{{ f.to }}"></label>
-<button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button>
-<a class="btn btn-outline" href="{{ csv_link }}">{{ t.get("admin-csv") }}</a>
+<label class="half">{{ t.get("admin-from") }} <input name="from" type="date" value="{{ f.from }}"></label>
+<label class="half">{{ t.get("admin-to") }} <input name="to" type="date" value="{{ f.to }}"></label>
+<div class="filter-actions"><button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button>
+<a class="btn btn-ghost" href="{{ csv_link }}">{{ t.get("admin-csv") }}</a></div>
 </form>
 {% if rows.is_empty() %}
 <p>{{ t.get("admin-no-results") }}</p>
 {% else %}
-<div class="table-wrap"><table class="admin audit">
+<div class="table-wrap wide-only"><table class="admin audit">
 <thead><tr><th>#</th><th>{{ t.get("admin-col-time") }}</th><th>{{ t.get("admin-col-action") }}</th><th>{{ t.get("admin-col-result") }}</th><th>{{ t.get("admin-col-actor") }}</th><th>{{ t.get("admin-col-target") }}</th><th>{{ t.get("admin-col-ip") }}</th><th>{{ t.get("admin-col-details") }}</th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr>
 <td>{{ r.seq }}</td>
-<td>{{ r.ts }}</td>
-<td><code>{{ r.action }}</code></td>
-<td>{{ r.result }}</td>
-<td>{{ r.actor }}</td>
-<td><code>{{ r.target }}</code></td>
+<td class="nowrap">{{ r.ts }}</td>
+<td class="action">{% if let Some(l) = r.action_label %}{{ l }}<br>{% endif %}<code class="muted">{{ r.action }}</code></td>
+<td><span class="badge badge-{{ r.tone }}">{{ r.result_label }}</span></td>
+<td class="id">{{ r.actor }}</td>
+<td class="id"><code>{{ r.target }}</code></td>
 <td>{{ r.ip }}</td>
 <td><code class="details">{{ r.details }}</code></td>
 </tr>
 {% endfor %}
 </tbody>
 </table></div>
+<ol class="rowcards narrow-only">
+{% for r in rows %}
+<li class="card rowcard">
+<div class="rowcard-head"><span class="when">{{ r.ts }}</span> <span class="badge badge-{{ r.tone }}">{{ r.result_label }}</span></div>
+<p class="what">{% if let Some(l) = r.action_label %}{{ l }} {% endif %}<code>{{ r.action }}</code></p>
+<dl class="facts">
+{% for (label, value, mono) in r.facts %}<dt>{{ label }}</dt><dd>{% if *mono %}<code>{{ value }}</code>{% else %}{{ value }}{% endif %}</dd>
+{% endfor %}</dl>
+<details class="raw"><summary>{{ t.get("audit-raw") }} <span class="muted">#{{ r.seq }}</span></summary><pre>{{ r.details_pretty }}</pre></details>
+</li>
+{% endfor %}
+</ol>
 {% endif %}
-{% if let Some(older) = older %}<p><a href="{{ older }}">{{ t.get("admin-older") }}</a></p>{% endif %}
+{% if let Some(older) = older %}<p class="pager"><a class="btn btn-outline" href="{{ older }}">{{ t.get("admin-older") }}</a></p>{% endif %}
 {% endblock %}

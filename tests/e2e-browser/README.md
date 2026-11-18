@@ -28,8 +28,11 @@ to it, then `302` to `/oidc/callback` with `state`, `session_state`, `iss` and `
 skips the form unless `prompt=login`.
 
 Afterwards `screens.mjs` captures each user page (landing, device list, add device, pickup for
-iOS / Windows / Android, device detail, error) in light and dark: WebKit at an iPhone viewport
-(390x844) and Chromium at 1280x800, once without a theme and once with `examples/theme/`.
+iOS / Windows / Android, device detail, error) and the admin pages (devices, sessions, audit log,
+policy) in light and dark: WebKit at an iPhone viewport (390x844) and Chromium at 1280x800, once
+without a theme and once with `examples/theme/`. Before the admin pages it sends RADIUS accepts,
+accounting starts and refusals to the internal listener, so the tables have sessions and every
+kind of audit row (cancelling an approval leaves a failed `dae.send`, about 11 s later).
 
 ## Run
 
@@ -39,9 +42,10 @@ scripts/e2e-browser.sh webkit      # one engine
 IKEPASS_E2E_KEEP=1 scripts/e2e-browser.sh   # leave nginx, the IdP and ikepass running
 IKEPASS_E2E_SCREENS=0 scripts/e2e-browser.sh      # no screenshots
 IKEPASS_E2E_SCREENS_ONLY=1 scripts/e2e-browser.sh # only screenshots
-# your own theme, in Japanese:
+# your own theme, in Japanese, times in Tokyo:
 IKEPASS_E2E_SCREENS_ONLY=1 IKEPASS_E2E_THEME_DIR=/path/to/theme IKEPASS_E2E_THEME_NAME=mine \
-  IKEPASS_E2E_PRODUCT_NAME="Example VPN" IKEPASS_E2E_LOCALE=ja scripts/e2e-browser.sh
+  IKEPASS_E2E_PRODUCT_NAME="Example VPN" IKEPASS_E2E_LOCALE=ja IKEPASS_E2E_TIME_ZONE=Asia/Tokyo \
+  scripts/e2e-browser.sh
 ```
 
 Needs Docker, Node 20+ and DNS for `*.localtest.me` (a public name that resolves to 127.0.0.1).
