@@ -87,8 +87,8 @@ the page tells you to paste the password at the first connection.
 | IPSec identifier | your login name |
 | IPSec CA certificate | leave **(don't verify server)**: for IKEv2 this means "use Android's built-in certificate authorities"; the server is still verified |
 | IPSec server certificate | leave **(received from server)** |
-| Username | your login name |
-| Password | the password (hidden; Copy works without showing it) |
+| Username | your login name. Android 16 labels it "Username (optional)": fill it in anyway |
+| Password | the password (hidden; Copy works without showing it). Android 16 labels it "Password (optional)": fill it in anyway |
 
 4. Tap **Save**, then tap the new VPN to connect
 5. Clear the clipboard if your keyboard keeps a clipboard history

@@ -160,6 +160,7 @@ android-note-server = Android はサーバー アドレスでサーバーを確�
 android-note-ca = IKEv2 ではこの選択は「Android に入っている認証局を使う」という意味です。サーバー証明書は検証されます (Let’s Encrypt などの公的な認証局が発行)。
 android-note-save = 保存を押し 作った VPN を押すと接続します。
 android-note-vendor = Samsung などのメーカーでは 欄の名前や順序が少し違うことがあります。
+android-note-optional = Android 16 では「Username (optional)」「Password (optional)」と出ますが 必ず入れてください。空のままではつながりません。
 
 ## 言語の切り替え
 

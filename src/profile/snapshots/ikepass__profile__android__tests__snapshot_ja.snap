@@ -1,5 +1,6 @@
 ---
 source: src/profile/android.rs
+assertion_line: 156
 expression: "table(Locale::Ja)"
 ---
 1. 名前 = Example VPN [Copy]
@@ -12,4 +13,6 @@ expression: "table(Locale::Ja)"
    note: IKEv2 ではこの選択は「Android に入っている認証局を使う」という意味です。サーバー証明書は検証されます (Let’s Encrypt などの公的な認証局が発行)。
 6. IPSecサーバー証明書 = （サーバーから受信） [KeepDefault]
 7. ユーザー名 = alice+k7mq@vpn.example.com [Copy]
+   note: Android 16 では「Username (optional)」「Password (optional)」と出ますが 必ず入れてください。空のままではつながりません。
 8. パスワード = abcd-efgh-jkmn-pqrs-tuvw-xyz2 [Secret]
+   note: Android 16 では「Username (optional)」「Password (optional)」と出ますが 必ず入れてください。空のままではつながりません。

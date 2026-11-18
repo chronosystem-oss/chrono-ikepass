@@ -160,6 +160,7 @@ android-note-server = Android uses the server address to identify the server, so
 android-note-ca = For IKEv2 this setting means “use the certificate authorities built into Android”. The server certificate is still verified (it is issued by a public authority such as Let’s Encrypt).
 android-note-save = Tap Save, then tap the new VPN to connect.
 android-note-vendor = Samsung and other manufacturers may name or order the fields slightly differently.
+android-note-optional = Android 16 labels this field “(optional)”. Fill it in anyway: the connection fails without it.
 
 ## Language switch
 

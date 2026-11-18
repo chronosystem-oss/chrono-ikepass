@@ -92,8 +92,18 @@ pub fn fields(input: &Input<'_>) -> Vec<Field> {
             Action::KeepDefault,
             None,
         ),
-        f("android-field-username", input.login_name, Action::Copy, None),
-        f("android-field-password", input.secret, Action::Secret, None),
+        f(
+            "android-field-username",
+            input.login_name,
+            Action::Copy,
+            Some("android-note-optional"),
+        ),
+        f(
+            "android-field-password",
+            input.secret,
+            Action::Secret,
+            Some("android-note-optional"),
+        ),
     ]
 }
 
