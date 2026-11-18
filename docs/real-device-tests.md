@@ -22,7 +22,7 @@ test realm), `203.0.113.10` (the VM's public address), pool `10.64.10.0/24`.
 |---|---|
 | VM | Debian 13 or Ubuntu 24.04, 1 vCPU, 1 GB. Inbound: TCP 80 (certificate only), TCP 443, UDP 500, UDP 4500 |
 | Packages | `apt install strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins freeradius freeradius-rest certbot sqlite3 nftables` and `apt install ./ikepass_0.1.0-1_amd64.deb` |
-| Certificate | `certbot certonly --standalone -d vpn.example.com` (one certificate for the web UI and IKE) |
+| Certificate | `certbot certonly --standalone --key-type rsa -d vpn.example.com` (one certificate for the web UI and IKE; RSA because Android's built-in client rejects ECDSA, install.md §7) |
 | ikepass | docs/install.md §4 with `[tls] mode = "rustls"` pointing at the certbot files (copied by the deploy hook, install.md §8.1). Test values: `[policy] approval_hours = 1`, `credential_days = 30`, `rotation_grace_days = 1`, `[scheduler] expiry_grace_secs = 60`, `[log] level = "info,ikepass=debug"` |
 | IdP | A client per docs/install.md §5 with redirect `https://vpn.example.com/oidc/callback`. Test users `tester1`, `tester2` in group `vpn-staff`; an admin `tester-admin` in `vpn-admins`. `[[class_map]] idp_group = "vpn-staff"`, `class = "vg:staff"` |
 | FreeRADIUS | docs/install.md §6, internal listener plain HTTP on loopback (no `[internal_tls]`) |
@@ -190,3 +190,41 @@ Open questions these results close (update docs/design.md and docs/threat-model.
 | Windows keeps `+` and `@` in the EAP identity; rasdial saves the credential | design §7.3 | T1, T2 |
 | Android field names per manufacturer; server verification with the default CA setting | design §7.4, threat-model P5 | T1, T9 |
 | Session-Timeout with re-approval (CoA not implemented) | design §2.5 | T3 |
+
+## 6. Android emulator results (2026-11-18)
+
+Run with `tests/device-android/run.sh` against a test gateway (strongSwan 6.0.6, FreeRADIUS,
+ikepass from `main`), devices issued with `ikepass admin device issue`. These are the Google
+APIs arm64 emulator images, not hardware: OEM skins (Samsung One UI and others), cellular /
+Wi-Fi changes (T5), sleep (T6) and the copy buttons of the pickup page (T9) are not covered.
+The emulator reached the gateway's public address (Private DNS set to a public resolver).
+
+| Check | A13 (API 33) | A14 (API 34) | A16 (API 36) |
+|---|---|---|---|
+| Connect (EAP-MSCHAPv2, class `vg:staff`) | OK | OK | OK |
+| Address from the class pool | OK | OK | OK |
+| Internal host (ping through the tunnel) | OK | OK | OK (route via the `ipsec` interface checked) |
+| Internal HTTP through the tunnel | - | - | OK (nginx answered; checked by hand) |
+| Audit `radius.accept` (class) + `session.start` | OK | OK | OK |
+| Approval revoke → DAE ack → Android down | OK (26 s) | OK (27 s) | OK (8–27 s) |
+| Reconnect refused, `radius.reject no_approval` (merged with `repeated`) | OK | OK | OK |
+| Wrong password, `radius.reject authentication_failed` | OK | OK | OK |
+| Device revoke → DAE ack → down, then `radius.reject revoked` | OK (31 s) | OK (31 s) | OK (30 s) |
+| ECDSA server certificate | not tested | NG | NG |
+
+- ECDSA: Android's IKE library accepts only RSA signatures in IKE_AUTH ("Unrecognized ASN.1
+  objects for Signature algorithm and Hash" in logcat, before EAP, so ikepass sees nothing).
+  Use an RSA certificate for IKE (install.md §7)
+- Down times are dominated by the DAE worker: a revocation from `ikepass admin` is sent on the
+  server's next pass (at most 30 s); from the web UI it is sent at once
+- After the DAE the profile shows "Unsuccessful" and Android retries on its own; ikepass writes
+  one `radius.reject` and merges the rest
+- UI path: Settings → Network & internet → VPN → "+" (Add VPN profile). Every version lists only
+  the three IKEv2 types with IKEv2/IPSec MSCHAPv2 preselected. Field order (13, 14, 16): Name,
+  Type, Server address, IPSec identifier, IPSec CA certificate "(don't verify server)", IPSec
+  server certificate "(received from server)", Show advanced options, Username, Password,
+  Always-on VPN. 13 and 14 show labels above the fields; 16 shows them inside the fields as
+  `Name*`, `Server address*`, `IPSec identifier*`, `Username (optional)`, `Password (optional)`
+  with a show-password button (both are needed for EAP)
+- Tapping a saved profile opens "Connect to <name>" with the username, the masked password,
+  "Save account information" and Always-on VPN
