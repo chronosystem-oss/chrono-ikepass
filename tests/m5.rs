@@ -224,7 +224,14 @@ from = "ikepass@example.com"
             .post(&format!("/admin/devices/{first}/allow"), &[("csrf", &csrf)])
             .await;
         assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
+        assert_eq!(r.location(), "/admin/devices?notice=admin-allowed");
     }
+    assert!(
+        adm.get("/admin/devices?notice=admin-allowed")
+            .await
+            .text()
+            .contains("Device allowed.")
+    );
     assert_eq!(status_of(&pool, first).await, "active");
     let allows = audit(&pool, "device.allow").await;
     assert_eq!(allows.len(), 1);
@@ -517,13 +524,16 @@ async fn admin_actions_from_inside_the_tunnel_delay_its_disconnect() {
     let r = adm
         .post(&format!("/admin/sessions/{other}/disconnect"), &[("csrf", &csrf)])
         .await;
-    assert_eq!(r.location(), "/admin/sessions");
+    assert_eq!(r.location(), "/admin/sessions?notice=admin-disconnected");
     assert_eq!(held(other).await, 0);
 
     let r = adm
         .post(&format!("/admin/sessions/{own}/disconnect"), &[("csrf", &csrf)])
         .await;
-    assert_eq!(r.location(), "/admin/sessions?notice=disconnect-soon");
+    assert_eq!(
+        r.location(),
+        "/admin/sessions?notice=admin-disconnected,disconnect-soon"
+    );
     assert!((2900..=3100).contains(&held(own).await));
     let page = adm
         .send(
@@ -550,7 +560,10 @@ async fn admin_actions_from_inside_the_tunnel_delay_its_disconnect() {
             &[("csrf", &csrf)],
         )
         .await;
-    assert_eq!(r.location(), "/admin/devices?notice=disconnect-soon");
+    assert_eq!(
+        r.location(),
+        "/admin/devices?notice=admin-revoked,disconnect-soon"
+    );
     assert!(
         adm.get(&r.location())
             .await

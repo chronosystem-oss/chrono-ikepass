@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}{{ t.get("reauth-title") }}{% endblock %}
+{% block content %}
+<section class="card card-narrow reauth" aria-labelledby="reauth-title">
+<h1 id="reauth-title">{{ t.get("reauth-title") }}</h1>
+<p>{{ message }}</p>
+<div class="row">
+<a id="reauth-login" class="btn btn-primary" href="{{ login }}">{{ t.get("reauth-continue") }}</a>
+<a class="btn btn-outline" href="{{ back }}">{{ t.get("reauth-cancel") }}</a>
+</div>
+<p class="hint">{{ t.get("reauth-why") }}</p>
+</section>
+{% endblock %}

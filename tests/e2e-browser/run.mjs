@@ -140,20 +140,89 @@ async function forgedTokenFlow(page, context, result) {
   if (resp.status() !== 403 || code !== "E_CSRF") throw new Error(`expected 403 E_CSRF, got ${resp.status()} ${code}`);
 }
 
+// A notice on the page: the code of the first alert-success / alert-warning.
+async function notices(page) {
+  return page.locator("[data-notice]").evaluateAll((els) => els.map((e) => e.getAttribute("data-notice")));
+}
+
+async function expectNotice(page, code) {
+  const got = await notices(page);
+  if (!got.includes(code)) throw new Error(`expected notice ${code} at ${page.url()}, got [${got}]`);
+}
+
+// Presses a button whose POST needs a fresh sign-in. CSP form-action also applies to the
+// redirects after a form submission, so a 303 chain to the IdP's origin would be blocked
+// (the page silently stays); ikepass answers with a page that links to /login instead.
+async function pressNeedingSignIn(page, result, form, purpose, back) {
+  const from = page.url();
+  await page.click(`${form} button[type="submit"]`);
+  const where = await Promise.race([
+    page.waitForSelector("#reauth-login", { timeout: 8000 }).then(() => "interstitial"),
+    page.waitForURL((u) => u.origin === IDP, { timeout: 8000 }).then(() => "idp"),
+  ]).catch(() => "stuck");
+  result.steps.push({ pressed: form, where, url: page.url() });
+  if (where !== "interstitial") throw new Error(`${form}: ${where} at ${page.url()} (was ${from})`);
+  const href = await page.getAttribute("#reauth-login", "href");
+  const want = `/login?purpose=${purpose}&next=${encodeURIComponent(`${back}?notice=reauth-${result.action}`)}`;
+  if (href !== want) throw new Error(`login link ${href}, expected ${want}`);
+  await page.click("#reauth-login");
+  await signIn(page, result.user); // prompt=login
+  // static/app.js drops ?notice= from the address once the page is shown.
+  await page.waitForURL((u) => u.origin === new URL(BASE).origin && u.pathname === back);
+  await expectNotice(page, `reauth-${result.action}`);
+}
+
+// A device page opened by a session that is no longer fresh (signed in again without a step-up):
+// approve, then rotate, each through the sign-in page and pressed again on return.
+async function freshAuthFlow(page, context, result) {
+  result.console = [];
+  result.steps = [];
+  page.on("console", (m) => result.console.push(`${m.type()}: ${m.text()}`));
+  await page.goto(`${BASE}/login?purpose=issue&next=/devices/new`);
+  await signIn(page, result.user);
+  await page.waitForURL(`${BASE}/devices/new`);
+  await page.fill("#label", "phone");
+  await page.check('input[name="os"][value="ios"]');
+  await Promise.all([page.waitForURL(/\/p\/[A-Za-z0-9_-]{43}$/), page.click('form[action="/devices"] button[type="submit"]')]);
+  // The IdP's SSO cookie skips its form: a session without a step-up.
+  await page.goto(`${BASE}/login`);
+  await page.waitForURL(`${BASE}/devices`);
+  const device = await page.getAttribute("li.device .device-name a", "href");
+  await page.goto(`${BASE}${device}`);
+
+  result.action = "approve";
+  await pressNeedingSignIn(page, result, `form[action="${device}/approve"]`, "approve", device);
+  await Promise.all([
+    page.waitForResponse((r) => r.url() === `${BASE}${device}?notice=approved`),
+    page.click(`form[action="${device}/approve"] button[type="submit"]`),
+  ]);
+  await page.waitForSelector('[data-notice="approved"]');
+  await expectNotice(page, "approved");
+
+  result.action = "rotate";
+  await pressNeedingSignIn(page, result, `form[action="${device}/rotate"]`, "issue", device);
+  await Promise.all([page.waitForURL(/\/p\/[A-Za-z0-9_-]{43}$/), page.click(`form[action="${device}/rotate"] button[type="submit"]`)]);
+  await expectNotice(page, "rotated");
+}
+
 mkdirSync(outDir, { recursive: true });
 let failed = false;
 let started = 0;
-for (const name of names) {
-  // /login and /oidc/callback allow 20 a minute per client IP, and every browser here is
-  // the same client behind nginx: let the window of the previous engine pass.
-  const wait = started + 61_000 - Date.now();
-  if (started && wait > 0) await new Promise((r) => setTimeout(r, wait));
-  started = Date.now();
-  for (const [label, user, steps] of [
+// /login and /oidc/callback allow 20 a minute per client IP, and every browser here is the
+// same client behind nginx: each batch waits for the window of the previous one to pass.
+const batches = names.flatMap((name) => [
+  [
     ["issue", `alice-${name}`, issueFlow],
     ["stale-tab", `bob-${name}`, staleTabFlow],
     ["forged-token", `carol-${name}`, forgedTokenFlow],
-  ]) {
+  ].map((s) => [name, ...s]),
+  [["fresh-auth", `dave-${name}`, freshAuthFlow]].map((s) => [name, ...s]),
+]);
+for (const batch of batches) {
+  const wait = started + 61_000 - Date.now();
+  if (started && wait > 0) await new Promise((r) => setTimeout(r, wait));
+  started = Date.now();
+  for (const [name, label, user, steps] of batch) {
     const r = await scenario(name, user, steps);
     r.scenario = label;
     writeFileSync(join(outDir, `${name}-${label}.json`), JSON.stringify(r, null, 2));

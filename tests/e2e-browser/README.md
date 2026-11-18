@@ -10,6 +10,13 @@ It also resumes an older sign-in tab after a newer one replaced the flow cookie 
 restart once instead of a 403) and submits a forged form token (403 `E_CSRF` and a
 `request refused` log line without the token).
 
+`fresh-auth` signs in again without a step-up and presses "Approve" and "Renew credentials" on the
+device page. Both need a recent sign-in: the page that links to `/login` must appear (a redirect
+of the POST to the IdP's origin would be blocked by CSP `form-action 'self'`), the sign-in must
+come back with the "press it again" notice, and pressing again must approve (notice) and reach
+the pickup page. The browser console is kept in the result file. `/login` and `/oidc/callback`
+allow 20 a minute per IP, so this scenario runs in its own minute.
+
 ```text
 Playwright (webkit = Safari's engine, chromium)
    │ https, HTTP/2
@@ -28,7 +35,8 @@ to it, then `302` to `/oidc/callback` with `state`, `session_state`, `iss` and `
 skips the form unless `prompt=login`.
 
 Afterwards `screens.mjs` captures each user page (landing, device list, add device, pickup for
-iOS / Windows / Android, device detail, error) and the admin pages (devices, sessions, audit log,
+iOS / Windows / Android, device detail, the sign-in-again page with the notice on return, a rename
+notice, error) and the admin pages (devices, sessions, audit log,
 policy) in light and dark: WebKit at an iPhone viewport (390x844) and Chromium at 1280x800, once
 without a theme and once with `examples/theme/`. Before the admin pages it sends RADIUS accepts,
 accounting starts and refusals to the internal listener, so the tables have sessions and every

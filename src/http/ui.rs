@@ -13,8 +13,9 @@ use uuid::Uuid;
 use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
 use super::i18n::{self, Lang, Ui};
-use super::session::{self, Authed, PURPOSE_ISSUE};
-use super::{AppState, NOTICE_DISCONNECT_SOON, hold_own_tunnel, with_notice};
+use super::notice::{self, Notice};
+use super::session::{self, Authed, PURPOSE_APPROVE, PURPOSE_ISSUE};
+use super::{AppState, hold_own_tunnel};
 use crate::approvals::{self, ApprovalError};
 use crate::config::Locale;
 use crate::devices::{self, Device, DeviceError, IssueRequest, PickupError, PickupStep};
@@ -33,6 +34,66 @@ fn render(page: impl Template, locale: Locale) -> Result<Response, AppError> {
 
 fn see_other(path: &str) -> Response {
     Redirect::to(path).into_response()
+}
+
+fn enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+#[derive(Template)]
+#[template(path = "reauth.html")]
+struct ReauthPage<'a> {
+    t: &'a Ui,
+    brand: &'a crate::theme::Brand,
+    lang_next: Option<String>,
+    signed_in: bool,
+    csrf: &'a str,
+    message: String,
+    login: String,
+    back: &'a str,
+}
+
+/// A POST that needs a recent sign-in (`purpose`) without one (design §4.3).
+///
+/// Not a redirect: CSP `form-action 'self'` also covers the redirects that follow a form
+/// submission, so a 303 to `/login` and on to the IdP's origin is blocked by Safari and
+/// Chrome without a word. This page links to `/login` instead (a GET navigation, which
+/// form-action does not cover). The sign-in returns to `back` with the `reauth-<action>`
+/// notice; the action itself is not replayed, the user presses its button again.
+fn fresh_auth_needed(
+    state: &AppState,
+    auth: &Authed,
+    headers: &HeaderMap,
+    locale: Locale,
+    purpose: &str,
+    action: &str,
+    back: &str,
+) -> Result<Response, AppError> {
+    let login = format!(
+        "/login?purpose={purpose}&next={}",
+        enc(&notice::to(back, &[&format!("reauth-{action}")], false))
+    );
+    if super::error::wants_json(headers.get(header::ACCEPT)) {
+        return Err(AppError::new(Code::FreshAuthRequired).with_action(login));
+    }
+    let t = i18n::ui(locale);
+    let label = t.get(notice::button(action));
+    let mut resp = render(
+        ReauthPage {
+            t,
+            brand: &state.theme.brand,
+            lang_next: None,
+            signed_in: true,
+            csrf: &auth.session.csrf_token,
+            message: t.fmt("reauth-message", &[("action", label)]),
+            login,
+            // The form for a new device itself sends a stale session to sign in.
+            back: if back == "/devices/new" { "/devices" } else { back },
+        },
+        locale,
+    )?;
+    *resp.status_mut() = axum::http::StatusCode::UNAUTHORIZED;
+    Ok(resp)
 }
 
 /// Refusal log detail for [`Code::NoVpnClass`].
@@ -115,7 +176,7 @@ struct DevicesPage<'a> {
     at_limit: bool,
     any_live: bool,
     is_admin: bool,
-    disconnect_soon: bool,
+    notices: Vec<Notice>,
 }
 
 /// `?notice=` set by a redirect after an action.
@@ -126,8 +187,8 @@ pub(super) struct NoticeQuery {
 }
 
 impl NoticeQuery {
-    fn disconnect_soon(&self) -> bool {
-        self.notice == NOTICE_DISCONNECT_SOON
+    fn notices(&self, t: &Ui) -> Vec<Notice> {
+        notice::parse(t, &self.notice)
     }
 }
 
@@ -156,7 +217,7 @@ pub(super) async fn list(
             at_limit: live >= state.config.policy.max_devices_per_user as usize,
             any_live: live > 0,
             is_admin: auth.session.is_admin,
-            disconnect_soon: n.disconnect_soon(),
+            notices: n.notices(t),
             devices: rows
                 .into_iter()
                 .map(|d| DeviceView::new(t, &state.config.ui.time_zone, d, now))
@@ -177,6 +238,7 @@ struct NewDevicePage<'a> {
     idempotency_key: String,
     /// (value, label, selected)
     os_options: Vec<(&'static str, &'static str, bool)>,
+    notices: Vec<Notice>,
 }
 
 /// Best guess from the User-Agent; the user can change it.
@@ -209,6 +271,7 @@ pub(super) async fn new_form(
     auth: Authed,
     headers: HeaderMap,
     Lang(locale): Lang,
+    Query(n): Query<NoticeQuery>,
 ) -> Result<Response, AppError> {
     let t = i18n::ui(locale);
     if auth.user.vpn_class.is_none() {
@@ -238,6 +301,7 @@ pub(super) async fn new_form(
                     .map(|o| (*o, t.os_name(o), *o == suggested))
                     .collect()
             },
+            notices: n.notices(t),
         },
         locale,
     )
@@ -295,9 +359,21 @@ pub(super) async fn issue(
     State(state): State<AppState>,
     auth: Authed,
     headers: HeaderMap,
+    Lang(locale): Lang,
     Form(f): Form<IssueForm>,
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
+    if !auth.session.is_fresh_for(PURPOSE_ISSUE, now_ms()) {
+        return fresh_auth_needed(
+            &state,
+            &auth,
+            &headers,
+            locale,
+            PURPOSE_ISSUE,
+            "issue",
+            "/devices/new",
+        );
+    }
     let key = idem_key(&headers, &f.idempotency_key).to_owned();
     let req = IssueRequest {
         label: f.label,
@@ -317,7 +393,7 @@ struct DevicePage<'a> {
     csrf: &'a str,
     d: DeviceView,
     idempotency_key: String,
-    disconnect_soon: bool,
+    notices: Vec<Notice>,
 }
 
 async fn owned(state: &AppState, auth: &Authed, id: Uuid) -> Result<Device, AppError> {
@@ -345,7 +421,7 @@ pub(super) async fn detail(
             csrf: &auth.session.csrf_token,
             d: DeviceView::new(t, &state.config.ui.time_zone, d, now_ms()),
             idempotency_key: Uuid::now_v7().to_string(),
-            disconnect_soon: n.disconnect_soon(),
+            notices: n.notices(t),
         },
         locale,
     )
@@ -406,7 +482,11 @@ pub(super) async fn rename(
         .await
         .map_err(device_error)?;
     tx.commit().await?;
-    Ok(see_other(&format!("/devices/{id}")))
+    Ok(see_other(&notice::to(
+        &format!("/devices/{id}"),
+        &["renamed"],
+        false,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -433,7 +513,7 @@ pub(super) async fn revoke(
     if changed {
         state.dae.wake();
     }
-    Ok(see_other(&with_notice("/devices", held)))
+    Ok(see_other(&notice::to("/devices", &["revoked"], held)))
 }
 
 pub(super) async fn revoke_all(
@@ -453,7 +533,8 @@ pub(super) async fn revoke_all(
     if !ids.is_empty() {
         state.dae.wake();
     }
-    Ok(see_other(&with_notice("/devices", held)))
+    let done: &[&str] = if ids.is_empty() { &[] } else { &["revoked-all"] };
+    Ok(see_other(&notice::to("/devices", done, held)))
 }
 
 #[derive(Deserialize)]
@@ -471,14 +552,15 @@ pub(super) async fn rotate(
     auth: Authed,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
+    Lang(locale): Lang,
     Form(f): Form<RotateForm>,
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
-    if !auth.session.is_fresh_for(PURPOSE_ISSUE, now_ms()) {
-        let next = format!("/devices/{id}");
-        return Ok(see_other(&format!("/login?purpose=issue&next={next}")));
-    }
     let old = owned(&state, &auth, id).await?;
+    if !auth.session.is_fresh_for(PURPOSE_ISSUE, now_ms()) {
+        let back = format!("/devices/{id}");
+        return fresh_auth_needed(&state, &auth, &headers, locale, PURPOSE_ISSUE, "rotate", &back);
+    }
     let key = idem_key(&headers, &f.idempotency_key).to_owned();
     let req = IssueRequest {
         label: old.label,
@@ -537,20 +619,22 @@ impl ApprovalForm {
 }
 
 /// Design §2.5: approves one device after a fresh sign-in (`approval_max_age_secs` /
-/// `acr_values`). Without one the browser is sent to sign in again and comes back here.
+/// `acr_values`). Without one the browser gets the sign-in page of [`fresh_auth_needed`]
+/// and comes back to press the button again.
 pub(super) async fn approve(
     State(state): State<AppState>,
     auth: Authed,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
+    Lang(locale): Lang,
     Form(f): Form<ApprovalForm>,
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
     if !approvals::session_may_approve(&auth.session, &state.config.policy, now_ms()) {
         // The device must exist and be the caller's before sending them to the IdP.
         owned(&state, &auth, id).await?;
-        let next = f.back(id);
-        return Ok(see_other(&format!("/login?purpose=approve&next={next}")));
+        let back = f.back(id);
+        return fresh_auth_needed(&state, &auth, &headers, locale, PURPOSE_APPROVE, "approve", &back);
     }
     state
         .limits
@@ -563,7 +647,7 @@ pub(super) async fn approve(
         .map_err(approval_error)?;
     tx.commit().await?;
     tracing::info!(device = %id, user = %auth.user.id, until = created.expires_at, "device approved");
-    Ok(see_other(&f.back(id)))
+    Ok(see_other(&notice::to(&f.back(id), &["approved"], false)))
 }
 
 /// Design §2.8: ends the approval and disconnects the device; the device stays active.
@@ -585,7 +669,7 @@ pub(super) async fn revoke_approval(
     if ended > 0 {
         state.dae.wake();
     }
-    Ok(see_other(&with_notice(&f.back(id), held)))
+    Ok(see_other(&notice::to(&f.back(id), &["approval-revoked"], held)))
 }
 
 /// What the pickup page shows for the device's OS (design §7).
@@ -630,6 +714,8 @@ struct PickupPage<'a> {
     remote_id: &'a str,
     login_name: &'a str,
     secret: &'a str,
+    /// Issued, or issued to replace a device (rotate).
+    notices: Vec<Notice>,
 }
 
 fn steps(t: &Ui, kind: PickupKind, vpn: &crate::config::VpnConfig, file: &str) -> Vec<String> {
@@ -773,6 +859,16 @@ pub(super) async fn pickup_page(
         remote_id: &vpn.remote_identifier,
         login_name: &device.login_name,
         secret,
+        notices: notice::text(
+            t,
+            if device.replaces_device_id.is_some() {
+                "rotated"
+            } else {
+                "issued"
+            },
+        )
+        .into_iter()
+        .collect(),
     };
     let body = zeroize::Zeroizing::new(page.render().map_err(AppError::internal)?);
     let mut resp = no_store(Html(body.to_string()).into_response());

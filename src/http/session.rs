@@ -253,13 +253,15 @@ impl OptionalFromRequestParts<AppState> for Authed {
     }
 }
 
-/// Only local application paths are valid return targets (no open redirects).
+/// Only local application paths are valid return targets (no open redirects). A query
+/// (e.g. `?notice=`) may follow the path.
 pub fn safe_return_path(p: &str) -> bool {
     let ok_shape = p.starts_with('/')
         && !p.starts_with("//")
         && !p.contains('\\')
         && p.len() <= 200
         && p.bytes().all(|b| b.is_ascii_graphic());
+    let p = p.split_once('?').map_or(p, |(path, _)| path);
     ok_shape
         && (p == "/devices"
             || p == "/devices/new"
@@ -347,6 +349,8 @@ mod tests {
         assert!(safe_return_path("/devices/new"));
         assert!(safe_return_path("/devices/0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"));
         assert!(safe_return_path("/admin/audit"));
+        assert!(safe_return_path("/devices?notice=reauth-approve"));
+        assert!(!safe_return_path("/?next=/devices"));
         for bad in [
             "//evil.example.net",
             "https://evil.example.net",

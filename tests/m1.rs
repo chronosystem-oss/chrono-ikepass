@@ -6,7 +6,7 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use axum::http::StatusCode;
-use common::{App, MockIdp, Options, Sign, html_code, now_secs, problem_code};
+use common::{App, MockIdp, Options, Sign, html_code, now_secs, problem_code, reauth_link};
 use ikepass::crypto::Sealed;
 use ikepass::domain::nthash::NtHash;
 use ikepass::domain::secret::DeviceSecret;
@@ -619,8 +619,39 @@ async fn issuance_requires_fresh_authentication() {
             ],
         )
         .await;
+    // A page with a link to the sign-in, not a redirect chain to the IdP (CSP form-action).
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(html_code(&r), "E_FRESH_AUTH_REQUIRED");
+    assert!(r.location().is_empty());
+    assert_eq!(
+        reauth_link(&r),
+        "/login?purpose=issue&next=%2Fdevices%2Fnew%3Fnotice%3Dreauth-issue"
+    );
+    // "Back" goes to the list: the form itself would send a stale session to sign in.
+    assert!(
+        r.text()
+            .contains(r#"<a class="btn btn-outline" href="/devices">"#),
+        "{}",
+        r.text()
+    );
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
+        .fetch_one(&app.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    // A program asking for JSON gets the problem document.
+    let body = format!(
+        "csrf={}&idempotency_key=k-0000000002&label=x&os=ios",
+        url::form_urlencoded::byte_serialize(csrf.as_bytes()).collect::<String>()
+    );
+    let req = axum::http::Request::post("/devices")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("accept", "application/json")
+        .header("origin", app.origin.clone().unwrap())
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let r = app.send(req).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(problem_code(&r), "E_FRESH_AUTH_REQUIRED");
 
     // The IdP ignored prompt=login and returned an old authentication.
     let r = app
@@ -840,7 +871,9 @@ async fn rename_revoke_rotate_and_ownership() {
     let (idp, mut app) = setup().await;
     app.login_for_issue(&idp, "alice").await;
     let pickup = app.issue("phone", "ios").await.location();
-    assert_eq!(app.get(&pickup).await.status, StatusCode::OK);
+    let page = app.get(&pickup).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.text().contains(r#"data-notice="issued""#), "{}", page.text());
     let id: Uuid = sqlx::query_scalar("SELECT id FROM devices")
         .fetch_one(&app.state.pool)
         .await
@@ -855,8 +888,13 @@ async fn rename_revoke_rotate_and_ownership() {
         )
         .await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
-    let r = app.get(&format!("/devices/{id}")).await;
+    assert_eq!(r.location(), format!("/devices/{id}?notice=renamed"));
+    let r = app.get(&r.location()).await;
     assert!(r.text().contains("work phone"));
+    assert!(
+        r.text()
+            .contains(r#"class="alert alert-success" role="status" data-notice="renamed">Renamed.<"#)
+    );
 
     // Another user cannot see or touch it (IDOR).
     let mut bob = app.new_browser();
@@ -881,6 +919,8 @@ async fn rename_revoke_rotate_and_ownership() {
         .await;
     assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
     assert!(r.location().starts_with("/p/"));
+    let page = app.get(&r.location()).await.text();
+    assert!(page.contains(r#"data-notice="rotated""#) && !page.contains(r#"data-notice="issued""#));
     let (new_id, replaces): (Uuid, Option<Uuid>) =
         sqlx::query_as("SELECT id, replaces_device_id FROM devices WHERE id != ?1")
             .bind(id)
@@ -894,6 +934,8 @@ async fn rename_revoke_rotate_and_ownership() {
         .post(&format!("/devices/{id}/revoke"), &[("csrf", &csrf)])
         .await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location(), "/devices?notice=revoked");
+    assert!(app.get(&r.location()).await.text().contains("Device revoked."));
     let (status, ct, revoked_by): (String, Option<Vec<u8>>, Option<String>) =
         sqlx::query_as("SELECT status, nt_hash_ct, revoked_by FROM devices WHERE id = ?1")
             .bind(id)
@@ -940,6 +982,10 @@ async fn rename_revoke_rotate_and_ownership() {
     // Revoke-all takes the rest.
     let r = app.post("/devices/revoke-all", &[("csrf", &csrf)]).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location(), "/devices?notice=revoked-all");
+    // Nothing left to revoke: no notice.
+    let again = app.post("/devices/revoke-all", &[("csrf", &csrf)]).await;
+    assert_eq!(again.location(), "/devices");
     let status: String = sqlx::query_scalar("SELECT status FROM devices WHERE id = ?1")
         .bind(new_id)
         .fetch_one(&app.state.pool)

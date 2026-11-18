@@ -7,6 +7,7 @@ pub mod client_ip;
 pub mod error;
 pub mod i18n;
 mod internal;
+pub(crate) mod notice;
 mod public;
 pub mod ratelimit;
 pub mod readiness;
@@ -36,10 +37,6 @@ use crate::telemetry::names;
 pub use ratelimit::RateLimits;
 pub use readiness::Readiness;
 
-/// `?notice=` value after an action whose Disconnect-Request was delayed because the
-/// browser is inside the tunnel being cut (design §2.8).
-pub(crate) const NOTICE_DISCONNECT_SOON: &str = "disconnect-soon";
-
 /// Delays the Disconnect-Request of the tunnel `ip` (the resolved [`client_ip::ClientIp`])
 /// came through by `[radius] dae_in_tunnel_delay_secs`. Call in the transaction that
 /// queued it, with `since` taken before queueing. True when one was delayed.
@@ -51,15 +48,6 @@ pub(crate) async fn hold_own_tunnel(
 ) -> Result<bool, sqlx::Error> {
     let delay = std::time::Duration::from_secs(u64::from(state.config.radius.dae_in_tunnel_delay_secs));
     Ok(crate::dae::hold_in_tunnel(conn, ip, since, delay).await? > 0)
-}
-
-/// `path` with the disconnect-soon notice when `held`.
-pub(crate) fn with_notice(path: &str, held: bool) -> String {
-    if !held {
-        return path.to_owned();
-    }
-    let sep = if path.contains('?') { '&' } else { '?' };
-    format!("{path}{sep}notice={NOTICE_DISCONNECT_SOON}")
 }
 
 /// Shared state for all listeners.

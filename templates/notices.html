@@ -1,0 +1,2 @@
+{% for n in notices %}<p class="alert alert-{{ n.tone }}" role="status" data-notice="{{ n.code }}">{{ n.text }}</p>
+{% endfor %}

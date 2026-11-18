@@ -230,7 +230,7 @@ impl IntoResponse for AppError {
     }
 }
 
-fn wants_json(accept: Option<&HeaderValue>) -> bool {
+pub(super) fn wants_json(accept: Option<&HeaderValue>) -> bool {
     accept
         .and_then(|v| v.to_str().ok())
         .is_some_and(|a| a.contains("application/json") || a.contains("application/problem+json"))

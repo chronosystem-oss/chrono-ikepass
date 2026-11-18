@@ -299,7 +299,7 @@ async fn approval_from_the_device_list() {
         )
         .await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
-    assert_eq!(r.location(), "/devices");
+    assert_eq!(r.location(), "/devices?notice=approval-revoked");
     let html = app.get("/devices").await.text();
     assert!(
         html.contains("<span class=\"badge badge-off\">Not approved</span>"),
@@ -313,7 +313,7 @@ async fn approval_from_the_device_list() {
             &[("csrf", &csrf), ("next", "/devices")],
         )
         .await;
-    assert_eq!(r.location(), "/devices");
+    assert_eq!(r.location(), "/devices?notice=approved");
     // Any other next falls back to the device page.
     let r = app
         .post(
@@ -321,11 +321,11 @@ async fn approval_from_the_device_list() {
             &[("csrf", &csrf), ("next", "https://evil.example/")],
         )
         .await;
-    assert_eq!(r.location(), format!("/devices/{id}"));
+    assert_eq!(r.location(), format!("/devices/{id}?notice=approved"));
     let r = app
         .post(&format!("/devices/{id}/approval/revoke"), &[("csrf", &csrf)])
         .await;
-    assert_eq!(r.location(), format!("/devices/{id}"));
+    assert_eq!(r.location(), format!("/devices/{id}?notice=approval-revoked"));
     let detail = app.get(&format!("/devices/{id}")).await.text();
     assert!(detail.contains("Revoke this device"), "{detail}");
 }

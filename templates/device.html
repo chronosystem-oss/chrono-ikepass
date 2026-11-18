@@ -6,7 +6,7 @@
 <h1>{{ d.label }}</h1>
 <span class="badge badge-{{ d.tone }}">{{ d.status }}</span>
 </div>
-{% if disconnect_soon %}<p class="alert alert-warning" role="status">{{ t.get("disconnect-soon") }}</p>{% endif %}
+{% include "notices.html" %}
 {% if d.can_approve %}
 <section class="card approval{% if d.approved %} is-approved{% endif %}" aria-labelledby="approval-title">
 <h2 id="approval-title">{{ t.get("section-approval") }}</h2>

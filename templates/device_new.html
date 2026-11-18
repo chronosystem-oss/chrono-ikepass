@@ -5,6 +5,7 @@
 <div class="page-header">
 <h1>{{ t.get("issue-title") }}</h1>
 </div>
+{% include "notices.html" %}
 <form method="post" action="/devices" class="card stack">
 <p class="muted">{{ t.get("issue-intro") }}</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">

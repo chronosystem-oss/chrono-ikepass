@@ -114,8 +114,8 @@ main:has(nav.admin) { max-width: 76rem; }
 .hero .btn { margin-top: 0.5rem; }
 .empty { text-align: center; padding: 2rem 1.25rem; }
 .danger-zone { border-color: color-mix(in srgb, var(--destructive) 35%, var(--border)); }
-.error-page h1 { margin-bottom: 0.5rem; }
-.error-page .row { margin-top: 1rem; }
+.error-page h1, .reauth h1 { margin-bottom: 0.5rem; }
+.error-page .row, .reauth .row { margin-top: 1rem; }
 
 /* Buttons. A plain <button> looks like the primary one. */
 .btn, button { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
@@ -155,6 +155,8 @@ main:has(nav.admin) { max-width: 76rem; }
   border-radius: var(--radius); background: var(--card); font-size: 0.9375rem; }
 .alert-warning { border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
   background: color-mix(in srgb, var(--warning) 8%, var(--card)); }
+.alert-success { border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+  background: color-mix(in srgb, var(--success) 8%, var(--card)); }
 .hint { margin: 0.5rem 0 0; padding: 0.625rem 0.75rem; border-radius: var(--radius);
   background: var(--muted); color: var(--muted-foreground); font-size: 0.875rem; }
 

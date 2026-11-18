@@ -16,8 +16,9 @@ use uuid::Uuid;
 
 use super::error::{AppError, Code};
 use super::i18n::{self, Lang, Ui};
+use super::notice::{self, Notice};
 use super::session::{self, Authed};
-use super::{AppState, NOTICE_DISCONNECT_SOON, hold_own_tunnel, with_notice};
+use super::{AppState, hold_own_tunnel};
 use crate::admin::{self, AdminError, By, DeviceFilter};
 use crate::audit::{self, Filter};
 use crate::config::{Config, Locale};
@@ -131,7 +132,7 @@ struct DevicesPage<'a> {
     pending: usize,
     pending_note: String,
     next_page: Option<String>,
-    disconnect_soon: bool,
+    notices: Vec<Notice>,
 }
 
 const STATUSES: [&str; 4] = ["pending_admin", "active", "revoked", "expired"];
@@ -219,7 +220,7 @@ pub(super) async fn devices(
             }),
             q: search,
             devices: views,
-            disconnect_soon: q.notice == NOTICE_DISCONNECT_SOON,
+            notices: notice::parse(t, &q.notice),
         },
         locale,
     )
@@ -262,7 +263,12 @@ async fn device_action(
         state.notifier.wake();
         tracing::info!(device = %id, admin = %admin.0.user.id, action, "admin action");
     }
-    Ok(Redirect::to(&with_notice("/admin/devices", held)).into_response())
+    let done = match action {
+        "device_allow" => "admin-allowed",
+        "device_reject" => "admin-rejected",
+        _ => "admin-revoked",
+    };
+    Ok(Redirect::to(&notice::to("/admin/devices", &[done], held)).into_response())
 }
 
 pub(super) async fn allow(
@@ -321,7 +327,7 @@ struct SessionsPage<'a> {
     section: &'static str,
     q: String,
     sessions: Vec<SessionView>,
-    disconnect_soon: bool,
+    notices: Vec<Notice>,
 }
 
 #[derive(Deserialize, Default)]
@@ -369,7 +375,7 @@ pub(super) async fn sessions(
             section: "sessions",
             q: search,
             sessions,
-            disconnect_soon: q.notice == NOTICE_DISCONNECT_SOON,
+            notices: notice::parse(t, &q.notice),
         },
         locale,
     )
@@ -398,7 +404,7 @@ pub(super) async fn disconnect(
     if queued > 0 {
         state.dae.wake();
     }
-    Ok(Redirect::to(&with_notice("/admin/sessions", held)).into_response())
+    Ok(Redirect::to(&notice::to("/admin/sessions", &["admin-disconnected"], held)).into_response())
 }
 
 // --- audit ------------------------------------------------------------------------------

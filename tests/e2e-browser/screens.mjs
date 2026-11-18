@@ -153,6 +153,24 @@ try {
   await page.waitForURL(/\/devices\/[0-9a-f-]{36}$/);
   await shoot(page, "device");
 
+  // A plain sign-in (the IdP's SSO skips its form) leaves no recent sign-in: renewing the
+  // credentials shows the sign-in page, and coming back asks to press the button again.
+  const device = new URL(page.url()).pathname;
+  await page.goto(`${BASE}/login`);
+  await page.waitForURL(`${BASE}/devices`);
+  await page.goto(`${BASE}${device}`);
+  await Promise.all([page.waitForSelector("#reauth-login"), page.click(`form[action="${device}/rotate"] button[type="submit"]`)]);
+  await shoot(page, "reauth");
+  await page.click("#reauth-login");
+  await signInIfAsked(page);
+  await page.waitForSelector('[data-notice="reauth-rotate"]');
+  await shoot(page, "notice-reauth");
+  await Promise.all([
+    page.waitForSelector('[data-notice="renamed"]'),
+    page.click(`form[action="${device}/rename"] button[type="submit"]`),
+  ]);
+  await shoot(page, "notice-renamed");
+
   await page.goto(`${BASE}/p/${"A".repeat(43)}`);
   await shoot(page, "error");
 

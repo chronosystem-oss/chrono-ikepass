@@ -730,6 +730,21 @@ pub fn problem_code(r: &Resp) -> String {
     v["code"].as_str().unwrap_or_default().to_owned()
 }
 
+/// The sign-in link of the page a POST gets when it needs a recent sign-in.
+pub fn reauth_link(r: &Resp) -> String {
+    let t = r.text();
+    let start = t
+        .find(r#"id="reauth-login" class="btn btn-primary" href=""#)
+        .map(|i| i + 48)
+        .unwrap_or_else(|| panic!("no sign-in link in {t}"));
+    let end = t[start..].find('"').unwrap();
+    t[start..start + end]
+        .replace("&amp;", "&")
+        .replace("&#38;", "&")
+        .replace("&#x2f;", "/")
+        .replace("&#47;", "/")
+}
+
 /// Pulls the error code out of the HTML error page.
 pub fn html_code(r: &Resp) -> String {
     let t = r.text();

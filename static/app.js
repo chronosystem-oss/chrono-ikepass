@@ -8,3 +8,12 @@ document.addEventListener("click", function (ev) {
     setTimeout(function () { b.textContent = label; }, 2000);
   });
 });
+
+// A notice (?notice=) is shown once: drop it from the address so a reload or a bookmark does
+// not show it again. The page shows it without JavaScript too.
+(function () {
+  var url = new URL(window.location.href);
+  if (!url.searchParams.has("notice") || !window.history.replaceState) return;
+  url.searchParams.delete("notice");
+  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+})();

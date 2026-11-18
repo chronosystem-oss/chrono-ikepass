@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use common::{App, MockIdp, Options, html_code, now_secs};
+use common::{App, MockIdp, Options, html_code, now_secs, reauth_link};
 use ikepass::config::NasConfig;
 use ikepass::dae::{self, Dae, packet};
 use ikepass::scheduler;
@@ -122,23 +122,40 @@ async fn approve_needs_a_fresh_sign_in() {
     other.login(&idp, "alice").await;
     let csrf = other.csrf().await;
     let path = format!("/devices/{id}/approve");
+    // Not a redirect: CSP form-action would block the chain to the IdP after the POST. A page
+    // links to the sign-in instead.
     let r = other.post(&path, &[("csrf", &csrf)]).await;
-    assert_eq!(r.status, StatusCode::SEE_OTHER);
-    assert_eq!(r.location(), format!("/login?purpose=approve&next=/devices/{id}"));
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.location().is_empty());
+    let link = reauth_link(&r);
+    assert_eq!(
+        link,
+        format!("/login?purpose=approve&next=%2Fdevices%2F{id}%3Fnotice%3Dreauth-approve")
+    );
+    assert!(r.text().contains("Sign in again first"), "{}", r.text());
     assert_eq!(approvals(&pool, id).await.len(), 1);
 
-    // The approval step-up asks for prompt=login and comes back to the device page.
-    let r = other.get(&r.location()).await;
+    // The approval step-up asks for prompt=login and comes back to the device page, which
+    // asks to press the button again.
+    let r = other.get(&link).await;
     let loc = r.location();
     assert!(loc.contains("prompt=login") && !loc.contains("max_age"), "{loc}");
     let cb = idp.authorize(&loc, "alice", |_, _| {});
     let r = other.get(&cb).await;
-    assert_eq!(r.location(), format!("/devices/{id}"));
+    assert_eq!(r.location(), format!("/devices/{id}?notice=reauth-approve"));
+    let page = other.get(&r.location()).await.text();
+    assert!(
+        page.contains(r#"data-notice="reauth-approve""#) && page.contains("Approve&#34; once more"),
+        "{page}"
+    );
+    assert_eq!(approvals(&pool, id).await.len(), 1, "returning does not approve");
     let csrf = other.csrf().await;
     let before = now_ms();
     let r = other.post(&path, &[("csrf", &csrf)]).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
-    assert_eq!(r.location(), format!("/devices/{id}"));
+    assert_eq!(r.location(), format!("/devices/{id}?notice=approved"));
+    let page = other.get(&r.location()).await.text();
+    assert!(page.contains("Approved. The device can connect now."), "{page}");
     let rows = approvals(&pool, id).await;
     assert_eq!(rows.len(), 2, "re-approving adds a row");
     let (created, expires, revoked, class) = rows[1].clone();
@@ -172,6 +189,102 @@ async fn approve_needs_a_fresh_sign_in() {
         .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     assert_eq!(html_code(&r), "E_FRESH_AUTH_REQUIRED");
+}
+
+/// Renewing the credentials from a session without a recent sign-in: the page links to the
+/// sign-in, which comes back to the device; pressing again goes to the pickup page.
+#[tokio::test]
+async fn rotate_without_a_fresh_sign_in_goes_through_a_sign_in_page() {
+    let (idp, mut app) = setup().await;
+    let id = issued(&idp, &mut app).await;
+    let pool = app.state.pool.clone();
+    let mut other = app.new_browser();
+    other.login(&idp, "alice").await;
+    let csrf = other.csrf().await;
+    let path = format!("/devices/{id}/rotate");
+    let form = [("csrf", csrf.as_str()), ("idempotency_key", "k-rotate-stale-1")];
+    let r = other.post(&path, &form).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.location().is_empty());
+    let link = reauth_link(&r);
+    assert_eq!(
+        link,
+        format!("/login?purpose=issue&next=%2Fdevices%2F{id}%3Fnotice%3Dreauth-rotate")
+    );
+    assert!(
+        r.text().contains(&format!(r#"href="/devices/{id}""#)),
+        "back link"
+    );
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM devices")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(count().await, 1);
+
+    // Someone else's device: 404 before any sign-in page.
+    let mut bob = app.new_browser();
+    bob.login(&idp, "bob").await;
+    let bob_csrf = bob.csrf().await;
+    let r = bob
+        .post(
+            &path,
+            &[("csrf", bob_csrf.as_str()), ("idempotency_key", "k-rotate-bob-1")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    let r = other.get(&link).await;
+    let cb = idp.authorize(&r.location(), "alice", |_, _| {});
+    let r = other.get(&cb).await;
+    assert_eq!(r.location(), format!("/devices/{id}?notice=reauth-rotate"));
+    let page = other.get(&r.location()).await.text();
+    assert!(page.contains("Renew credentials&#34; once more"), "{page}");
+    assert_eq!(count().await, 1, "returning does not rotate");
+
+    let csrf = other.csrf().await;
+    let r = other
+        .post(
+            &path,
+            &[("csrf", csrf.as_str()), ("idempotency_key", "k-rotate-stale-2")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
+    assert!(r.location().starts_with("/p/"), "{}", r.location());
+    let page = other.get(&r.location()).await.text();
+    assert!(page.contains(r#"data-notice="rotated""#), "{page}");
+    assert_eq!(count().await, 2);
+}
+
+/// `?notice=` shows catalogue text for known codes only; nothing of the URL is echoed.
+#[tokio::test]
+async fn unknown_notices_are_ignored() {
+    let (idp, mut app) = setup().await;
+    let id = issued(&idp, &mut app).await;
+    for path in ["/devices", &format!("/devices/{id}"), "/devices/new"] {
+        let url = format!("{path}?notice=%3Cb%3Eowned%3C%2Fb%3E,call-support-now,issued,rotated");
+        let page = app.get(&url).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        let html = page.text();
+        assert!(!html.contains("data-notice"), "{path}: {html}");
+        assert!(
+            !html.contains("owned") && !html.contains("call-support-now"),
+            "{path}"
+        );
+    }
+    let page = app
+        .get(&format!("/devices/{id}?notice=approved,%3Cscript%3E"))
+        .await
+        .text();
+    assert_eq!(page.matches("data-notice=").count(), 1, "{page}");
+    // Japanese.
+    let req = axum::http::Request::get("/devices?notice=approved")
+        .header("accept-language", "ja")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let page = app.send(req).await.text();
+    assert!(page.contains("承認しました。"), "{page}");
 }
 
 #[tokio::test]
@@ -223,9 +336,9 @@ async fn issuance_grants_an_approval_only_under_an_equally_strict_policy() {
         .post(&format!("/devices/{id}/approve"), &[("csrf", &csrf)])
         .await;
     assert!(
-        r.location().starts_with("/login?purpose=approve"),
+        reauth_link(&r).starts_with("/login?purpose=approve"),
         "{}",
-        r.location()
+        r.text()
     );
     let page = app.get(&format!("/devices/{id}")).await.text();
     assert!(
@@ -420,7 +533,10 @@ async fn in_tunnel_requests_delay_their_own_disconnect() {
     app.ip = "10.64.10.5:50000".parse().unwrap();
     let r = app.post(&revoke, &[("csrf", &csrf)]).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
-    assert_eq!(r.location(), format!("/devices/{id}?notice=disconnect-soon"));
+    assert_eq!(
+        r.location(),
+        format!("/devices/{id}?notice=approval-revoked,disconnect-soon")
+    );
     let holds = dae_holds(&pool).await;
     assert_eq!(holds[0].0, "acct-in");
     assert!((2900..=3100).contains(&holds[0].1), "{holds:?}");
@@ -437,7 +553,7 @@ async fn in_tunnel_requests_delay_their_own_disconnect() {
     );
     app.ip = "203.0.113.10:50000".parse().unwrap();
     let r = app.post(&revoke, &[("csrf", &csrf)]).await;
-    assert_eq!(r.location(), format!("/devices/{id}"));
+    assert_eq!(r.location(), format!("/devices/{id}?notice=approval-revoked"));
     assert!(dae_holds(&pool).await.iter().all(|h| h.1 == 0));
 
     // X-Forwarded-For counts only from a trusted proxy (here 127.0.0.1).
@@ -461,7 +577,7 @@ async fn in_tunnel_requests_delay_their_own_disconnect() {
             .unwrap();
         let r = app.send(req).await;
         assert_eq!(r.status, StatusCode::SEE_OTHER, "{peer}: {}", r.text());
-        assert_eq!(r.location().contains("notice=disconnect-soon"), held, "{peer}");
+        assert_eq!(r.location().contains("disconnect-soon"), held, "{peer}");
         let holds = dae_holds(&pool).await;
         assert_eq!(holds[0].1 > 0, held, "{peer}: {holds:?}");
         assert_eq!(holds[1].1, 0);
@@ -473,7 +589,7 @@ async fn in_tunnel_requests_delay_their_own_disconnect() {
     let r = app
         .post(&format!("/devices/{id}/revoke"), &[("csrf", &csrf)])
         .await;
-    assert_eq!(r.location(), "/devices?notice=disconnect-soon");
+    assert_eq!(r.location(), "/devices?notice=revoked,disconnect-soon");
     assert!(app.get(&r.location()).await.text().contains(NOTE));
     let holds = dae_holds(&pool).await;
     assert!(holds[0].1 > 0 && holds[1].1 == 0, "{holds:?}");
@@ -484,7 +600,7 @@ async fn in_tunnel_requests_delay_their_own_disconnect() {
     open_session(&pool, second, "acct-2", 1000).await;
     finish_dae(&pool).await;
     let r = app.post("/devices/revoke-all", &[("csrf", &csrf)]).await;
-    assert_eq!(r.location(), "/devices?notice=disconnect-soon");
+    assert_eq!(r.location(), "/devices?notice=revoked-all,disconnect-soon");
     assert!(dae_holds(&pool).await[0].1 > 0);
 }
 
@@ -505,7 +621,7 @@ async fn in_tunnel_delay_zero_disconnects_at_once() {
     let r = app
         .post(&format!("/devices/{id}/approval/revoke"), &[("csrf", &csrf)])
         .await;
-    assert_eq!(r.location(), format!("/devices/{id}"));
+    assert_eq!(r.location(), format!("/devices/{id}?notice=approval-revoked"));
     assert_eq!(dae_holds(&pool).await, [("acct-in".to_owned(), 0)]);
 }
 

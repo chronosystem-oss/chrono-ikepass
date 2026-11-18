@@ -4,6 +4,7 @@
 <div class="page-header">
 <h1>{{ t.get("pickup-title") }}</h1>
 </div>
+{% include "notices.html" %}
 <p class="alert alert-warning">{{ t.get("pickup-once") }}</p>
 {% if let Some((url, label)) = download %}
 <p><a class="btn btn-primary btn-block btn-lg" href="{{ url }}" download>{{ label }}</a></p>
