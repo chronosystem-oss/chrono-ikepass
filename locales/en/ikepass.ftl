@@ -186,3 +186,109 @@ ps1-saving = Connecting once to save the password...
 ps1-saved = The password was saved.
 ps1-not-saved = The connection was created, but connecting failed, so the password may not be saved. Is this device approved? Approve it and run the script again, or enter the password when you first connect.
 ps1-done = Done. Delete this script file now; it contains the password.
+
+## Notification emails (plain text). Variables: name (VPN name), login, label, user, at,
+## until, reason, nas, result, kinds, days, station, link, url. Never put secrets here.
+
+mail-footer = Sent by { $name } ({ $url }). Do not reply to this message.
+mail-device_issued-subject = [{ $name }] New VPN device: { $label }
+mail-device_issued-body =
+    A VPN device was added to your account.
+
+    Device: { $label }
+    Login name: { $login }
+    Time: { $at }
+
+    If this was not you, sign in and revoke the device here (opening the link alone changes nothing):
+    { $link }
+mail-pending_admin-subject = [{ $name }] Device awaiting administrator approval: { $label }
+mail-pending_admin-body =
+    The device { $label } ({ $login }) of { $user } was added at { $at } and waits for an administrator to allow it.
+    It cannot connect until then.
+
+    { $link }
+mail-device_allowed-subject = [{ $name }] Device allowed: { $label }
+mail-device_allowed-body =
+    An administrator allowed your device { $label } ({ $login }) at { $at }.
+    Approve it on the device page to connect:
+    { $link }
+mail-device_revoked-subject = [{ $name }] Device revoked: { $label }
+mail-device_revoked-body =
+    The device { $label } ({ $login }) was revoked at { $at } (reason: { $reason }). It can no longer connect.
+
+    { $link }
+mail-approval_created-subject = [{ $name }] Device approved: { $label }
+mail-approval_created-body =
+    Your device { $label } ({ $login }) was approved at { $at } until { $until }.
+
+    { $link }
+mail-credential_expiring-subject = [{ $name }] Credentials expire in { $days } days: { $label }
+mail-credential_expiring-body =
+    The credentials of your device { $label } ({ $login }) expire on { $until }.
+    Renew them on the device page before then:
+    { $link }
+mail-flag_raised-subject = [{ $name }] Unusual connection: { $login }
+mail-flag_raised-body =
+    { $login } connected from { $station } through { $nas } at { $at }, and it differs from where the device was approved ({ $kinds }).
+    This is only a warning; the connection was not blocked.
+
+    { $link }
+mail-dae_failed-subject = [{ $name }] Disconnect failed: { $login }
+mail-dae_failed-body =
+    The disconnect request for { $login } to { $nas } failed at { $at } (result: { $result }, reason: { $reason }).
+    The session may still be connected. Check the gateway.
+
+    { $link }
+
+## Issuance check (link in the issuance email)
+
+review-title = Was this you?
+review-intro = A VPN device was added to your account. Check the details below.
+review-not-me = If you did not add this device, revoke it now. It is disconnected at once.
+review-already-inactive = This device is no longer active. Nothing else to do.
+review-looks-fine = It was me: open the device page
+
+## Admin pages
+
+admin-link = Administration
+admin-devices = All devices
+admin-sessions = Connected sessions
+admin-audit = Audit log
+admin-policy = Configuration
+admin-own-devices = My devices
+admin-search = Search
+admin-any = Any
+admin-filter = Filter
+admin-no-results = Nothing found.
+admin-next-page = Next page
+admin-older = Older entries
+admin-col-user = User
+admin-col-last-connect = Last connected
+admin-col-nas = Gateway
+admin-col-address = Address
+admin-col-started = Connected since
+admin-col-flags = Flags
+admin-col-time = Time (UTC)
+admin-col-action = Action
+admin-col-actor = Actor
+admin-col-target = Target
+admin-col-result = Result
+admin-col-ip = IP address
+admin-col-details = Details
+admin-from = From
+admin-to = To
+admin-csv = Download CSV
+admin-allow = Allow
+admin-reject = Reject
+admin-history = History
+admin-open-sessions = { $n } connected
+admin-pending-note = { $n } device(s) on this page await your approval.
+admin-revoke-hint = Revoking disconnects the device and cannot be undone. The owner is notified.
+admin-no-sessions = No device is connected.
+admin-disconnect = Disconnect
+admin-disconnecting = Disconnecting…
+admin-disconnect-hint = Disconnecting ends the session only; the device may connect again while it is approved. Revoke the device to keep it out.
+admin-policy-hint = The configuration in effect, read only. Change it in the configuration file and restart. Secrets are not part of the configuration; only the names of their environment variables are shown.
+
+error-session-not-found-title = Session not found
+error-session-not-found-message = The session does not exist or has already ended.

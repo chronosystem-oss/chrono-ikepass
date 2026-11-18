@@ -8,7 +8,7 @@ use ipnet::IpNet;
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub server: ServerConfig,
@@ -38,10 +38,12 @@ pub struct Config {
     #[serde(default)]
     pub scheduler: SchedulerConfig,
     #[serde(default)]
+    pub audit: AuditConfig,
+    #[serde(default)]
     pub log: LogConfig,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     #[serde(default = "d_public_listen")]
@@ -88,7 +90,7 @@ impl Locale {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TlsMode {
     /// Terminate TLS in ikepass with rustls.
@@ -98,7 +100,7 @@ pub enum TlsMode {
     Proxy,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsConfig {
     #[serde(default)]
@@ -112,7 +114,7 @@ pub struct TlsConfig {
     pub trusted_proxies: Vec<ProxyNet>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InternalTlsConfig {
     pub cert_file: PathBuf,
@@ -144,6 +146,12 @@ impl FromStr for ProxyNet {
     }
 }
 
+impl Serialize for ProxyNet {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0.to_string())
+    }
+}
+
 impl<'de> Deserialize<'de> for ProxyNet {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
@@ -151,7 +159,7 @@ impl<'de> Deserialize<'de> for ProxyNet {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageConfig {
     /// `sqlite:///absolute/path.db` or `sqlite:relative.db`.
@@ -175,7 +183,7 @@ fn d_max_conn() -> u32 {
     8
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CryptoConfig {
     pub primary: String,
@@ -187,7 +195,7 @@ pub struct CryptoConfig {
     pub keys_env: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OidcConfig {
     pub issuer: Url,
@@ -217,7 +225,7 @@ fn d_username_claim() -> String {
     "preferred_username".into()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VpnConfig {
     /// Domain part of login names.
@@ -236,9 +244,14 @@ pub struct VpnConfig {
     /// the gateway's traffic selectors; Apple and Android do.
     #[serde(default)]
     pub windows_split_routes: Vec<String>,
+    /// Windows only (design §7.3, threat-model R14, S-4). `true`: the script carries the
+    /// password and saves it by connecting once. `false`: the script creates the connection
+    /// without the password, which the user pastes from the pickup page at the first connect.
+    #[serde(default = "d_true")]
+    pub windows_embed_secret: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PolicyConfig {
     pub approval_hours: u32,
@@ -272,14 +285,14 @@ impl Default for PolicyConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassRule {
     pub idp_group: String,
     pub class: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RadiusConfig {
     /// Env var holding the HTTP Basic password used by rlm_rest.
@@ -300,7 +313,7 @@ impl Default for RadiusConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NasConfig {
     pub name: String,
@@ -312,19 +325,21 @@ pub struct NasConfig {
     pub dae_secret_env: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotifyEvent {
     DeviceIssued,
     DeviceRevoked,
     CredentialExpiring,
     PendingAdmin,
+    /// An administrator allowed a `pending_admin` device (M5).
+    DeviceAllowed,
     ApprovalCreated,
     FlagRaised,
     DaeFailed,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct NotifyConfig {
     pub notify_user_on: Vec<NotifyEvent>,
@@ -332,22 +347,35 @@ pub struct NotifyConfig {
     pub admin_emails: Vec<String>,
     pub smtp: Option<SmtpConfig>,
     pub webhook: Vec<WebhookConfig>,
+    /// PEM bundle trusted instead of the system roots for SMTP and webhooks (private CA).
+    #[serde(deserialize_with = "empty_path_as_none")]
+    pub ca_file: Option<PathBuf>,
+    /// Hours a notification is retried (exponential backoff) before it is given up.
+    pub retry_hours: u32,
 }
 
 impl Default for NotifyConfig {
     fn default() -> Self {
         use NotifyEvent::*;
         Self {
-            notify_user_on: vec![DeviceIssued, DeviceRevoked, CredentialExpiring, PendingAdmin],
+            notify_user_on: vec![
+                DeviceIssued,
+                DeviceRevoked,
+                CredentialExpiring,
+                PendingAdmin,
+                DeviceAllowed,
+            ],
             notify_admin_on: vec![PendingAdmin, FlagRaised, DaeFailed],
             admin_emails: Vec::new(),
             smtp: None,
             webhook: Vec::new(),
+            ca_file: None,
+            retry_hours: 24,
         }
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SmtpConfig {
     pub host: String,
@@ -361,20 +389,31 @@ pub struct SmtpConfig {
     pub username: Option<String>,
     #[serde(default, deserialize_with = "empty_string_as_none")]
     pub password_env: Option<String>,
+    /// Seconds to wait for the SMTP server per command.
+    #[serde(default = "d_smtp_timeout")]
+    pub timeout_secs: u32,
+}
+
+fn d_smtp_timeout() -> u32 {
+    30
 }
 
 fn d_smtp_port() -> u16 {
     587
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebhookConfig {
     pub url: Url,
+    /// `whsec_<base64>` (Standard Webhooks) or any other string used as raw key bytes.
     pub secret_env: String,
+    /// Events sent to this webhook. Absent = `notify_admin_on`.
+    #[serde(default)]
+    pub events: Option<Vec<NotifyEvent>>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct GeoConfig {
     pub enabled: bool,
@@ -384,7 +423,7 @@ pub struct GeoConfig {
     pub asn_mmdb: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RetentionConfig {
     pub audit_days: u32,
@@ -405,7 +444,7 @@ impl Default for RetentionConfig {
 }
 
 /// Periodic jobs (design §2.7, §2.9, §5.5).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SchedulerConfig {
     /// Seconds between passes.
@@ -423,7 +462,72 @@ impl Default for SchedulerConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+/// Where audit rows are copied as JSON Lines besides the database (design §8.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuditExport {
+    #[default]
+    None,
+    Stdout,
+    Syslog,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyslogFacility {
+    Auth,
+    #[default]
+    Authpriv,
+    Daemon,
+    Local0,
+    Local1,
+    Local2,
+    Local3,
+    Local4,
+    Local5,
+    Local6,
+    Local7,
+}
+
+impl SyslogFacility {
+    /// RFC 5424 facility code.
+    pub fn code(self) -> u8 {
+        match self {
+            SyslogFacility::Auth => 4,
+            SyslogFacility::Authpriv => 10,
+            SyslogFacility::Daemon => 3,
+            SyslogFacility::Local0 => 16,
+            SyslogFacility::Local1 => 17,
+            SyslogFacility::Local2 => 18,
+            SyslogFacility::Local3 => 19,
+            SyslogFacility::Local4 => 20,
+            SyslogFacility::Local5 => 21,
+            SyslogFacility::Local6 => 22,
+            SyslogFacility::Local7 => 23,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AuditConfig {
+    pub export: AuditExport,
+    /// Unix datagram socket of the local syslog daemon.
+    pub syslog_socket: PathBuf,
+    pub syslog_facility: SyslogFacility,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self {
+            export: AuditExport::None,
+            syslog_socket: PathBuf::from("/dev/log"),
+            syslog_facility: SyslogFacility::Authpriv,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogFormat {
     #[default]
@@ -431,7 +535,7 @@ pub enum LogFormat {
     Json,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LogConfig {
     pub format: LogFormat,

@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use super::client_ip::{self, ClientIp};
 use super::i18n::Lang;
 use super::session::Authed;
-use super::{AppState, auth, error, i18n, ui};
+use super::{AppState, admin, api, auth, error, i18n, ui};
 use crate::config::TlsMode;
 
 pub(super) fn router(state: AppState) -> Router {
@@ -37,6 +37,20 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/p/{token}", get(ui::pickup_page))
         .route("/p/{token}/profile.mobileconfig", get(ui::pickup_mobileconfig))
         .route("/p/{token}/install.ps1", get(ui::pickup_ps1))
+        .route("/devices/{id}/review", get(ui::review))
+        .route("/admin", get(admin::index))
+        .route("/admin/devices", get(admin::devices))
+        .route("/admin/devices/{id}/allow", post(admin::allow))
+        .route("/admin/devices/{id}/reject", post(admin::reject))
+        .route("/admin/devices/{id}/revoke", post(admin::revoke))
+        .route("/admin/sessions", get(admin::sessions))
+        .route("/admin/sessions/{id}/disconnect", post(admin::disconnect))
+        .route("/admin/audit", get(admin::audit_page))
+        .route("/admin/audit.csv", get(admin::audit_csv_download))
+        .route("/admin/policy", get(admin::policy))
+        .route("/api/v1/devices", get(api::devices))
+        .route("/api/v1/devices/{id}/revoke", post(api::revoke))
+        .route("/api/v1/audit", get(api::audit))
         .route("/lang", post(i18n::switch))
         .route("/static/app.css", get(ui::static_css))
         .route("/static/app.js", get(ui::static_js))

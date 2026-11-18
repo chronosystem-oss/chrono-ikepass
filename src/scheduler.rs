@@ -7,7 +7,9 @@
 //!    `expiry_grace_secs` after the approval or credential ended (defence in depth next
 //!    to Session-Timeout; also catches an Accounting-Start that arrived after a revoke)
 //! 4. sessions whose Interim-Updates stopped for 3 intervals are closed
-//! 5. retention deletes and short-lived rows (pickup payloads, logins, browser sessions)
+//! 5. retention deletes and short-lived rows (pickup payloads, logins, browser sessions,
+//!    delivered or given-up notifications after 30 days)
+//! 6. credential expiry reminders 14 and 3 days before (design §2.9, §8.6), once each
 //!
 //! Safe with one ikepass instance. Several instances against one database would
 //! each queue the same disconnects (harmless but noisy); leader election is later work.
@@ -32,6 +34,10 @@ pub const INTERIM_MISSES: i64 = 3;
 /// A failed Disconnect-Request for a session that is still open is tried again after this.
 pub const DAE_RETRY_AFTER_MS: i64 = 10 * 60 * 1000;
 const DAY_MS: i64 = 86_400_000;
+/// Delivered and given-up notifications are kept this long (for the admin's inspection).
+pub const OUTBOX_KEEP_MS: i64 = 30 * DAY_MS;
+/// Reminders before the credential expires (design §2.9): days, column.
+const REMINDERS: [(i64, &str); 2] = [(3, "remind3_at"), (14, "remind14_at")];
 const BATCH: i64 = 500;
 
 /// What one pass did.
@@ -46,6 +52,8 @@ pub struct Report {
     pub purged_devices: u64,
     pub purged_audit: u64,
     pub purged_dae: u64,
+    pub purged_outbox: u64,
+    pub reminders_queued: u64,
 }
 
 fn count(action: &'static str, n: u64) {
@@ -61,6 +69,7 @@ pub async fn run_once(pool: &SqlitePool, cfg: &Config, now: i64) -> Result<Repor
         rotations_revoked: retire_rotations(pool, cfg, now).await?,
         dae_queued: disconnect_overdue(pool, cfg, now).await?,
         sessions_closed: close_stale_sessions(pool, cfg, now).await?,
+        reminders_queued: remind_expiring(pool, cfg, now).await?,
         ..Report::default()
     };
     retention(pool, cfg, now, &mut r).await?;
@@ -68,13 +77,20 @@ pub async fn run_once(pool: &SqlitePool, cfg: &Config, now: i64) -> Result<Repor
         tracing::warn!(error = %e, "purging short-lived rows failed");
     }
     gauges(pool, now).await?;
+    crate::radius::refresh_session_gauge(pool, cfg).await;
     count("device_expired", r.devices_expired);
     count("rotation_revoked", r.rotations_revoked);
     count("dae_queued", r.dae_queued);
     count("session_closed", r.sessions_closed);
+    count("reminder_queued", r.reminders_queued);
     count(
         "purged",
-        r.purged_sessions + r.purged_approvals + r.purged_devices + r.purged_audit + r.purged_dae,
+        r.purged_sessions
+            + r.purged_approvals
+            + r.purged_devices
+            + r.purged_audit
+            + r.purged_dae
+            + r.purged_outbox,
     );
     if r != Report::default() {
         tracing::info!(?r, "scheduler pass");
@@ -336,12 +352,86 @@ async fn retention(pool: &SqlitePool, cfg: &Config, now: i64, r: &mut Report) ->
             .await?
             .rows_affected();
     }
+    r.purged_outbox = sqlx::query("DELETE FROM outbox WHERE COALESCE(sent_at, dead_at) <= ?1")
+        .bind(now - OUTBOX_KEEP_MS)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
     r.purged_audit = sqlx::query("DELETE FROM audit_log WHERE ts <= ?1")
         .bind(audit_cut)
         .execute(&mut *tx)
         .await?
         .rows_affected();
     tx.commit().await
+}
+
+/// Design §2.9 / §8.6: "your credentials expire in 14 (3) days", once each. A reminder
+/// whose moment had already passed when the device was issued (a credential shorter than
+/// the threshold) is skipped, as is a device that a rotation already replaces. When both
+/// are due (a missed 14-day window), only the 3-day one is sent.
+async fn remind_expiring(pool: &SqlitePool, cfg: &Config, now: i64) -> Result<u64, sqlx::Error> {
+    let mut n = 0;
+    for (days, column) in REMINDERS {
+        let window = days * DAY_MS;
+        // `column` is one of two constants.
+        let select = match column {
+            "remind3_at" => {
+                "SELECT d.id, d.user_id, d.login_name, d.label, d.expires_at FROM devices d \
+                 WHERE d.status = 'active' AND d.remind3_at IS NULL AND d.expires_at > ?1 \
+                 AND d.expires_at - ?2 <= ?1 AND d.expires_at - d.created_at > ?2 \
+                 AND NOT EXISTS (SELECT 1 FROM devices n WHERE n.replaces_device_id = d.id \
+                   AND n.status IN ('active', 'pending_admin')) LIMIT ?3"
+            }
+            _ => {
+                "SELECT d.id, d.user_id, d.login_name, d.label, d.expires_at FROM devices d \
+                 WHERE d.status = 'active' AND d.remind14_at IS NULL AND d.remind3_at IS NULL \
+                 AND d.expires_at > ?1 AND d.expires_at - ?2 <= ?1 AND d.expires_at - d.created_at > ?2 \
+                 AND NOT EXISTS (SELECT 1 FROM devices n WHERE n.replaces_device_id = d.id \
+                   AND n.status IN ('active', 'pending_admin')) LIMIT ?3"
+            }
+        };
+        let rows: Vec<(Uuid, Uuid, String, String, i64)> = sqlx::query_as(select)
+            .bind(now)
+            .bind(window)
+            .bind(BATCH)
+            .fetch_all(pool)
+            .await?;
+        if rows.is_empty() {
+            continue;
+        }
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        for (id, owner, login_name, label, expires_at) in rows {
+            let update = if column == "remind3_at" {
+                "UPDATE devices SET remind3_at = ?2, remind14_at = COALESCE(remind14_at, ?2) WHERE id = ?1"
+            } else {
+                "UPDATE devices SET remind14_at = ?2 WHERE id = ?1"
+            };
+            sqlx::query(update).bind(id).bind(now).execute(&mut *tx).await?;
+            let Some(user) = users::get(&mut tx, owner).await? else {
+                continue;
+            };
+            crate::outbox::enqueue(
+                &mut tx,
+                cfg,
+                crate::config::NotifyEvent::CredentialExpiring,
+                (&user).into(),
+                &json!({
+                    "event": "credential_expiring",
+                    "device_id": id.to_string(),
+                    "login_name": login_name,
+                    "label": label,
+                    "user": user.login_base,
+                    "expires_at": expires_at,
+                    "days": days,
+                    "at": now,
+                }),
+            )
+            .await?;
+            n += 1;
+        }
+        tx.commit().await?;
+    }
+    Ok(n)
 }
 
 async fn gauges(pool: &SqlitePool, now: i64) -> Result<(), sqlx::Error> {

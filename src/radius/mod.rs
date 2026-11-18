@@ -115,7 +115,7 @@ impl RadiusState {
         }
     }
 
-    fn geo(&self) -> Option<Arc<dyn GeoLookup>> {
+    pub fn geo(&self) -> Option<Arc<dyn GeoLookup>> {
         self.geo.read().ok().and_then(|g| g.clone())
     }
 
@@ -841,6 +841,8 @@ async fn raise_flags(
     }
     let details = json!({
         "device_id": device_id.to_string(),
+        "login_name": req.login,
+        "at": now_ms(),
         "kinds": flags,
         "nas": nas,
         "acct_session_id": acct_id,
@@ -854,18 +856,14 @@ async fn raise_flags(
             .details(details.clone()),
     )
     .await?;
-    // Queued only; delivery is M5.
-    let email: Option<Option<String>> = sqlx::query_scalar("SELECT email FROM users WHERE id = ?1")
-        .bind(user_id)
-        .fetch_optional(&mut *conn)
-        .await?;
+    let user = crate::users::get(&mut *conn, user_id).await?;
     let mut note = details;
     note["event"] = json!("flag_raised");
     outbox::enqueue(
         conn,
-        &cfg.notify,
+        cfg,
         NotifyEvent::FlagRaised,
-        email.flatten().as_deref(),
+        user.as_ref().map(outbox::UserTo::from).unwrap_or_default(),
         &note,
     )
     .await?;
@@ -873,7 +871,7 @@ async fn raise_flags(
 }
 
 /// `ikepass_sessions_active{nas}`; configured NAS without sessions report 0.
-async fn refresh_session_gauge(pool: &SqlitePool, cfg: &Config) {
+pub async fn refresh_session_gauge(pool: &SqlitePool, cfg: &Config) {
     let rows: Result<Vec<(String, i64)>, _> =
         sqlx::query_as("SELECT nas_id, COUNT(*) FROM sessions WHERE stopped_at IS NULL GROUP BY nas_id")
             .fetch_all(pool)

@@ -29,3 +29,10 @@ ol.steps li { margin-bottom: .5rem; }
 fieldset.os { border: 1px solid #8884; border-radius: .3rem; }
 label.choice { font-weight: normal; padding: .2rem 0; }
 table.android th[scope=row] { white-space: nowrap; }
+nav.admin { display: flex; flex-wrap: wrap; gap: 1rem; margin-bottom: 1rem; }
+nav.admin a[aria-current] { font-weight: 600; text-decoration: none; }
+form.filters { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: flex-end; margin-bottom: 1rem; }
+form.filters label { font-weight: normal; }
+table.admin { font-size: .9rem; }
+table.audit code.details { font-size: .8rem; }
+pre.policy { overflow-x: auto; padding: .5rem; border: 1px solid #8884; }

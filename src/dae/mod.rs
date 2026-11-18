@@ -51,6 +51,8 @@ pub enum Cause {
     Rotated,
     ApprovalExpired,
     CredentialExpired,
+    /// An administrator disconnected the session (M5).
+    AdminDisconnect,
 }
 
 impl Cause {
@@ -61,6 +63,7 @@ impl Cause {
             Cause::Rotated => "rotated",
             Cause::ApprovalExpired => "approval_expired",
             Cause::CredentialExpired => "credential_expired",
+            Cause::AdminDisconnect => "admin_disconnect",
         }
     }
 }
@@ -445,9 +448,9 @@ async fn record(
     if !ok {
         outbox::enqueue(
             &mut tx,
-            &cfg.notify,
+            cfg,
             NotifyEvent::DaeFailed,
-            None,
+            outbox::UserTo::default(),
             &json!({
                 "event": "dae_failed",
                 "device_id": p.device_id.to_string(),

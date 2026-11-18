@@ -1,5 +1,7 @@
 //! HTTP listeners (design §4.1): public, internal and metrics.
 
+mod admin;
+mod api;
 mod auth;
 pub mod client_ip;
 pub mod error;
@@ -50,6 +52,7 @@ pub struct Inner {
     pub limits: RateLimits,
     pub radius: Arc<RadiusState>,
     pub dae: Arc<Dae>,
+    pub notifier: Arc<crate::notify::Notifier>,
 }
 
 impl AppState {

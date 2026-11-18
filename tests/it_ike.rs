@@ -612,6 +612,7 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
             auth_time: None,
             acr: None,
             amr: Vec::new(),
+            geo: Default::default(),
         };
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         ikepass::approvals::revoke(&mut tx, &ctx, contractor.device_id)

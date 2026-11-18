@@ -2,8 +2,10 @@
 //!
 //! See docs/design.md for the overall design.
 
+pub mod admin;
 pub mod approvals;
 pub mod audit;
+pub mod audit_export;
 pub mod cli;
 pub mod config;
 pub mod crypto;
@@ -12,6 +14,7 @@ pub mod devices;
 pub mod domain;
 pub mod http;
 pub mod i18n;
+pub mod notify;
 pub mod oidc;
 pub mod outbox;
 pub mod profile;

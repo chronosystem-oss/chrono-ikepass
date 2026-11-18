@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{{ t.get("admin-audit") }}{% endblock %}
+{% block content %}
+{% include "admin_nav.html" %}
+<h1>{{ t.get("admin-audit") }}</h1>
+<form method="get" action="/admin/audit" class="filters">
+<label>{{ t.get("admin-col-action") }} <input name="action" value="{{ f.action }}" maxlength="64" placeholder="device."></label>
+<label>{{ t.get("admin-col-actor") }} <input name="actor" value="{{ f.actor }}" maxlength="64"></label>
+<label>{{ t.get("admin-col-target") }} <input name="target" value="{{ f.target }}" maxlength="64"></label>
+<label>{{ t.get("admin-col-result") }} <select name="result">
+<option value="">{{ t.get("admin-any") }}</option>
+<option value="ok"{% if f.result == "ok" %} selected{% endif %}>ok</option>
+<option value="fail"{% if f.result == "fail" %} selected{% endif %}>fail</option>
+</select></label>
+<label>{{ t.get("admin-from") }} <input name="from" type="date" value="{{ f.from }}"></label>
+<label>{{ t.get("admin-to") }} <input name="to" type="date" value="{{ f.to }}"></label>
+<button type="submit">{{ t.get("admin-filter") }}</button>
+<a class="button" href="{{ csv_link }}">{{ t.get("admin-csv") }}</a>
+</form>
+{% if rows.is_empty() %}
+<p>{{ t.get("admin-no-results") }}</p>
+{% else %}
+<table class="admin audit">
+<thead><tr><th>#</th><th>{{ t.get("admin-col-time") }}</th><th>{{ t.get("admin-col-action") }}</th><th>{{ t.get("admin-col-result") }}</th><th>{{ t.get("admin-col-actor") }}</th><th>{{ t.get("admin-col-target") }}</th><th>{{ t.get("admin-col-ip") }}</th><th>{{ t.get("admin-col-details") }}</th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr>
+<td>{{ r.seq }}</td>
+<td>{{ r.ts }}</td>
+<td><code>{{ r.action }}</code></td>
+<td>{{ r.result }}</td>
+<td>{{ r.actor }}</td>
+<td><code>{{ r.target }}</code></td>
+<td>{{ r.ip }}</td>
+<td><code class="details">{{ r.details }}</code></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% if let Some(older) = older %}<p><a href="{{ older }}">{{ t.get("admin-older") }}</a></p>{% endif %}
+{% endblock %}

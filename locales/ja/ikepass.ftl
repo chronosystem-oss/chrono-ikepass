@@ -186,3 +186,109 @@ ps1-saving = パスワードを保存するため 1 回接続しています...
 ps1-saved = パスワードを保存しました。
 ps1-not-saved = 接続は作りましたが 接続に失敗したため パスワードを保存できていない可能性があります。この端末は承認済みですか。承認してからもう一度スクリプトを実行するか 最初の接続でパスワードを入れてください。
 ps1-done = 完了しました。このスクリプトのファイルを今すぐ削除してください。パスワードが入っています。
+
+## 通知メール (プレーンテキスト)。変数: name (VPN の名前)・login・label・user・at・until・
+## reason・nas・result・kinds・days・station・link・url。秘密を入れない。
+
+mail-footer = { $name } ({ $url }) から送信しました。このメールには返信しないでください。
+mail-device_issued-subject = [{ $name }] 新しい VPN 端末: { $label }
+mail-device_issued-body =
+    あなたのアカウントに VPN の端末が追加されました。
+
+    端末: { $label }
+    ログイン名: { $login }
+    日時: { $at }
+
+    心当たりがなければ 次の画面にログインして端末を失効してください (リンクを開くだけでは何も変わりません)。
+    { $link }
+mail-pending_admin-subject = [{ $name }] 管理者の許可待ちの端末: { $label }
+mail-pending_admin-body =
+    { $user } の端末 { $label } ({ $login }) が { $at } に追加され 管理者の許可を待っています。
+    許可されるまで接続できません。
+
+    { $link }
+mail-device_allowed-subject = [{ $name }] 端末が許可されました: { $label }
+mail-device_allowed-body =
+    管理者が { $at } にあなたの端末 { $label } ({ $login }) を許可しました。
+    接続するには端末の画面で承認してください。
+    { $link }
+mail-device_revoked-subject = [{ $name }] 端末を失効しました: { $label }
+mail-device_revoked-body =
+    端末 { $label } ({ $login }) を { $at } に失効しました (理由: { $reason })。この端末はもう接続できません。
+
+    { $link }
+mail-approval_created-subject = [{ $name }] 端末を承認しました: { $label }
+mail-approval_created-body =
+    あなたの端末 { $label } ({ $login }) を { $at } に承認しました。期限は { $until } です。
+
+    { $link }
+mail-credential_expiring-subject = [{ $name }] 資格情報の期限まであと { $days } 日: { $label }
+mail-credential_expiring-body =
+    あなたの端末 { $label } ({ $login }) の資格情報は { $until } に期限が切れます。
+    それまでに端末の画面で更新してください。
+    { $link }
+mail-flag_raised-subject = [{ $name }] いつもと違う接続: { $login }
+mail-flag_raised-body =
+    { $login } が { $at } に { $nas } へ { $station } から接続し 承認した場所と違いました ({ $kinds })。
+    警告だけで 接続は止めていません。
+
+    { $link }
+mail-dae_failed-subject = [{ $name }] 切断に失敗しました: { $login }
+mail-dae_failed-body =
+    { $login } の { $nas } への切断要求が { $at } に失敗しました (結果: { $result }・理由: { $reason })。
+    セッションが残っているかもしれません。ゲートウェイを確認してください。
+
+    { $link }
+
+## 発行の確認 (発行の通知メールのリンク)
+
+review-title = あなたの操作ですか
+review-intro = あなたのアカウントに VPN の端末が追加されました。内容を確かめてください。
+review-not-me = この端末に心当たりがなければ すぐに失効してください。接続中でも切断されます。
+review-already-inactive = この端末はもう使えません。これ以上の操作は要りません。
+review-looks-fine = 自分の操作です: 端末の画面を開く
+
+## 管理画面
+
+admin-link = 管理
+admin-devices = 全端末
+admin-sessions = 接続中のセッション
+admin-audit = 監査ログ
+admin-policy = 設定
+admin-own-devices = 自分の端末
+admin-search = 検索
+admin-any = すべて
+admin-filter = 絞り込む
+admin-no-results = 見つかりません。
+admin-next-page = 次のページ
+admin-older = 古い記録
+admin-col-user = 利用者
+admin-col-last-connect = 最後の接続
+admin-col-nas = ゲートウェイ
+admin-col-address = アドレス
+admin-col-started = 接続の開始
+admin-col-flags = 警告
+admin-col-time = 日時 (UTC)
+admin-col-action = 操作
+admin-col-actor = 実行者
+admin-col-target = 対象
+admin-col-result = 結果
+admin-col-ip = IP アドレス
+admin-col-details = 詳細
+admin-from = 開始日
+admin-to = 終了日
+admin-csv = CSV をダウンロード
+admin-allow = 許可
+admin-reject = 却下
+admin-history = 履歴
+admin-open-sessions = 接続中 { $n }
+admin-pending-note = このページに あなたの許可を待つ端末が { $n } 台あります。
+admin-revoke-hint = 失効すると端末は切断され 元に戻せません。持ち主に通知します。
+admin-no-sessions = 接続中の端末はありません。
+admin-disconnect = 切断
+admin-disconnecting = 切断中…
+admin-disconnect-hint = 切断はセッションを終えるだけです。承認が残っていれば端末はまた接続できます。止めるには端末を失効してください。
+admin-policy-hint = 有効な設定です (読み取り専用)。変更は設定ファイルを直して再起動します。秘密は設定に含まれず 環境変数の名前だけを表示します。
+
+error-session-not-found-title = セッションが見つかりません
+error-session-not-found-message = セッションが無いか すでに終わっています。

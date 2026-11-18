@@ -300,6 +300,7 @@ pub(super) async fn callback(
             display_name: display_name.as_deref(),
             groups: &groups,
             vpn_class: vpn_class.as_deref(),
+            locale: Some(super::i18n::resolve(&headers, state.config.server.default_locale)),
         },
     )
     .await

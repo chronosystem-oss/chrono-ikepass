@@ -1,0 +1,7 @@
+<nav class="admin">
+<a href="/admin/devices"{% if section == "devices" %} aria-current="page"{% endif %}>{{ t.get("admin-devices") }}</a>
+<a href="/admin/sessions"{% if section == "sessions" %} aria-current="page"{% endif %}>{{ t.get("admin-sessions") }}</a>
+<a href="/admin/audit"{% if section == "audit" %} aria-current="page"{% endif %}>{{ t.get("admin-audit") }}</a>
+<a href="/admin/policy"{% if section == "policy" %} aria-current="page"{% endif %}>{{ t.get("admin-policy") }}</a>
+<a href="/devices">{{ t.get("admin-own-devices") }}</a>
+</nav>

@@ -158,6 +158,146 @@ pub async fn record(pool: &SqlitePool, e: &Entry) -> Result<(), sqlx::Error> {
     tx.commit().await
 }
 
+/// A stored row as shown by the admin UI, the CSV export, the API and the JSON Lines export.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Row {
+    pub seq: i64,
+    pub ts: i64,
+    pub actor_type: String,
+    pub actor_id: Option<String>,
+    pub action: String,
+    pub target: Option<String>,
+    pub result: String,
+    pub ip: Option<String>,
+    pub details: String,
+    pub hash: Vec<u8>,
+}
+
+impl Row {
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "seq": self.seq,
+            "ts": crate::notify::render::rfc3339_ms(self.ts),
+            "actor_type": self.actor_type,
+            "actor_id": self.actor_id,
+            "action": self.action,
+            "target": self.target,
+            "result": self.result,
+            "ip": self.ip,
+            "details": serde_json::from_str::<Value>(&self.details).unwrap_or(Value::Null),
+            "hash": hex::encode(&self.hash),
+        })
+    }
+}
+
+/// Filters of the admin audit view and API. Empty strings mean "any".
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    /// Rows with `seq` greater than this (API paging).
+    pub after_seq: Option<i64>,
+    /// Rows with `seq` less than this (UI paging, newest first).
+    pub before_seq: Option<i64>,
+    /// Exact action, or a prefix ending in `.` (`device.`).
+    pub action: String,
+    pub actor: String,
+    pub target: String,
+    pub result: String,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+    pub limit: i64,
+    /// Oldest first (API, export) instead of newest first (UI).
+    pub ascending: bool,
+}
+
+pub async fn list(pool: &SqlitePool, f: &Filter) -> Result<Vec<Row>, sqlx::Error> {
+    let (action_exact, action_prefix) = match f.action.strip_suffix('.') {
+        Some(p) if !p.is_empty() => (String::new(), format!("{p}.")),
+        _ => (f.action.clone(), String::new()),
+    };
+    macro_rules! select {
+        ($order:literal) => {
+            concat!(
+                "SELECT seq, ts, actor_type, actor_id, action, target, result, ip, details, hash FROM audit_log ",
+                "WHERE (?1 IS NULL OR seq > ?1) AND (?2 IS NULL OR seq < ?2) ",
+                "AND (?3 = '' OR action = ?3) AND (?4 = '' OR substr(action, 1, length(?4)) = ?4) ",
+                "AND (?5 = '' OR actor_id = ?5) AND (?6 = '' OR target = ?6) AND (?7 = '' OR result = ?7) ",
+                "AND (?8 IS NULL OR ts >= ?8) AND (?9 IS NULL OR ts < ?9) ORDER BY seq ",
+                $order,
+                " LIMIT ?10"
+            )
+        };
+    }
+    let sql = if f.ascending {
+        select!("ASC")
+    } else {
+        select!("DESC")
+    };
+    sqlx::query_as(sql)
+        .bind(f.after_seq)
+        .bind(f.before_seq)
+        .bind(action_exact)
+        .bind(action_prefix)
+        .bind(&f.actor)
+        .bind(&f.target)
+        .bind(&f.result)
+        .bind(f.from_ms)
+        .bind(f.to_ms)
+        .bind(f.limit.clamp(1, 10_000))
+        .fetch_all(pool)
+        .await
+}
+
+/// Rows of `devices` and `approvals` that have no audit row creating them (threat-model:
+/// an approval written straight into the database). Only rows newer than the oldest audit
+/// row still kept are checked, since retention may have removed the older audit rows.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Orphans {
+    pub devices: Vec<String>,
+    pub approvals: Vec<String>,
+}
+
+impl Orphans {
+    pub fn is_empty(&self) -> bool {
+        self.devices.is_empty() && self.approvals.is_empty()
+    }
+}
+
+pub async fn cross_check(pool: &SqlitePool) -> Result<Orphans, sqlx::Error> {
+    let oldest: Option<i64> = sqlx::query_scalar("SELECT MIN(ts) FROM audit_log")
+        .fetch_one(pool)
+        .await?;
+    let Some(oldest) = oldest else {
+        // No audit rows at all: every remaining row is unexplained.
+        return cross_check_since(pool, i64::MIN).await;
+    };
+    cross_check_since(pool, oldest).await
+}
+
+async fn cross_check_since(pool: &SqlitePool, since: i64) -> Result<Orphans, sqlx::Error> {
+    let devices: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT d.id FROM devices d WHERE d.created_at >= ?1 AND NOT EXISTS (SELECT 1 FROM audit_log a \
+         WHERE a.action = 'device.issue' AND a.target = lower(\
+           substr(hex(d.id), 1, 8) || '-' || substr(hex(d.id), 9, 4) || '-' || substr(hex(d.id), 13, 4) || '-' || \
+           substr(hex(d.id), 17, 4) || '-' || substr(hex(d.id), 21, 12))) ORDER BY d.created_at",
+    )
+    .bind(since)
+    .fetch_all(pool)
+    .await?;
+    let approvals: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT p.id FROM approvals p WHERE p.created_at >= ?1 AND NOT EXISTS (SELECT 1 FROM audit_log a \
+         WHERE a.action = 'approval.create' AND json_extract(a.details, '$.approval_id') = lower(\
+           substr(hex(p.id), 1, 8) || '-' || substr(hex(p.id), 9, 4) || '-' || substr(hex(p.id), 13, 4) || '-' || \
+           substr(hex(p.id), 17, 4) || '-' || substr(hex(p.id), 21, 12))) ORDER BY p.created_at",
+    )
+    .bind(since)
+    .fetch_all(pool)
+    .await?;
+    Ok(Orphans {
+        devices: devices.iter().map(ToString::to_string).collect(),
+        approvals: approvals.iter().map(ToString::to_string).collect(),
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum VerifyError {
     #[error("database: {0}")]

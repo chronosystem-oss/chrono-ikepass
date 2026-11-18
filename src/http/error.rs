@@ -30,10 +30,12 @@ pub enum Code {
     NoVpnClass,
     LoginNameUnavailable,
     Unavailable,
+    // Added in M5.
+    SessionNotFound,
 }
 
 impl Code {
-    pub const ALL: [Code; 16] = [
+    pub const ALL: [Code; 17] = [
         Code::AuthRequired,
         Code::FreshAuthRequired,
         Code::Forbidden,
@@ -50,6 +52,7 @@ impl Code {
         Code::NoVpnClass,
         Code::LoginNameUnavailable,
         Code::Unavailable,
+        Code::SessionNotFound,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -70,6 +73,7 @@ impl Code {
             Code::NoVpnClass => "E_NO_VPN_CLASS",
             Code::LoginNameUnavailable => "E_LOGIN_NAME_UNAVAILABLE",
             Code::Unavailable => "E_UNAVAILABLE",
+            Code::SessionNotFound => "E_SESSION_NOT_FOUND",
         }
     }
 
@@ -77,7 +81,7 @@ impl Code {
         match self {
             Code::AuthRequired | Code::FreshAuthRequired => StatusCode::UNAUTHORIZED,
             Code::Forbidden | Code::Csrf | Code::NoVpnClass => StatusCode::FORBIDDEN,
-            Code::DeviceNotFound => StatusCode::NOT_FOUND,
+            Code::DeviceNotFound | Code::SessionNotFound => StatusCode::NOT_FOUND,
             Code::DeviceLimit | Code::DeviceNotActive | Code::LoginNameUnavailable => StatusCode::CONFLICT,
             Code::TokenUsed | Code::TokenExpired => StatusCode::GONE,
             Code::IdempotencyConflict => StatusCode::UNPROCESSABLE_ENTITY,
@@ -210,7 +214,8 @@ fn wants_json(accept: Option<&HeaderValue>) -> bool {
 /// Renders [`AppError`] responses in the request's language, or as problem+json when the
 /// client asks for JSON (titles in English: they are for programs).
 pub(super) async fn negotiate(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let json = wants_json(req.headers().get(header::ACCEPT));
+    // The admin API always answers in JSON.
+    let json = wants_json(req.headers().get(header::ACCEPT)) || req.uri().path().starts_with("/api/");
     let locale = i18n::resolve(req.headers(), state.config.server.default_locale);
     let resp = next.run(req).await;
     let Some(err) = resp.extensions().get::<AppError>().cloned() else {

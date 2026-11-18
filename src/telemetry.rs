@@ -73,6 +73,40 @@ pub mod names {
     // Added in M3.
     pub const SCHEDULER_RUNS_TOTAL: &str = "ikepass_scheduler_runs_total";
     pub const SCHEDULER_ACTIONS_TOTAL: &str = "ikepass_scheduler_actions_total";
+    // Added in M5.
+    pub const NOTIFY_SENT_TOTAL: &str = "ikepass_notify_sent_total";
+    pub const NOTIFY_DROPPED_TOTAL: &str = "ikepass_notify_dropped_total";
+    pub const ADMIN_ACTIONS_TOTAL: &str = "ikepass_admin_actions_total";
+    pub const API_REQUESTS_TOTAL: &str = "ikepass_api_requests_total";
+    pub const AUDIT_EXPORT_TOTAL: &str = "ikepass_audit_export_total";
+
+    /// Every metric this process exposes (a test scrapes /metrics for each).
+    pub const ALL: [&str; 23] = [
+        BUILD_INFO,
+        READY,
+        HTTP_REQUESTS_TOTAL,
+        HTTP_REQUEST_SECONDS,
+        RADIUS_AUTHORIZE_TOTAL,
+        RADIUS_POSTAUTH_TOTAL,
+        RADIUS_REQUEST_SECONDS,
+        RADIUS_REJECTS_TOTAL,
+        RADIUS_ACCOUNTING_TOTAL,
+        DAE_TOTAL,
+        DEVICES,
+        APPROVALS_ACTIVE,
+        SESSIONS_ACTIVE,
+        FLAGS_TOTAL,
+        NOTIFY_FAILURES_TOTAL,
+        SCHEDULER_RUNS_TOTAL,
+        SCHEDULER_ACTIONS_TOTAL,
+        NOTIFY_SENT_TOTAL,
+        NOTIFY_DROPPED_TOTAL,
+        ADMIN_ACTIONS_TOTAL,
+        API_REQUESTS_TOTAL,
+        AUDIT_EXPORT_TOTAL,
+        GEO_LOADED,
+    ];
+    pub const GEO_LOADED: &str = "ikepass_geo_loaded";
 }
 
 fn describe_metrics() {
@@ -102,11 +136,89 @@ fn describe_metrics() {
     describe_gauge!(APPROVALS_ACTIVE, "Approvals currently valid");
     describe_gauge!(SESSIONS_ACTIVE, "Open RADIUS sessions by NAS");
     describe_counter!(FLAGS_TOTAL, "Mismatch flags raised");
-    describe_counter!(NOTIFY_FAILURES_TOTAL, "Notification delivery failures");
+    describe_counter!(
+        NOTIFY_FAILURES_TOTAL,
+        "Failed notification delivery attempts by channel"
+    );
+    describe_counter!(NOTIFY_SENT_TOTAL, "Notifications delivered by channel");
+    describe_counter!(
+        NOTIFY_DROPPED_TOTAL,
+        "Notifications given up (after the retry window or a permanent failure) by channel"
+    );
+    describe_counter!(
+        ADMIN_ACTIONS_TOTAL,
+        "Administrator actions by action and via (ui / api)"
+    );
+    describe_counter!(API_REQUESTS_TOTAL, "Admin API requests by result");
+    describe_counter!(
+        AUDIT_EXPORT_TOTAL,
+        "Audit rows copied to the JSON Lines export by result"
+    );
+    describe_gauge!(
+        GEO_LOADED,
+        "1 when the GeoIP databases are loaded (mismatch flags on)"
+    );
     describe_counter!(SCHEDULER_RUNS_TOTAL, "Scheduler passes by result");
     describe_counter!(
         SCHEDULER_ACTIONS_TOTAL,
         "Scheduler work done (device_expired, rotation_revoked, dae_queued, session_closed, purged)"
     );
     metrics::gauge!(BUILD_INFO, "version" => env!("CARGO_PKG_VERSION")).set(1.0);
+    init_series();
+}
+
+/// Registers the known label values at zero so every metric of design §8.1 is scraped
+/// from the start (a counter that never fired would otherwise be missing).
+fn init_series() {
+    use names::*;
+    for result in ["ok", "no_approval", "revoked", "expired", "unknown"] {
+        metrics::counter!(RADIUS_AUTHORIZE_TOTAL, "result" => result).absolute(0);
+        metrics::counter!(RADIUS_POSTAUTH_TOTAL, "result" => result).absolute(0);
+    }
+    for result in ["ack", "nak", "timeout", "error"] {
+        metrics::counter!(DAE_TOTAL, "result" => result).absolute(0);
+    }
+    for kind in ["country_change", "asn_change"] {
+        metrics::counter!(FLAGS_TOTAL, "kind" => kind).absolute(0);
+    }
+    for channel in ["email", "webhook"] {
+        metrics::counter!(NOTIFY_FAILURES_TOTAL, "channel" => channel).absolute(0);
+        metrics::counter!(NOTIFY_SENT_TOTAL, "channel" => channel).absolute(0);
+        metrics::counter!(NOTIFY_DROPPED_TOTAL, "channel" => channel).absolute(0);
+    }
+    for result in ["ok", "error"] {
+        metrics::counter!(SCHEDULER_RUNS_TOTAL, "result" => result).absolute(0);
+        metrics::counter!(AUDIT_EXPORT_TOTAL, "result" => result).absolute(0);
+    }
+    for action in [
+        "device_expired",
+        "rotation_revoked",
+        "dae_queued",
+        "session_closed",
+        "purged",
+        "reminder_queued",
+    ] {
+        metrics::counter!(SCHEDULER_ACTIONS_TOTAL, "action" => action).absolute(0);
+    }
+    for status in ["pending_admin", "active", "revoked", "expired"] {
+        metrics::gauge!(DEVICES, "status" => status).set(0.0);
+    }
+    metrics::gauge!(APPROVALS_ACTIVE).set(0.0);
+    metrics::gauge!(GEO_LOADED).set(0.0);
+    for result in ["ok", "unauthorized", "forbidden", "rate_limited", "error"] {
+        metrics::counter!(API_REQUESTS_TOTAL, "result" => result).absolute(0);
+    }
+    for action in [
+        "device_allow",
+        "device_reject",
+        "device_revoke",
+        "session_disconnect",
+        "audit_export",
+    ] {
+        for via in ["ui", "api"] {
+            metrics::counter!(ADMIN_ACTIONS_TOTAL, "action" => action, "via" => via).absolute(0);
+        }
+    }
+    metrics::counter!(RADIUS_REJECTS_TOTAL, "reason" => "authentication_failed").absolute(0);
+    metrics::counter!(RADIUS_ACCOUNTING_TOTAL, "status" => "start", "result" => "recorded").absolute(0);
 }

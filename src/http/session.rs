@@ -248,7 +248,12 @@ pub fn safe_return_path(p: &str) -> bool {
         && !p.contains('\\')
         && p.len() <= 200
         && p.bytes().all(|b| b.is_ascii_graphic());
-    ok_shape && (p == "/devices" || p == "/devices/new" || p.starts_with("/devices/"))
+    ok_shape
+        && (p == "/devices"
+            || p == "/devices/new"
+            || p.starts_with("/devices/")
+            || p == "/admin"
+            || p.starts_with("/admin/"))
 }
 
 /// Origin check plus synchronizer token (design §4.3, threat-model §4.2).
@@ -301,11 +306,12 @@ mod tests {
         assert!(safe_return_path("/devices"));
         assert!(safe_return_path("/devices/new"));
         assert!(safe_return_path("/devices/0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"));
+        assert!(safe_return_path("/admin/audit"));
         for bad in [
             "//evil.example.net",
             "https://evil.example.net",
             "/\\evil",
-            "/admin",
+            "/administrator",
             "devices",
             "/p/x",
         ] {

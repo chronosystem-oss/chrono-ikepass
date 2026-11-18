@@ -385,6 +385,18 @@ fn notify(n: &NotifyConfig, r: &mut Report) {
     } else if !n.notify_user_on.is_empty() || !n.admin_emails.is_empty() {
         r.warn("notify.smtp is not configured; email notifications are disabled");
     }
+    if n.notify_user_on.contains(&NotifyEvent::DaeFailed) {
+        r.error("notify.notify_user_on: dae_failed is sent to administrators only");
+    }
+    r.range("notify.retry_hours", n.retry_hours, 1..=168);
+    if let Some(ca) = &n.ca_file
+        && !ca.is_file()
+    {
+        r.error(format!("notify.ca_file {} is not a readable file", ca.display()));
+    }
+    if let Some(s) = &n.smtp {
+        r.range("notify.smtp.timeout_secs", s.timeout_secs, 1..=300);
+    }
     for (i, w) in n.webhook.iter().enumerate() {
         if w.url.scheme() != "https" {
             r.error(format!("notify.webhook[{i}].url must use https"));
@@ -413,6 +425,18 @@ fn looks_like_email(s: &str) -> bool {
 fn geo(g: &GeoConfig, r: &mut Report) {
     if g.enabled && g.country_mmdb.is_none() && g.asn_mmdb.is_none() {
         r.error("geo.enabled = true requires geo.country_mmdb and/or geo.asn_mmdb");
+    }
+    if g.enabled {
+        for (key, path) in [
+            ("geo.country_mmdb", &g.country_mmdb),
+            ("geo.asn_mmdb", &g.asn_mmdb),
+        ] {
+            if let Some(p) = path
+                && !p.is_file()
+            {
+                r.error(format!("{key} {} is not a readable file", p.display()));
+            }
+        }
     }
 }
 

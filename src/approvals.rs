@@ -75,8 +75,8 @@ pub async fn grant(
     let id = Uuid::now_v7();
     let amr = serde_json::to_string(&ctx.amr).unwrap_or_else(|_| "[]".into());
     sqlx::query(
-        "INSERT INTO approvals (id, device_id, created_at, expires_at, auth_time, acr, amr, vpn_class, ip) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO approvals (id, device_id, created_at, expires_at, auth_time, acr, amr, vpn_class, ip, \
+         country, asn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )
     .bind(id)
     .bind(device_id)
@@ -87,6 +87,8 @@ pub async fn grant(
     .bind(&amr)
     .bind(vpn_class)
     .bind(&ctx.ip)
+    .bind(&ctx.geo.country)
+    .bind(&ctx.geo.asn)
     .execute(&mut *conn)
     .await?;
     audit::append(
@@ -103,6 +105,8 @@ pub async fn grant(
                 "acr": ctx.acr,
                 "amr": ctx.amr,
                 "vpn_class": vpn_class,
+                "country": ctx.geo.country,
+                "asn": ctx.geo.asn,
             })),
     )
     .await?;
@@ -133,9 +137,9 @@ pub async fn approve(
     let created = grant(conn, cfg, ctx, device_id, credential_expires_at, &class, now).await?;
     outbox::enqueue(
         conn,
-        &cfg.notify,
+        cfg,
         NotifyEvent::ApprovalCreated,
-        ctx.user.email.as_deref(),
+        ctx.user.into(),
         &json!({
             "event": "approval_created",
             "device_id": device_id.to_string(),

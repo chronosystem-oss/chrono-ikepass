@@ -1,6 +1,8 @@
 //! M2: the rlm_rest internal API (authorize, post-auth, post-auth-reject, accounting),
 //! driven through the internal router with bodies shaped like FreeRADIUS 3.2 sends them.
 
+#[path = "support/mmdb.rs"]
+mod mmdb;
 #[path = "support/seed.rs"]
 mod seed;
 
@@ -85,6 +87,11 @@ nas_identifier = "gw2"
 nas_ip_address = "192.0.2.20"
 dae_address = "192.0.2.20:3799"
 dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
+
+# Queued only: these tests do not run the delivery worker.
+[notify.smtp]
+host = "smtp.example.com"
+from = "ikepass@example.com"
 {extra}
 "#,
         db = dir.path().join("ikepass.db").display(),
@@ -814,9 +821,17 @@ impl GeoLookup for FakeGeo {
 
 #[tokio::test]
 async fn geo_mismatch_flags_the_session() {
-    let env = setup_with("[geo]\nenabled = true\ncountry_mmdb = \"/nonexistent/country.mmdb\"\n").await;
+    // An empty database: lookups answer nothing.
+    let geo_dir = tempfile::tempdir().unwrap();
+    let mmdb_path = geo_dir.path().join("empty.mmdb");
+    std::fs::write(&mmdb_path, mmdb::build(&[])).unwrap();
+    let env = setup_with(&format!(
+        "[geo]\nenabled = true\ncountry_mmdb = \"{}\"\n",
+        mmdb_path.display()
+    ))
+    .await;
     let d = env.seed.ready("kate", "k7mq", "kate-secret").await;
-    // Without a lookup nothing is flagged.
+    // Without an answer nothing is flagged.
     assert_eq!(
         env.call("accounting", &acct_body(&d.login, "Start", "g-0", &[]))
             .await

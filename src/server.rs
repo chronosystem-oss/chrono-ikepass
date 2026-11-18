@@ -16,8 +16,10 @@ use tokio::task::JoinSet;
 use crate::config::{Settings, TlsMode};
 use crate::dae::{self, Dae};
 use crate::http::{self, AppState, Inner, RateLimits, Readiness};
+use crate::notify::{self, Notifier};
 use crate::oidc::OidcClient;
 use crate::radius::RadiusState;
+use crate::radius::geo::Mmdb;
 use crate::{scheduler, storage, telemetry, tls};
 
 const READINESS_INTERVAL: Duration = Duration::from_secs(5);
@@ -138,7 +140,7 @@ impl Server {
         tls::install_default_provider();
         let oidc = match &config.oidc {
             Some(o) => Some(Arc::new(
-                OidcClient::new(o, secrets.oidc_client_secret, &config.server.public_url)
+                OidcClient::new(o, secrets.oidc_client_secret.clone(), &config.server.public_url)
                     .context("building the OIDC client")?,
             )),
             None => None,
@@ -147,8 +149,14 @@ impl Server {
         let radius = Arc::new(RadiusState::new(&keyring).context("preparing the internal API")?);
         let dae = Arc::new(Dae::new(&config.nas, &secrets.dae));
         if config.geo.enabled {
-            tracing::warn!("geo.enabled: GeoIP lookup is not implemented yet; mismatch flags stay off");
+            let geo = Mmdb::load(&config.geo).map_err(|e| anyhow::anyhow!(e))?;
+            tracing::info!(?geo, "GeoIP databases loaded; mismatch flags on");
+            radius.set_geo(Some(Arc::new(geo)));
+            metrics::gauge!(crate::telemetry::names::GEO_LOADED).set(1.0);
         }
+        let notifier = Arc::new(
+            Notifier::new(config.clone(), &secrets).map_err(|e| anyhow::anyhow!("notifications: {e}"))?,
+        );
         let state = AppState::new(Inner {
             config: config.clone(),
             pool,
@@ -160,7 +168,9 @@ impl Server {
             limits: RateLimits::default(),
             radius,
             dae,
+            notifier,
         });
+        crate::radius::refresh_session_gauge(&state.pool, &state.config).await;
         state
             .readiness
             .refresh(&state.pool, &state.keyring, state.oidc.as_deref())
@@ -267,25 +277,16 @@ impl Server {
             });
         }
         #[cfg(unix)]
-        if !reloader.targets.is_empty() {
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
-                Ok(mut hup) => {
-                    background.spawn(async move {
-                        while hup.recv().await.is_some() {
-                            match reloader.reload() {
-                                Ok(names) => tracing::info!(?names, "TLS certificates reloaded"),
-                                Err(errors) => {
-                                    tracing::error!(
-                                        ?errors,
-                                        "TLS reload failed; keeping the previous certificates"
-                                    )
-                                }
-                            }
-                        }
-                    });
-                }
-                Err(e) => tracing::warn!(error = %e, "cannot listen for SIGHUP; certificate reload disabled"),
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+            Ok(mut hup) => {
+                let state = state.clone();
+                background.spawn(async move {
+                    while hup.recv().await.is_some() {
+                        reload(&state, &reloader).await;
+                    }
+                });
             }
+            Err(e) => tracing::warn!(error = %e, "cannot listen for SIGHUP; reload disabled"),
         }
         #[cfg(not(unix))]
         let _ = reloader;
@@ -300,6 +301,10 @@ impl Server {
             state.config.clone(),
             state.dae.clone(),
         ));
+        background.spawn(notify::run(state.notifier.clone(), state.pool.clone()));
+        if state.config.audit.export != crate::config::AuditExport::None {
+            background.spawn(crate::audit_export::run(state.pool.clone(), state.config.clone()));
+        }
         {
             let metrics = state.metrics.clone();
             background.spawn(async move {
@@ -344,6 +349,41 @@ impl Server {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+}
+
+/// SIGHUP: TLS certificates and the GeoIP databases are read again (design §6.4). The
+/// configuration file itself is not; a change needs a restart. Audited as `system.reload`.
+pub async fn reload(state: &AppState, tls: &TlsReloader) {
+    let mut done: Vec<&'static str> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    match tls.reload() {
+        Ok(names) => done.extend(names),
+        Err(e) => errors.extend(e),
+    }
+    if state.config.geo.enabled {
+        match Mmdb::load(&state.config.geo) {
+            Ok(geo) => {
+                state.radius.set_geo(Some(Arc::new(geo)));
+                done.push("geo");
+            }
+            // The previous databases stay in use.
+            Err(e) => errors.push(e),
+        }
+    }
+    if errors.is_empty() {
+        tracing::info!(reloaded = ?done, "reloaded on SIGHUP");
+    } else {
+        tracing::error!(reloaded = ?done, ?errors, "reload on SIGHUP failed in part; previous files stay in use");
+    }
+    let entry = crate::audit::Entry::new(
+        crate::audit::Actor::System,
+        "system.reload",
+        if errors.is_empty() { "ok" } else { "fail" },
+    )
+    .details(serde_json::json!({ "reloaded": done, "errors": errors }));
+    if let Err(e) = crate::audit::record(&state.pool, &entry).await {
+        tracing::error!(error = %e, "audit write failed");
     }
 }
 

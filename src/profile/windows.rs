@@ -215,6 +215,7 @@ mod tests {
             on_demand: false,
             include_all_networks: false,
             windows_split_routes: Vec::new(),
+            windows_embed_secret: true,
         }
     }
 

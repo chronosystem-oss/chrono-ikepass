@@ -36,6 +36,9 @@ pub const CLIENT_ID: &str = "ikepass";
 pub const CLIENT_SECRET: &str = "client-secret-for-tests";
 pub const RADIUS_TOKEN: &str = "0123456789abcdef0123456789abcdef-test";
 pub const PUBLIC_URL: &str = "https://vpn.example.com";
+/// Queued only: the tests that use it do not run the delivery worker.
+pub const DEFAULT_NOTIFY: &str =
+    "[notify.smtp]\nhost = \"smtp.example.com\"\nfrom = \"ikepass@example.com\"\n";
 
 pub fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -401,6 +404,8 @@ pub struct Options {
     pub extra_policy: String,
     pub issuer_override: Option<String>,
     pub default_class: String,
+    /// Appended after `[notify]`: keys of that section, then further sections.
+    pub notify: String,
 }
 
 impl Default for Options {
@@ -410,6 +415,7 @@ impl Default for Options {
             extra_policy: String::new(),
             issuer_override: None,
             default_class: String::new(),
+            notify: DEFAULT_NOTIFY.into(),
         }
     }
 }
@@ -485,6 +491,7 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
 [notify]
 notify_user_on = ["device_issued", "device_revoked"]
 notify_admin_on = []
+{notify}
 "#,
             db = dir.path().join("ikepass.db").display(),
             key = key.display(),
@@ -492,6 +499,7 @@ notify_admin_on = []
             max = opts.max_devices,
             extra = opts.extra_policy,
             default_class = opts.default_class,
+            notify = opts.notify,
         );
         let path = dir.path().join("config.toml");
         std::fs::write(&path, toml).unwrap();

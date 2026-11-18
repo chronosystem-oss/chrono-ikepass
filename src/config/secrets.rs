@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 
 use super::EnvMap;
 use super::schema::Config;
@@ -68,13 +68,14 @@ pub(crate) fn resolve(c: &Config, env: &EnvMap, r: &mut Report) -> Option<(Secre
         .iter()
         .enumerate()
         .map(|(i, w)| {
-            required(
-                env,
-                &format!("notify.webhook[{i}].secret_env"),
-                &w.secret_env,
-                MIN_WEBHOOK_SECRET_LEN,
-                r,
-            )
+            let field = format!("notify.webhook[{i}].secret_env");
+            let v = required(env, &field, &w.secret_env, MIN_WEBHOOK_SECRET_LEN, r);
+            if !v.expose_secret().is_empty()
+                && let Err(e) = crate::notify::webhook::key_from_secret(v.expose_secret())
+            {
+                r.error(format!("{field}: {e}"));
+            }
+            v
         })
         .collect();
 

@@ -3,7 +3,7 @@
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
-use crate::config::ClassRule;
+use crate::config::{ClassRule, Locale};
 use crate::domain::login::LoginBase;
 use crate::storage::now_ms;
 
@@ -37,6 +37,8 @@ pub struct Profile<'a> {
     pub display_name: Option<&'a str>,
     pub groups: &'a [String],
     pub vpn_class: Option<&'a str>,
+    /// UI language at sign-in: the language of later notifications.
+    pub locale: Option<Locale>,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +48,7 @@ pub struct User {
     pub email: Option<String>,
     pub display_name: Option<String>,
     pub vpn_class: Option<String>,
+    pub locale: Option<Locale>,
 }
 
 /// Inserts or refreshes the user row. An existing user keeps its `login_base`
@@ -63,7 +66,7 @@ pub async fn upsert(conn: &mut SqliteConnection, p: &Profile<'_>) -> Result<User
         Some((id, base)) => {
             sqlx::query(
                 "UPDATE users SET email = ?2, display_name = ?3, groups = ?4, vpn_class = ?5, \
-                 updated_at = ?6, last_login_at = ?6 WHERE id = ?1",
+                 updated_at = ?6, last_login_at = ?6, locale = COALESCE(?7, locale) WHERE id = ?1",
             )
             .bind(id)
             .bind(p.email)
@@ -71,6 +74,7 @@ pub async fn upsert(conn: &mut SqliteConnection, p: &Profile<'_>) -> Result<User
             .bind(&groups)
             .bind(p.vpn_class)
             .bind(now)
+            .bind(p.locale.map(Locale::as_str))
             .execute(&mut *conn)
             .await?;
             (id, base)
@@ -92,7 +96,7 @@ pub async fn upsert(conn: &mut SqliteConnection, p: &Profile<'_>) -> Result<User
             let id = Uuid::now_v7();
             sqlx::query(
                 "INSERT INTO users (id, iss, sub, login_base, email, display_name, groups, vpn_class, \
-                 created_at, updated_at, last_login_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9)",
+                 created_at, updated_at, last_login_at, locale) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9, ?10)",
             )
             .bind(id)
             .bind(p.iss)
@@ -103,6 +107,7 @@ pub async fn upsert(conn: &mut SqliteConnection, p: &Profile<'_>) -> Result<User
             .bind(&groups)
             .bind(p.vpn_class)
             .bind(now)
+            .bind(p.locale.map(Locale::as_str))
             .execute(&mut *conn)
             .await?;
             (id, base.as_str().to_owned())
@@ -114,23 +119,35 @@ pub async fn upsert(conn: &mut SqliteConnection, p: &Profile<'_>) -> Result<User
         email: p.email.map(str::to_owned),
         display_name: p.display_name.map(str::to_owned),
         vpn_class: p.vpn_class.map(str::to_owned),
+        locale: p.locale,
     })
 }
 
 pub async fn get(conn: &mut SqliteConnection, id: Uuid) -> Result<Option<User>, sqlx::Error> {
-    type Row = (Uuid, String, Option<String>, Option<String>, Option<String>);
-    let row: Option<Row> =
-        sqlx::query_as("SELECT id, login_base, email, display_name, vpn_class FROM users WHERE id = ?1")
-            .bind(id)
-            .fetch_optional(&mut *conn)
-            .await?;
-    Ok(row.map(|(id, login_base, email, display_name, vpn_class)| User {
-        id,
-        login_base,
-        email,
-        display_name,
-        vpn_class,
-    }))
+    type Row = (
+        Uuid,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT id, login_base, email, display_name, vpn_class, locale FROM users WHERE id = ?1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(
+        row.map(|(id, login_base, email, display_name, vpn_class, locale)| User {
+            id,
+            login_base,
+            email,
+            display_name,
+            vpn_class,
+            locale: locale.as_deref().and_then(crate::i18n::parse_tag),
+        }),
+    )
 }
 
 #[cfg(test)]

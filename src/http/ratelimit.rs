@@ -57,6 +57,8 @@ pub struct RateLimits {
     pub pickup: Limiter,
     /// `POST /devices/{id}/approve`, per user.
     pub approve: Limiter,
+    /// Admin API, per token (or per client IP before a token is known). M5.
+    pub api: Limiter,
 }
 
 impl Default for RateLimits {
@@ -66,6 +68,7 @@ impl Default for RateLimits {
             issue: Limiter::new(5, Duration::from_secs(3600)),
             pickup: Limiter::new(10, Duration::from_secs(60)),
             approve: Limiter::new(30, Duration::from_secs(3600)),
+            api: Limiter::new(120, Duration::from_secs(60)),
         }
     }
 }

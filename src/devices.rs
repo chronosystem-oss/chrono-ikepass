@@ -117,6 +117,8 @@ pub struct Context<'a> {
     pub auth_time: Option<i64>,
     pub acr: Option<String>,
     pub amr: Vec<String>,
+    /// Country / ASN of `ip` when `[geo]` is on (design §8.4); recorded on approvals.
+    pub geo: crate::radius::geo::GeoInfo,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -306,8 +308,8 @@ pub async fn issue(
                 "os": os,
                 "status": status,
                 "replaces": req.replaces.map(|u| u.to_string()),
-                "country": null,
-                "asn": null,
+                "country": ctx.geo.country,
+                "asn": ctx.geo.asn,
             })),
     )
     .await?;
@@ -351,23 +353,9 @@ pub async fn issue(
         "at": now,
         "review_url": cfg.server.public_url.join(&format!("/devices/{device_id}")).map(|u| u.to_string()).ok(),
     });
-    outbox::enqueue(
-        conn,
-        &cfg.notify,
-        NotifyEvent::DeviceIssued,
-        user.email.as_deref(),
-        &note,
-    )
-    .await?;
+    outbox::enqueue(conn, cfg, NotifyEvent::DeviceIssued, user.into(), &note).await?;
     if status == "pending_admin" {
-        outbox::enqueue(
-            conn,
-            &cfg.notify,
-            NotifyEvent::PendingAdmin,
-            user.email.as_deref(),
-            &note,
-        )
-        .await?;
+        outbox::enqueue(conn, cfg, NotifyEvent::PendingAdmin, user.into(), &note).await?;
     }
 
     let sealed_token = keyring.seal_for(
@@ -513,6 +501,10 @@ pub enum Revoker {
     User(Uuid),
     /// ikepass itself, e.g. the replaced device after a rotation (design §2.9).
     System,
+    /// A signed-in administrator (M5).
+    Admin(Uuid),
+    /// An admin API token (M5).
+    Api(Uuid),
 }
 
 impl Revoker {
@@ -520,6 +512,8 @@ impl Revoker {
         match self {
             Revoker::User(id) => format!("user:{id}"),
             Revoker::System => "system".into(),
+            Revoker::Admin(id) => format!("admin:{id}"),
+            Revoker::Api(id) => format!("api:{id}"),
         }
     }
 }
@@ -593,9 +587,11 @@ pub async fn revoke_as(
             actor_type: match by {
                 Revoker::User(_) => Actor::User,
                 Revoker::System => Actor::System,
+                Revoker::Admin(_) => Actor::Admin,
+                Revoker::Api(_) => Actor::Api,
             },
             actor_id: match by {
-                Revoker::User(uid) => Some(uid.to_string()),
+                Revoker::User(id) | Revoker::Admin(id) | Revoker::Api(id) => Some(id.to_string()),
                 Revoker::System => None,
             },
             ..Entry::new(Actor::System, "device.revoke", "ok")
@@ -618,16 +614,14 @@ pub async fn revoke_as(
         "label": label,
         "user": user.login_base,
         "reason": reason,
+        "by": match by {
+            Revoker::User(_) => "user",
+            Revoker::System => "system",
+            Revoker::Admin(_) | Revoker::Api(_) => "admin",
+        },
         "at": now,
     });
-    outbox::enqueue(
-        conn,
-        &cfg.notify,
-        NotifyEvent::DeviceRevoked,
-        user.email.as_deref(),
-        &note,
-    )
-    .await?;
+    outbox::enqueue(conn, cfg, NotifyEvent::DeviceRevoked, user.into(), &note).await?;
     Ok(true)
 }
 

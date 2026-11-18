@@ -114,6 +114,7 @@ struct DevicesPage<'a> {
     has_class: bool,
     at_limit: bool,
     any_live: bool,
+    is_admin: bool,
 }
 
 pub(super) async fn list(
@@ -138,6 +139,7 @@ pub(super) async fn list(
             has_class: auth.user.vpn_class.is_some(),
             at_limit: live >= state.config.policy.max_devices_per_user as usize,
             any_live: live > 0,
+            is_admin: auth.session.is_admin,
             devices: rows.into_iter().map(|d| DeviceView::new(t, d, now)).collect(),
         },
         locale,
@@ -255,7 +257,7 @@ async fn issue_common(
         .issue
         .check(&auth.user.id.to_string())
         .map_err(AppError::rate_limited)?;
-    let ctx = context(auth);
+    let ctx = context(state, auth);
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let issued = devices::issue(&mut tx, &state.config, &state.keyring, &ctx, &req, key)
         .await
@@ -317,6 +319,38 @@ pub(super) async fn detail(
             csrf: &auth.session.csrf_token,
             d: DeviceView::new(t, d, now_ms()),
             idempotency_key: Uuid::now_v7().to_string(),
+        },
+        locale,
+    )
+}
+
+#[derive(Template)]
+#[template(path = "device_review.html")]
+struct ReviewPage<'a> {
+    t: &'a Ui,
+    lang_next: Option<String>,
+    signed_in: bool,
+    csrf: &'a str,
+    d: DeviceView,
+}
+
+/// Design §8.6: the "not you? revoke" link of the issuance email lands here after sign-in.
+/// Opening it changes nothing; revoking takes the button (POST + CSRF).
+pub(super) async fn review(
+    State(state): State<AppState>,
+    auth: Authed,
+    Path(id): Path<Uuid>,
+    Lang(locale): Lang,
+) -> Result<Response, AppError> {
+    let t = i18n::ui(locale);
+    let d = owned(&state, &auth, id).await?;
+    render(
+        ReviewPage {
+            t,
+            lang_next: Some(format!("/devices/{id}/review")),
+            signed_in: true,
+            csrf: &auth.session.csrf_token,
+            d: DeviceView::new(t, d, now_ms()),
         },
         locale,
     )
@@ -430,8 +464,17 @@ fn approval_error(e: ApprovalError) -> AppError {
     }
 }
 
-fn context(auth: &Authed) -> devices::Context<'_> {
+/// Country / ASN of the browser when `[geo]` is on.
+fn geo_of(state: &AppState, ip: Option<&str>) -> crate::radius::geo::GeoInfo {
+    match (state.radius.geo(), ip.and_then(|i| i.parse().ok())) {
+        (Some(g), Some(ip)) if state.config.geo.enabled => g.lookup(ip),
+        _ => Default::default(),
+    }
+}
+
+fn context<'a>(state: &AppState, auth: &'a Authed) -> devices::Context<'a> {
     devices::Context {
+        geo: geo_of(state, auth.ip.as_deref()),
         user: &auth.user,
         session_id: auth.session.id,
         ip: auth.ip.clone(),
@@ -463,7 +506,7 @@ pub(super) async fn approve(
         .check(&auth.user.id.to_string())
         .map_err(AppError::rate_limited)?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let created = approvals::approve(&mut tx, &state.config, &context(&auth), id)
+    let created = approvals::approve(&mut tx, &state.config, &context(&state, &auth), id)
         .await
         .map_err(approval_error)?;
     tx.commit().await?;
@@ -481,7 +524,7 @@ pub(super) async fn revoke_approval(
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let ended = approvals::revoke(&mut tx, &context(&auth), id)
+    let ended = approvals::revoke(&mut tx, &context(&state, &auth), id)
         .await
         .map_err(approval_error)?;
     tx.commit().await?;
@@ -763,6 +806,7 @@ mod tests {
             on_demand: false,
             include_all_networks: false,
             windows_split_routes: Vec::new(),
+            windows_embed_secret: true,
         };
         for l in crate::i18n::LOCALES {
             let t = i18n::ui(l);

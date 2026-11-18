@@ -2,6 +2,7 @@
 {% block title %}{{ t.get("devices") }}{% endblock %}
 {% block content %}
 <h1>{{ t.get("devices") }}</h1>
+{% if is_admin %}<p><a href="/admin/devices">{{ t.get("admin-link") }}</a></p>{% endif %}
 {% if !has_class %}
 <p class="notice">{{ t.get("no-class") }}</p>
 {% else if at_limit %}
