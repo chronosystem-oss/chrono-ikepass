@@ -141,6 +141,6 @@ async fn readyz(State(state): State<AppState>) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
-async fn not_found() -> StatusCode {
-    StatusCode::NOT_FOUND
+async fn not_found() -> error::AppError {
+    error::Code::NotFound.into()
 }

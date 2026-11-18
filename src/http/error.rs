@@ -34,10 +34,12 @@ pub enum Code {
     SessionNotFound,
     // Added in S-7.
     AccountNotAllowed,
+    // Added with the browser e2e: an unknown path gets a page, not an empty 404.
+    NotFound,
 }
 
 impl Code {
-    pub const ALL: [Code; 18] = [
+    pub const ALL: [Code; 19] = [
         Code::AuthRequired,
         Code::FreshAuthRequired,
         Code::Forbidden,
@@ -56,6 +58,7 @@ impl Code {
         Code::Unavailable,
         Code::SessionNotFound,
         Code::AccountNotAllowed,
+        Code::NotFound,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -78,6 +81,7 @@ impl Code {
             Code::Unavailable => "E_UNAVAILABLE",
             Code::SessionNotFound => "E_SESSION_NOT_FOUND",
             Code::AccountNotAllowed => "E_ACCOUNT_NOT_ALLOWED",
+            Code::NotFound => "E_NOT_FOUND",
         }
     }
 
@@ -87,7 +91,7 @@ impl Code {
             Code::Forbidden | Code::Csrf | Code::NoVpnClass | Code::AccountNotAllowed => {
                 StatusCode::FORBIDDEN
             }
-            Code::DeviceNotFound | Code::SessionNotFound => StatusCode::NOT_FOUND,
+            Code::DeviceNotFound | Code::SessionNotFound | Code::NotFound => StatusCode::NOT_FOUND,
             Code::DeviceLimit | Code::DeviceNotActive | Code::LoginNameUnavailable => StatusCode::CONFLICT,
             Code::TokenUsed | Code::TokenExpired => StatusCode::GONE,
             Code::IdempotencyConflict => StatusCode::UNPROCESSABLE_ENTITY,

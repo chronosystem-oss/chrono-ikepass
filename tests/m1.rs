@@ -1029,3 +1029,12 @@ async fn static_assets_and_headers() {
     assert!(csp.contains("default-src 'self'") && csp.contains("object-src 'none'"));
     assert!(!r.text().contains("<script>"), "no inline scripts");
 }
+
+#[tokio::test]
+async fn unknown_paths_get_a_page() {
+    let (_idp, mut app) = setup().await;
+    let r = app.get("/no-such-page").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(html_code(&r), "E_NOT_FOUND");
+    assert!(r.text().contains("Page not found"), "{}", r.text());
+}

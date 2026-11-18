@@ -357,6 +357,8 @@ error-session-not-found-title = Session not found
 error-session-not-found-message = The session does not exist or has already ended.
 error-account-not-allowed-title = Account not allowed
 error-account-not-allowed-message = This account may not use this VPN. Sign in with your organisation account, or ask your administrator.
+error-not-found-title = Page not found
+error-not-found-message = There is no such page. Go back to your devices.
 
 ## Windows script without the password ([vpn] windows_embed_secret = false)
 

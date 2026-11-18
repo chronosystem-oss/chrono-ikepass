@@ -357,6 +357,8 @@ error-session-not-found-title = セッションが見つかりません
 error-session-not-found-message = セッションが無いか すでに終わっています。
 error-account-not-allowed-title = このアカウントは使えません
 error-account-not-allowed-message = このアカウントではこの VPN を使えません。組織のアカウントでログインし直すか 管理者に問い合わせてください。
+error-not-found-title = ページが見つかりません
+error-not-found-message = そのページはありません。端末の一覧へ戻ってください。
 
 ## パスワードを入れない Windows のスクリプト ([vpn] windows_embed_secret = false)
 
