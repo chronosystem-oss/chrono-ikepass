@@ -17,6 +17,7 @@ pub mod i18n;
 pub mod keys;
 pub mod notify;
 pub mod oidc;
+pub mod operator;
 pub mod outbox;
 pub mod profile;
 pub mod radius;

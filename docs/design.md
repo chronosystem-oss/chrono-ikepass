@@ -697,6 +697,7 @@ pools {
 - 管理者 = IdP グループ (`admin_groups`) の所属者。ログイン時の判定をセッションに記録する (グループから外れても そのセッションの間は管理者のまま)。管理者のセッションは絶対 1 時間 (`[session] admin_absolute_secs`。S-6・M6) なので外したグループは 1 時間以内に効く。管理者でない利用者は管理の全経路で 403
 - 管理画面の状態変更は利用者の画面と同じく POST + CSRF + Origin。管理者の操作 (失効などの取り消せない操作を含む) に再認証 (step-up) は求めない (S-5・PO の決定)
 - 管理 API のトークンは CLI (`ikepass admin token create --name ... [--scope ...] [--expires-days N]`) で発行し SHA-256 だけを保存。値 (`ikp_` + 256 bit の base64url) は作成時に 1 回だけ表示。`list` / `revoke` も CLI。CLI は DB だけを開く
+- 運用者の CLI (`ikepass admin device issue --user ... --groups ... --os ... [--approve-hours N]`) は試験用の端末と緊急の作業のためのもの。Web と同じ検査 (class_map・台数の上限・require_admin_approval) で発行し ログイン名・秘密・サーバー アドレス・リモート ID を JSON で標準出力に 1 回だけ出す。利用者が居なければ `iss = urn:ikepass:cli` で作る (IdP の利用者ではないので Web にはログインできない)。同じログイン名の利用者が居ればそれを使い グループとクラスを書き換える (IdP の利用者は次のログインで戻る)。`--approve-hours` は 1〜`approval_hours`。`ikepass admin device revoke <id>` (reason `cli`)・`ikepass admin approval revoke <device-id>`・`ikepass admin device list --user` も同じ。DAE は DB の待ち行列に積み 動いているサーバーが 30 秒以内に送る。監査は実行者の種類 `cli`・ID は運用者のログイン名 (`SUDO_USER`・無ければ `USER`)。秘密が要るので データ鍵を読める `ikepass` 利用者で動かす
 - 管理 API は cookie を見ない (CSRF 不要)。エラーは常に problem+json。レート制限はトークンごと 120 / 分 (§4.6)
 - 管理者の操作は監査に管理者 (API はトークンの ID) を実行者として残し 端末の持ち主に通知する (threat-model §5)
 
@@ -1309,6 +1310,8 @@ Remove-Variable secret
 - 「IPSec CA 証明書」の既定「(サーバーを確認しない)」は IKEv2 では CA を固定しないという意味で OS の信頼する CA で検証する (AOSP Ikev2VpnProfile・IkeSessionParams: CA が無ければシステムの信頼ストア)。Let's Encrypt などの公的 CA の証明書はそのまま通る想定。画面で意味を説明する
 - 版の差: Android 13・14 の種類の一覧は古い種類 (PPTP・L2TP・IPSec Xauth) を すでにその種類を使っている設定にだけ出す。Android 15 以降は IKEv2 の 3 種類だけ。欄の名前と順序は 13〜16 で同じ (AOSP の各版の文字列で確認)
 - 詳細オプション (プロキシ) は使わない
+- サーバーの証明書は RSA にする。Android の標準の IKEv2 (AOSP の IKE ライブラリ) は IKE_AUTH の署名 (RFC 7427) で RSA しか解釈せず ECDSA の証明書だと「Unrecognized ASN.1 objects for Signature algorithm and Hash」で落ちる (2026-11 エミュレーターの 14・16 で確認)。certbot の既定は ECDSA なので `--key-type rsa`
+- 版の差 (2026-11 エミュレーターで確認): 欄の順序は 13・14・16 で同じ。新しい端末の種類の一覧は 3 版とも IKEv2 の 3 種類だけで 既定が IKEv2/IPSec MSCHAPv2。16 は欄の名前が入力欄の中の表示に変わり 英語 UI で `Name*`・`Server address*`・`IPSec identifier*` (必須)・`Username (optional)`・`Password (optional)` と出る (日本語 UI は未確認)。EAP には両方が要るので 画面で「任意と出ても入れる」と案内する。パスワードの欄に表示のボタンがある
 - コピーは Clipboard API (`navigator.clipboard.writeText`)。押したら「コピーしました」を 2 秒表示
 - 秘密の欄は既定で伏せ字。`<details>` の「表示」で開く (JS 無しで動く)。コピーは伏せたままできる。伏せ字は他の OS の受け取り画面でも同じ
 - 端末メーカーごとに欄の名前が違う: 要実機試験 (Pixel / Samsung)
@@ -1375,7 +1378,7 @@ Remove-Variable secret
 | login.denied | ログインの制限での拒否 (result fail)。reason (email_domain / required_claim), cause (missing / unverified / not_allowed), email のドメインかクレーム名, sub, purpose, ip。アドレス全体は残さない (S-7) |
 | device.issue | device_id, login_name, os, ip, country, asn |
 | device.download | device_id, 形式 (page / profile), ip |
-| device.allow / device.revoke | actor (利用者 / admin:<id> / api:<id> / system), reason (user / revoke_all / rotated / rotation_grace / admin / admin_reject) |
+| device.allow / device.revoke | actor (利用者 / admin:<id> / api:<id> / cli:<運用者> / system), reason (user / revoke_all / rotated / rotation_grace / admin / admin_reject / cli) |
 | approval.create / approval.revoke | device_id, expires_at, auth_time, acr |
 | radius.accept / radius.reject | login_name, nas, calling_station, 理由 (内部のみ) |
 | session.start / session.stop | acct_session_id, framed_ip, terminate_cause |

@@ -596,6 +596,7 @@ fn context<'a>(state: &AppState, auth: &'a Authed) -> devices::Context<'a> {
         auth_time: auth.session.auth_time,
         acr: auth.session.acr.clone(),
         amr: auth.session.amr_list(),
+        operator: None,
     }
 }
 

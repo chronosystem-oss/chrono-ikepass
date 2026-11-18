@@ -40,6 +40,17 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- `ikepass admin device issue --user <name> --groups g1,g2 --os <os> [--email] [--label]
+  [--approve-hours N]` issues a device on the host as the web flow does (class from
+  `class_map`, `max_devices_per_user`, sealed NT hash, notifications) and prints the login name,
+  the secret, the server address and the remote identifier as JSON on stdout, once. A missing
+  user is created without an IdP account (it cannot sign in to the web pages); an existing one
+  is reused. `ikepass admin device revoke <id>`, `ikepass admin approval revoke <device-id>`
+  (Disconnect-Requests are queued for the running server, sent within 30 s) and
+  `ikepass admin device list --user <name> [--json]` complete it. Every change is audited with
+  actor type `cli` and the operator's login name (`SUDO_USER`); migration 0007 rebuilds
+  `audit_log` to allow it, keeping every row and hash
+
 - `scripts/e2e-browser.sh` covers every user and admin page in WebKit and Chromium: 26 scenarios
   of normal and error paths (each error page checked for status, code and Japanese text, and the
   database for what did or did not change) under two configs, a scenario x engine table, and
@@ -63,6 +74,13 @@ All notable changes are recorded here. The format follows
   from `scripts/e2e-browser.sh` into `target/e2e-screens/`
 
 ### Changed
+
+- docs/install.md §7 and contrib/strongswan/swanctl.conf: the gateway's IKE certificate must be
+  RSA. Android's built-in IKEv2 client rejects an ECDSA server signature in IKE_AUTH (seen on
+  the Android 14 and 16 emulators), and certbot issues ECDSA by default
+- `tests/device-android/`: adb automation of Android's built-in VPN client (add, connect,
+  DAE disconnect, refusals) with devices issued by `ikepass admin device issue`; not part of
+  `cargo test`
 
 - Admin pages on phones: the audit log, devices and sessions show one card per row (time and a
   coloured result badge, the action in words, the main details, the JSON folded away) instead of

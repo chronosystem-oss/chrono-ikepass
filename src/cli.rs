@@ -43,7 +43,7 @@ pub enum Command {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=100))]
         count: u32,
     },
-    /// Administrator tools (API tokens)
+    /// Administrator tools (API tokens, test devices)
     Admin {
         #[command(subcommand)]
         command: AdminCommand,
@@ -71,6 +71,64 @@ pub enum AdminCommand {
     Token {
         #[command(subcommand)]
         command: TokenCommand,
+    },
+    /// Devices on behalf of a user (test devices, break-glass). Audited as actor `cli`
+    Device {
+        #[command(subcommand)]
+        command: DeviceCommand,
+    },
+    /// Approvals of a device
+    Approval {
+        #[command(subcommand)]
+        command: ApprovalCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeviceCommand {
+    /// Issue a device as the web flow does and print its credentials as JSON on stdout
+    /// (shown only now). Needs the data keys (`[crypto]`)
+    Issue {
+        /// Login name; the user is created when missing (it cannot sign in to the web pages)
+        #[arg(long = "user", value_name = "USERNAME")]
+        username: String,
+        #[arg(long)]
+        email: Option<String>,
+        /// IdP groups for class_map, comma separated
+        #[arg(long, value_delimiter = ',', required = true)]
+        groups: Vec<String>,
+        /// ios, ipados, macos, windows, android, other
+        #[arg(long)]
+        os: String,
+        /// Device label [default: "<os> (cli)"]
+        #[arg(long)]
+        label: Option<String>,
+        /// Also approve the device for this many hours (at most policy.approval_hours)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        approve_hours: Option<u32>,
+    },
+    /// Revoke a device and disconnect its sessions (the server sends the Disconnect-Requests
+    /// within 30 s)
+    Revoke {
+        #[arg(value_name = "DEVICE_ID")]
+        id: uuid::Uuid,
+    },
+    /// List a user's devices
+    List {
+        #[arg(long = "user", value_name = "USERNAME")]
+        username: String,
+        /// One JSON object per line instead of a table
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ApprovalCommand {
+    /// End every live approval of a device and disconnect its sessions; the device stays active
+    Revoke {
+        #[arg(value_name = "DEVICE_ID")]
+        device_id: uuid::Uuid,
     },
 }
 
@@ -171,12 +229,156 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Admin {
             command: AdminCommand::Token { command },
         } => with_storage(&path, &env, |pool| token(pool, command)),
+        Command::Admin {
+            command: AdminCommand::Device { command },
+        } => device(&path, &env, command),
+        Command::Admin {
+            command:
+                AdminCommand::Approval {
+                    command: ApprovalCommand::Revoke { device_id },
+                },
+        } => {
+            let operator = crate::operator::operator_name(&env);
+            with_storage(&path, &env, move |pool| async move {
+                op_result(
+                    crate::operator::revoke_approval(&pool, &operator, device_id).await,
+                    |n| {
+                        if n == 0 {
+                            println!("{device_id}: no live approval");
+                        } else {
+                            println!("{device_id}: ended {n} approval(s); sessions are disconnected");
+                        }
+                    },
+                )
+            })
+        }
         Command::Audit {
             command: AuditCommand::Verify,
         } => with_storage(&path, &env, audit_verify),
         Command::Audit {
             command: AuditCommand::Export { since },
         } => with_storage(&path, &env, move |pool| audit_export(pool, since)),
+    }
+}
+
+/// Expected failures (bad arguments, limits) print a message and exit 2; database errors bubble up.
+fn op_result<T>(
+    r: Result<T, crate::operator::OpError>,
+    ok: impl FnOnce(T),
+) -> Result<ExitCode, anyhow::Error> {
+    use crate::operator::OpError;
+    match r {
+        Ok(v) => {
+            ok(v);
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(OpError::Db(e)) => Err(e.into()),
+        Err(e) => {
+            eprintln!("error: {e}");
+            Ok(ExitCode::from(EXIT_ERROR))
+        }
+    }
+}
+
+fn device(path: &Path, env: &EnvMap, cmd: DeviceCommand) -> ExitCode {
+    use crate::operator;
+    let operator = operator::operator_name(env);
+    let config = match config::load_raw(path, env) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return ExitCode::from(EXIT_CONFIG);
+        }
+    };
+    match cmd {
+        DeviceCommand::Issue {
+            username,
+            email,
+            groups,
+            os,
+            label,
+            approve_hours,
+        } => {
+            let keyring = match config::load_keyring(&config, env) {
+                Ok(k) => k,
+                Err(e) => {
+                    eprintln!("{}: {e}", path.display());
+                    return ExitCode::from(EXIT_CONFIG);
+                }
+            };
+            let args = operator::IssueArgs {
+                username,
+                email,
+                groups,
+                os,
+                label,
+                approve_hours,
+            };
+            with_storage(path, env, move |pool| async move {
+                let r = operator::issue(&pool, &config, &keyring, &operator, &args).await;
+                op_result(r, |issued| {
+                    eprintln!(
+                        "Device {} issued for {}. The secret is shown only now; store it safely.",
+                        issued.device_id, issued.user.login_base
+                    );
+                    println!("{}", issued.to_json(&config));
+                })
+            })
+        }
+        DeviceCommand::Revoke { id } => with_storage(path, env, move |pool| async move {
+            let r = operator::revoke_device(&pool, &config, &operator, id).await;
+            op_result(r, |changed| {
+                if changed {
+                    println!("revoked {id}; its sessions are disconnected");
+                } else {
+                    println!("{id} was not active");
+                }
+            })
+        }),
+        DeviceCommand::List { username, json } => with_storage(path, env, move |pool| async move {
+            let r = operator::list(&pool, &username).await;
+            op_result(r, |(user, list)| print_devices(&user, &list, json))
+        }),
+    }
+}
+
+fn print_devices(user: &crate::users::User, list: &[crate::devices::Device], json: bool) {
+    if json {
+        for d in list {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "device_id": d.id.to_string(),
+                    "user": user.login_base,
+                    "login_name": d.login_name,
+                    "label": d.label,
+                    "os": d.os,
+                    "status": d.status,
+                    "created_at": fmt_opt(Some(d.created_at)),
+                    "expires_at": fmt_opt(Some(d.expires_at)),
+                    "approval_until": d.approval_until.map(crate::notify::render::rfc3339_ms),
+                    "last_connect_at": d.last_connect_at.map(crate::notify::render::rfc3339_ms),
+                })
+            );
+        }
+        return;
+    }
+    println!(
+        "{:<36}  {:<40}  {:<20}  {:<8}  {:<13}  {:<24}  {:<24}  approval until",
+        "id", "login name", "label", "os", "status", "created", "expires"
+    );
+    for d in list {
+        println!(
+            "{:<36}  {:<40}  {:<20}  {:<8}  {:<13}  {:<24}  {:<24}  {}",
+            d.id,
+            d.login_name,
+            d.label,
+            d.os,
+            d.status,
+            fmt_opt(Some(d.created_at)),
+            fmt_opt(Some(d.expires_at)),
+            fmt_opt(d.approval_until),
+        );
     }
 }
 

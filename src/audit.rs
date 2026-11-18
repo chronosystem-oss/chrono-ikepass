@@ -18,6 +18,8 @@ pub enum Actor {
     System,
     Radius,
     Api,
+    /// `ikepass admin device ...` on the host; `actor_id` is the operator's login name.
+    Cli,
 }
 
 impl Actor {
@@ -28,6 +30,7 @@ impl Actor {
             Actor::System => "system",
             Actor::Radius => "radius",
             Actor::Api => "api",
+            Actor::Cli => "cli",
         }
     }
 }

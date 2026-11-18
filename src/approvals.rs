@@ -8,7 +8,7 @@ use serde_json::json;
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
-use crate::audit::{self, Actor, Entry};
+use crate::audit::{self, Entry};
 use crate::config::{Config, NotifyEvent, PolicyConfig};
 use crate::dae::{self, Cause};
 use crate::devices::Context;
@@ -60,18 +60,18 @@ pub struct Created {
     pub expires_at: i64,
 }
 
-/// Inserts an approval ending at `min(now + approval_hours, credential_expires_at)` and
-/// audits `approval.create`. The caller checked the device and the step-up.
+/// Inserts an approval ending at `min(now + hours, credential_expires_at)` and audits
+/// `approval.create`. The caller checked the device and the step-up.
 pub async fn grant(
     conn: &mut SqliteConnection,
-    cfg: &Config,
     ctx: &Context<'_>,
     device_id: Uuid,
     credential_expires_at: i64,
     vpn_class: &str,
+    hours: u32,
     now: i64,
 ) -> Result<Created, sqlx::Error> {
-    let expires_at = (now + i64::from(cfg.policy.approval_hours) * 3_600_000).min(credential_expires_at);
+    let expires_at = (now + i64::from(hours) * 3_600_000).min(credential_expires_at);
     let id = Uuid::now_v7();
     let amr = serde_json::to_string(&ctx.amr).unwrap_or_else(|_| "[]".into());
     sqlx::query(
@@ -91,10 +91,11 @@ pub async fn grant(
     .bind(&ctx.geo.asn)
     .execute(&mut *conn)
     .await?;
+    let (actor, actor_id) = ctx.audit_actor();
     audit::append(
         conn,
-        &Entry::new(Actor::User, "approval.create", "ok")
-            .actor(ctx.user.id.to_string())
+        &Entry::new(actor, "approval.create", "ok")
+            .actor(actor_id)
             .target(device_id.to_string())
             .ip(ctx.ip.clone())
             .details(json!({
@@ -122,6 +123,18 @@ pub async fn approve(
     ctx: &Context<'_>,
     device_id: Uuid,
 ) -> Result<Created, ApprovalError> {
+    approve_for(conn, cfg, ctx, device_id, cfg.policy.approval_hours).await
+}
+
+/// [`approve`] for `hours` (at most the credential's end). `ikepass admin device issue
+/// --approve-hours` uses it with an hours value checked against the policy.
+pub async fn approve_for(
+    conn: &mut SqliteConnection,
+    cfg: &Config,
+    ctx: &Context<'_>,
+    device_id: Uuid,
+    hours: u32,
+) -> Result<Created, ApprovalError> {
     let now = now_ms();
     let row: Option<(String, i64, String)> =
         sqlx::query_as("SELECT status, expires_at, login_name FROM devices WHERE id = ?1 AND user_id = ?2")
@@ -134,7 +147,7 @@ pub async fn approve(
         return Err(ApprovalError::NotActive);
     }
     let class = ctx.user.vpn_class.clone().ok_or(ApprovalError::NoVpnClass)?;
-    let created = grant(conn, cfg, ctx, device_id, credential_expires_at, &class, now).await?;
+    let created = grant(conn, ctx, device_id, credential_expires_at, &class, hours, now).await?;
     outbox::enqueue(
         conn,
         cfg,
@@ -180,10 +193,11 @@ pub async fn revoke(
         return Ok(0);
     }
     let queued = dae::enqueue_device(conn, device_id, Cause::ApprovalRevoked).await?;
+    let (actor, actor_id) = ctx.audit_actor();
     audit::append(
         conn,
-        &Entry::new(Actor::User, "approval.revoke", "ok")
-            .actor(ctx.user.id.to_string())
+        &Entry::new(actor, "approval.revoke", "ok")
+            .actor(actor_id)
             .target(device_id.to_string())
             .ip(ctx.ip.clone())
             .details(json!({

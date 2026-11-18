@@ -504,6 +504,7 @@ sudo swanctl --load-all
 | `swanctl.conf` one connection per Class | `remote.groups = vg:<class>`, its own `pools` | Group-based address pools; firewall per pool on the gateway |
 | `proposals` / `esp_proposals` | Keep every listed proposal | Each OS proposes different algorithms (design §7.1) |
 | `local.id` / certificate | `vpn.example.com` = `[vpn] remote_identifier` | Devices verify this identity |
+| Certificate key type | RSA (`certbot certonly --key-type rsa ...`) | Android's built-in IKEv2 client accepts only RSA signatures in IKE_AUTH and fails with an ECDSA certificate ("Unrecognized ASN.1 objects for Signature algorithm and Hash" in logcat; seen on Android 14 and 16 emulators). certbot issues ECDSA by default. The web UI may keep an ECDSA certificate (`--cert-name` gives the two lineages different names) |
 
 Certificate renewals: strongSwan needs `swanctl --load-creds` after the files change (add it to
 the certbot deploy hook, section 8).
@@ -603,7 +604,29 @@ sudo -u ikepass ikepass admin token create --name siem --scope audit:read --expi
 curl -H "Authorization: Bearer ikp_..." https://vpn.example.com/api/v1/audit?since=0
 ```
 
-`admin` and `audit` subcommands only open the database; they need the config file but no secrets.
+`admin token` and `audit` subcommands only open the database; they need the config file but no secrets.
+
+A test device can be issued on the host without a browser, for checking a gateway or a client
+before users arrive (and for break-glass work). It runs the same checks as the web flow and needs
+the data keys, so run it as `ikepass`:
+
+```sh
+sudo -u ikepass sh -c 'set -a; . /etc/ikepass/env; exec ikepass admin device issue \
+    --user vpn-test --groups vpn-staff --os android --approve-hours 1'
+# {"login_name":"vpn-test+k7mq@vpn.example.com","secret":"k7mq-...","server_address":...}
+sudo -u ikepass ikepass admin device list --user vpn-test
+sudo -u ikepass ikepass admin approval revoke <device-id>   # ends the approval, disconnects
+sudo -u ikepass ikepass admin device revoke <device-id>     # revokes the device, disconnects
+```
+
+- The JSON on stdout is the only copy of the secret; the message on stderr names the device
+- A user that does not exist yet is created without an IdP account and cannot sign in to the
+  web pages. An existing user (one who signed in) is reused and gets the given groups until
+  their next sign-in
+- `--approve-hours` is 1 to `[policy] approval_hours`; with `require_admin_approval = true`
+  the device starts `pending_admin` and the option is refused
+- Revocations queue Disconnect-Requests for the running server, which sends them within 30 s
+- The audit log names the operator (`SUDO_USER`) with actor type `cli`
 
 Then follow docs/user-guide.md with a test account to issue a device and connect.
 

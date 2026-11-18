@@ -156,6 +156,63 @@ mod tests {
         (dir, pool)
     }
 
+    /// 0007 rebuilds audit_log to allow actor `cli`: rows, seq, hashes and the counter survive.
+    #[tokio::test]
+    async fn audit_log_rebuild_keeps_the_chain() {
+        use crate::audit::{self, Actor, Entry};
+        let (_d, pool) = pool().await;
+        MIGRATOR.run_to(6, &pool).await.unwrap();
+        for action in ["a.one", "a.two", "a.three"] {
+            audit::record(&pool, &Entry::new(Actor::System, action, "ok"))
+                .await
+                .unwrap();
+        }
+        // Retention removed the newest row too: the next seq must still be 4.
+        sqlx::query("DELETE FROM audit_log WHERE seq = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let before: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT seq, hash FROM audit_log ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(
+            audit::record(&pool, &Entry::new(Actor::Cli, "x", "ok"))
+                .await
+                .is_err(),
+            "0006 refuses cli"
+        );
+        migrate(&pool).await.unwrap();
+        let after: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT seq, hash FROM audit_log ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(before, after);
+        audit::record(&pool, &Entry::new(Actor::Cli, "a.four", "ok").actor("op"))
+            .await
+            .unwrap();
+        let seq: i64 = sqlx::query_scalar("SELECT seq FROM audit_log WHERE action = 'a.four'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(seq, 4);
+        assert!(
+            sqlx::query("UPDATE audit_log SET result = 'x'")
+                .execute(&pool)
+                .await
+                .is_err(),
+            "still append-only"
+        );
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE tbl_name = 'audit_log' AND type IN ('index', 'trigger') \
+             AND name NOT LIKE 'sqlite_%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 3);
+    }
+
     #[tokio::test]
     async fn migrate_is_idempotent_and_pragmas_apply() {
         let (_d, pool) = pool().await;

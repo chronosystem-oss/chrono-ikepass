@@ -943,3 +943,26 @@ threat-model.md も直した: §4.2 に 3 行 (ヘッダー・管理者の権限
 | 試験 | 中身 |
 |---|---|
 | scripts/e2e-browser.sh | 利用者の画面の後に 全端末・セッション・監査ログ (詳細を開いたものも)・設定 を撮る。撮る前に内部の口へ RADIUS の許可・accounting の開始・拒否 (長いログイン名・未知のゲートウェイ・既知の端末) を送り 一覧から承認を取り消して DAE の失敗 (`dae.send` の fail) を作る。`IKEPASS_E2E_TIME_ZONE` で時間帯 |
+
+## 運用者の CLI (CLI-1)
+
+ブラウザを使わずにホストで試験用の端末を発行する。Android エミュレーターでの端末試験のために足した。
+
+### 決めたこと
+
+| 項目 | 決定 | 理由 |
+|---|---|---|
+| 発行の中身 | `devices::insert` を Web の `issue` と共有する (検査・台数の上限・NT ハッシュの封印・`device.issue` の監査)。受け取りの URL と冪等性の記録は作らない | 秘密は CLI の標準出力に 1 回だけ出す。受け取りの画面は要らない |
+| 承認 | `--approve-hours` があるときだけ `approvals::approve_for` で作る。1〜`approval_hours`。`require_admin_approval` のときは断る | 発行時の自動承認 (`issue_grants_approval`) は再認証が前提で CLI には当たらない |
+| 利用者 | ログイン名で探し 居れば使う (グループとクラスを書き換える)。居なければ `iss = urn:ikepass:cli`・`sub = ログイン名`・`last_login_at = NULL` で作る | IdP の利用者を乗っ取らない。CLI の利用者は Web にログインできない |
+| 実行者 | 監査の `actor_type = cli`・`actor_id` は `SUDO_USER` (無ければ `USER` / `LOGNAME`)。失効は `Revoker::Cli`・reason `cli` | `sudo -u ikepass` で動かしても人が分かる |
+| `audit_log` の CHECK | 0007 で表を作り直して `cli` を足す。seq・hash はそのまま・AUTOINCREMENT の値も引き継ぐ | SQLite は CHECK を変えられない。鎖は表に依存しない |
+| DAE | 待ち行列に積むだけ。動いているサーバーの DAE の worker が次の巡回 (30 秒以内) で送る | 別の処理から worker を起こす口は無い。試験の用途なら 30 秒で足りる |
+| 出力 | issue は JSON 1 行 (stdout)・案内は stderr。list は表か `--json` | スクリプトから使う |
+
+### 試験
+
+| 試験 | 中身 |
+|---|---|
+| tests/cli_device.rs | 発行 → rlm_rest の authorize が出力の秘密の NT ハッシュを返す → 監査が `cli`・秘密を含まない・`audit verify` が通る → 一覧 → 承認の取り消しで拒否 → 失効で拒否 → 同じ利用者で 2 台目。断る場合 (クラス無し・時間の超過・OS・台数の上限・未知の端末と利用者・`require_admin_approval`) と IdP の利用者の再利用 |
+| storage の単体試験 | 0006 の DB に監査の行を入れ 最後の行を消してから 0007 を流し 行・hash・次の seq・追記専用の trigger が残る |

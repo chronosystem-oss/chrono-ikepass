@@ -119,6 +119,18 @@ pub struct Context<'a> {
     pub amr: Vec<String>,
     /// Country / ASN of `ip` when `[geo]` is on (design §8.4); recorded on approvals.
     pub geo: crate::radius::geo::GeoInfo,
+    /// Set when an operator acts on the host (`ikepass admin device`): audited as `cli`.
+    pub operator: Option<String>,
+}
+
+impl Context<'_> {
+    /// The audit actor: the user themselves, or the operator on the command line.
+    pub fn audit_actor(&self) -> (Actor, String) {
+        match &self.operator {
+            Some(op) => (Actor::Cli, op.clone()),
+            None => (Actor::User, self.user.id.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -213,6 +225,113 @@ pub async fn issue(
         });
     }
 
+    let NewDevice {
+        device_id,
+        login,
+        secret,
+        status,
+        expires_at,
+        label,
+        os,
+        vpn_class,
+    } = insert(conn, cfg, keyring, ctx, req, now).await?;
+    let policy = &cfg.policy;
+
+    // Design §2.4: issuance may grant the first approval, but only when its step-up also
+    // satisfies the approval policy (otherwise the user approves separately).
+    if status == "active" && policy.issue_grants_approval && approvals::issuance_covers_approval(policy) {
+        approvals::grant(
+            conn,
+            ctx,
+            device_id,
+            expires_at,
+            &vpn_class,
+            policy.approval_hours,
+            now,
+        )
+        .await?;
+    }
+
+    let token = PickupToken::generate()?;
+    let payload = keyring.seal_for(
+        PURPOSE_DOWNLOAD,
+        device_id,
+        login.as_str(),
+        secret.expose().as_bytes(),
+    )?;
+    sqlx::query(
+        "INSERT INTO download_tokens (token_sha256, device_id, session_id, payload_ct, payload_nonce, key_id, \
+         created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )
+    .bind(token_hash(token.expose()).as_slice())
+    .bind(device_id)
+    .bind(ctx.session_id.to_string())
+    .bind(&payload.ciphertext)
+    .bind(payload.nonce.as_slice())
+    .bind(&payload.key_id)
+    .bind(now)
+    .bind(now + PICKUP_TTL_MS)
+    .execute(&mut *conn)
+    .await?;
+
+    notify_issued(conn, cfg, user, device_id, &login, &label, os, status, now).await?;
+
+    let sealed_token = keyring.seal_for(
+        PURPOSE_IDEMPOTENCY,
+        device_id,
+        login.as_str(),
+        token.expose().as_bytes(),
+    )?;
+    let stored = StoredResponse {
+        device_id,
+        login_name: login.as_str().to_owned(),
+        ct: STANDARD.encode(&sealed_token.ciphertext),
+        nonce: STANDARD.encode(sealed_token.nonce),
+        key_id: sealed_token.key_id,
+    };
+    sqlx::query(
+        "INSERT INTO idempotency_keys (user_id, idem_key, request_sha256, response, created_at, expires_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )
+    .bind(user.id)
+    .bind(idem_key)
+    .bind(req_hash.as_slice())
+    .bind(serde_json::to_string(&stored).map_err(|e| DeviceError::Internal(e.to_string()))?)
+    .bind(now)
+    .bind(now + IDEMPOTENCY_TTL_MS)
+    .execute(&mut *conn)
+    .await?;
+
+    Ok(Issued {
+        device_id,
+        token,
+        replayed: false,
+    })
+}
+
+/// What [`insert`] created. `Debug` is not derived: it holds the secret.
+pub struct NewDevice {
+    pub device_id: Uuid,
+    pub login: LoginName,
+    pub secret: DeviceSecret,
+    pub status: &'static str,
+    pub expires_at: i64,
+    pub label: String,
+    pub os: &'static str,
+    pub vpn_class: String,
+}
+
+/// Checks the request and the limits, then inserts the device with its sealed NT hash and
+/// audits `device.issue`. Shared by the web flow ([`issue`]) and `ikepass admin device issue`.
+pub async fn insert(
+    conn: &mut SqliteConnection,
+    cfg: &Config,
+    keyring: &Keyring,
+    ctx: &Context<'_>,
+    req: &IssueRequest,
+    now: i64,
+) -> Result<NewDevice, DeviceError> {
+    let user = ctx.user;
     let label = clean_label(&req.label)?;
     let os = check_os(&req.os)?;
     let vpn_class = user.vpn_class.clone().ok_or(DeviceError::NoVpnClass)?;
@@ -296,10 +415,11 @@ pub async fn issue(
     .execute(&mut *conn)
     .await?;
 
+    let (actor, actor_id) = ctx.audit_actor();
     audit::append(
         conn,
-        &Entry::new(Actor::User, "device.issue", "ok")
-            .actor(user.id.to_string())
+        &Entry::new(actor, "device.issue", "ok")
+            .actor(actor_id)
             .target(device_id.to_string())
             .ip(ctx.ip.clone())
             .details(json!({
@@ -314,34 +434,31 @@ pub async fn issue(
     )
     .await?;
 
-    // Design §2.4: issuance may grant the first approval, but only when its step-up also
-    // satisfies the approval policy (otherwise the user approves separately).
-    if status == "active" && policy.issue_grants_approval && approvals::issuance_covers_approval(policy) {
-        approvals::grant(conn, cfg, ctx, device_id, expires_at, &vpn_class, now).await?;
-    }
-
-    let token = PickupToken::generate()?;
-    let payload = keyring.seal_for(
-        PURPOSE_DOWNLOAD,
+    Ok(NewDevice {
         device_id,
-        login.as_str(),
-        secret.expose().as_bytes(),
-    )?;
-    sqlx::query(
-        "INSERT INTO download_tokens (token_sha256, device_id, session_id, payload_ct, payload_nonce, key_id, \
-         created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-    )
-    .bind(token_hash(token.expose()).as_slice())
-    .bind(device_id)
-    .bind(ctx.session_id.to_string())
-    .bind(&payload.ciphertext)
-    .bind(payload.nonce.as_slice())
-    .bind(&payload.key_id)
-    .bind(now)
-    .bind(now + PICKUP_TTL_MS)
-    .execute(&mut *conn)
-    .await?;
+        login,
+        secret,
+        status,
+        expires_at,
+        label,
+        os,
+        vpn_class,
+    })
+}
 
+/// Queues the `device_issued` (and `pending_admin`) notifications.
+#[allow(clippy::too_many_arguments)]
+pub async fn notify_issued(
+    conn: &mut SqliteConnection,
+    cfg: &Config,
+    user: &User,
+    device_id: Uuid,
+    login: &LoginName,
+    label: &str,
+    os: &str,
+    status: &str,
+    now: i64,
+) -> Result<(), sqlx::Error> {
     let note = json!({
         "event": "device_issued",
         "device_id": device_id.to_string(),
@@ -357,38 +474,7 @@ pub async fn issue(
     if status == "pending_admin" {
         outbox::enqueue(conn, cfg, NotifyEvent::PendingAdmin, user.into(), &note).await?;
     }
-
-    let sealed_token = keyring.seal_for(
-        PURPOSE_IDEMPOTENCY,
-        device_id,
-        login.as_str(),
-        token.expose().as_bytes(),
-    )?;
-    let stored = StoredResponse {
-        device_id,
-        login_name: login.as_str().to_owned(),
-        ct: STANDARD.encode(&sealed_token.ciphertext),
-        nonce: STANDARD.encode(sealed_token.nonce),
-        key_id: sealed_token.key_id,
-    };
-    sqlx::query(
-        "INSERT INTO idempotency_keys (user_id, idem_key, request_sha256, response, created_at, expires_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-    )
-    .bind(user.id)
-    .bind(idem_key)
-    .bind(req_hash.as_slice())
-    .bind(serde_json::to_string(&stored).map_err(|e| DeviceError::Internal(e.to_string()))?)
-    .bind(now)
-    .bind(now + IDEMPOTENCY_TTL_MS)
-    .execute(&mut *conn)
-    .await?;
-
-    Ok(Issued {
-        device_id,
-        token,
-        replayed: false,
-    })
+    Ok(())
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -496,7 +582,7 @@ pub async fn rename(
 }
 
 /// Who revokes a device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Revoker {
     User(Uuid),
     /// ikepass itself, e.g. the replaced device after a rotation (design §2.9).
@@ -505,15 +591,18 @@ pub enum Revoker {
     Admin(Uuid),
     /// An admin API token (M5).
     Api(Uuid),
+    /// An operator on the host (`ikepass admin device revoke`), by login name.
+    Cli(String),
 }
 
 impl Revoker {
-    fn label(self) -> String {
+    fn label(&self) -> String {
         match self {
             Revoker::User(id) => format!("user:{id}"),
             Revoker::System => "system".into(),
             Revoker::Admin(id) => format!("admin:{id}"),
             Revoker::Api(id) => format!("api:{id}"),
+            Revoker::Cli(op) => format!("cli:{op}"),
         }
     }
 }
@@ -589,9 +678,11 @@ pub async fn revoke_as(
                 Revoker::System => Actor::System,
                 Revoker::Admin(_) => Actor::Admin,
                 Revoker::Api(_) => Actor::Api,
+                Revoker::Cli(_) => Actor::Cli,
             },
-            actor_id: match by {
+            actor_id: match &by {
                 Revoker::User(id) | Revoker::Admin(id) | Revoker::Api(id) => Some(id.to_string()),
+                Revoker::Cli(op) => Some(op.clone()),
                 Revoker::System => None,
             },
             ..Entry::new(Actor::System, "device.revoke", "ok")
@@ -617,7 +708,7 @@ pub async fn revoke_as(
         "by": match by {
             Revoker::User(_) => "user",
             Revoker::System => "system",
-            Revoker::Admin(_) | Revoker::Api(_) => "admin",
+            Revoker::Admin(_) | Revoker::Api(_) | Revoker::Cli(_) => "admin",
         },
         "at": now,
     });
