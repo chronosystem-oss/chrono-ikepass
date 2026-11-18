@@ -275,6 +275,8 @@ td.nowrap, small.nowrap { white-space: nowrap; }
 .rowcard-head + .facts { margin-top: 0.5rem; }
 .rowcard .what { margin: 0.25rem 0 0.625rem; font-weight: 500; }
 .rowcard .what code { margin-left: 0.25rem; font-size: 0.75rem; font-weight: 400; color: var(--muted-foreground); }
+.repeated { font-size: 0.8125rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rowcard p.repeated { margin: -0.375rem 0 0.625rem; white-space: normal; }
 .facts { display: grid; grid-template-columns: minmax(5.5rem, max-content) minmax(0, 1fr); gap: 0.25rem 0.75rem;
   font-size: 0.875rem; }
 .facts dt, .facts dd { margin: 0; }

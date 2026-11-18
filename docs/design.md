@@ -962,6 +962,7 @@ default_class = ""
 token_env = "IKEPASS_RADIUS_TOKEN"
 acct_interim_secs = 300        # Access-Accept の Acct-Interim-Interval
 dae_in_tunnel_delay_secs = 3   # 自分のトンネルを切る操作の DAE を遅らせる秒数 (0..=30・0 = 遅らせない・§2.8)
+reject_audit_window_secs = 60  # 同じ radius.reject をまとめる秒数 (0..=3600・0 = 毎回 1 行・§8.3)
 
 [[nas]]                        # 1 つ以上必須 (S-3)
 name = "gw1"
@@ -1392,6 +1393,10 @@ Remove-Variable secret
 - `audit verify` (M5): 残っている最古の行から連鎖を確かめ 最初の不一致の seq を出す。続けて 監査の最古の行より新しい devices と approvals に それを作った `device.issue` / `approval.create` の行があるかを突き合わせる (DB に直接足した承認を見つける)。問題があれば終了コード 1・DB が開けないなどは 2
 - 書き出し先: DB + 任意で JSON Lines を stdout / syslog (`[audit] export`)。出力済みの seq を `audit_export` に残し 再起動後に続きから出す (少なくとも 1 回。初回は既存の最新の行の次から)。syslog は `/dev/log` へ `syslog(3)` と同じ形 (`<PRI>Mmm dd hh:mm:ss ikepass[pid]: JSON`)。`ikepass audit export --since <seq>` でも出せる
 - 設定ファイルの読み直しは無い (再起動) ので `admin.config_reload` は書かない
+- `radius.reject` のまとめ: 同じ (login_name, 理由, NAS) の拒否は `[radius] reject_audit_window_secs` (既定 60 秒・0..=3600・0 で毎回 1 行) の窓ごとに 1 行にする。承認を取り消された iPhone が数秒ごとに IKE をやり直し 同じ行が何十も並んだため。最初の拒否はそのまま書き 窓を開く。窓の中の同じ拒否は数えるだけ。窓の後の同じ拒否 か スケジューラの周回が数のある終わった窓を見つけたとき か 正常な停止 (SIGTERM) で 1 行を書く。その行の details に `repeated` (その行が表す試行の数)・`first_at`・`last_at` (Unix ms)。calling_station は最後の試行。どの行も `repeated` (無ければ 1) を足すと試行の数で `ikepass_radius_rejects_total` と合う。スケジューラが書いた鍵は窓を開き直すので 続けて試す端末は窓ごとに約 1 行。未知のログイン名 (理由 unknown) も試した名前で同じようにまとめる
+- まとめる鍵は 1 万まで。いっぱいのとき 窓の過ぎた数の無い鍵を捨て それでも空かなければ新しい鍵は追わずに毎回 1 行を書く (落とさない・warn のログを 1 回)。`audit.coalesce_overflow` のような行は作らない (どの試行が抜けたか分からなくなるため)
+- 数はプロセスのメモリにある。異常終了 (kill -9・電源断) では書く前の数が失われる (行は最初の 1 行が残る)。複数のインスタンスはそれぞれでまとめる (後の課題。スケジューラと同じ)
+- 管理画面の監査は結果の列 (スマートフォンはカード) に「同じ拒否 ×12（20:05:13〜20:06:10）」・CSV は最後の列 `repeated`
 
 ### 8.4 不一致の検知 (IP 束縛の代わり)
 

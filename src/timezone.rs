@@ -49,6 +49,23 @@ impl DisplayZone {
         }
     }
 
+    /// `20:05:13`, `20:06:10` for two Unix millisecond timestamps on the same day; with the
+    /// date (`2026-11-18 23:59:50`) when the days differ. `None` when out of range.
+    pub fn format_span_ms(&self, first: i64, last: i64) -> Option<(String, String)> {
+        let z = |ms| {
+            jiff::Timestamp::from_millisecond(ms)
+                .ok()
+                .map(|t| t.to_zoned_datetime(self.tz.clone()))
+        };
+        let (a, b) = (z(first)?, z(last)?);
+        let fmt = if a.date() == b.date() {
+            "%H:%M:%S"
+        } else {
+            "%Y-%m-%d %H:%M:%S"
+        };
+        Some((a.strftime(fmt).to_string(), b.strftime(fmt).to_string()))
+    }
+
     /// Unix milliseconds of the first instant of `date` (`YYYY-MM-DD`) in this zone.
     pub fn day_start_ms(&self, date: &str) -> Option<i64> {
         let d: jiff::civil::Date = date.trim().parse().ok()?;
@@ -92,6 +109,20 @@ mod tests {
         let tokyo = DisplayZone::parse("Asia/Tokyo").unwrap();
         assert_eq!(tokyo.format_ms(T), "2026-11-19 00:40 JST");
         assert_eq!(DisplayZone::utc().format_ms(i64::MAX), "-");
+    }
+
+    #[test]
+    fn spans_show_the_date_only_across_days() {
+        let tokyo = DisplayZone::parse("Asia/Tokyo").unwrap();
+        assert_eq!(
+            tokyo.format_span_ms(T - 13_000, T + 57_000).unwrap(),
+            ("00:39:47".into(), "00:40:57".into())
+        );
+        assert_eq!(
+            tokyo.format_span_ms(T - 3_600_000, T).unwrap(),
+            ("2026-11-18 23:40:00".into(), "2026-11-19 00:40:00".into())
+        );
+        assert!(tokyo.format_span_ms(0, i64::MAX).is_none());
     }
 
     #[test]

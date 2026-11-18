@@ -327,6 +327,7 @@ audit-reason = 理由
 audit-client = 接続元
 audit-class = クラス
 audit-raw = すべての詳細 (JSON)
+audit-repeated = 同じ拒否 ×{ $count }（{ $from }〜{ $to }）
 admin-revoked = 失効
 audit-action-login = サインイン
 audit-action-logout = サインアウト

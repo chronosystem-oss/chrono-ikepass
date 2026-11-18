@@ -125,6 +125,9 @@ class = "vg:staff"
 notify_user_on = []
 notify_admin_on = []
 
+[radius]
+reject_audit_window_secs = 1
+
 [[nas]]
 name = "gw1"
 nas_identifier = "gw1"

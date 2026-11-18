@@ -32,7 +32,7 @@
 <td>{{ r.seq }}</td>
 <td class="nowrap">{{ r.ts }}</td>
 <td class="action">{% if let Some(l) = r.action_label %}{{ l }}<br>{% endif %}<code class="muted">{{ r.action }}</code></td>
-<td><span class="badge badge-{{ r.tone }}">{{ r.result_label }}</span></td>
+<td><span class="badge badge-{{ r.tone }}">{{ r.result_label }}</span>{% if let Some(rep) = r.repeated %}<br><span class="repeated">{{ rep }}</span>{% endif %}</td>
 <td class="id">{{ r.actor }}</td>
 <td class="id"><code>{{ r.target }}</code></td>
 <td>{{ r.ip }}</td>
@@ -46,6 +46,7 @@
 <li class="card rowcard">
 <div class="rowcard-head"><span class="when">{{ r.ts }}</span> <span class="badge badge-{{ r.tone }}">{{ r.result_label }}</span></div>
 <p class="what">{% if let Some(l) = r.action_label %}{{ l }} {% endif %}<code>{{ r.action }}</code></p>
+{% if let Some(rep) = r.repeated %}<p class="repeated">{{ rep }}</p>{% endif %}
 <dl class="facts">
 {% for (label, value, mono) in r.facts %}<dt>{{ label }}</dt><dd>{% if *mono %}<code>{{ value }}</code>{% else %}{{ value }}{% endif %}</dd>
 {% endfor %}</dl>

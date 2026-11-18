@@ -508,6 +508,18 @@ pub(super) struct AuditView {
     details_pretty: String,
     /// Label, value, monospace: the details worth reading without opening the JSON.
     facts: Vec<(String, String, bool)>,
+    /// `同じ拒否 ×12（20:05:13〜20:06:10）` for a row that stands for merged rejects.
+    repeated: Option<String>,
+}
+
+/// The `repeated`, `first_at`, `last_at` details of a merged `radius.reject` row.
+fn repeated_label(t: &Ui, zone: &DisplayZone, d: &Value) -> Option<String> {
+    let count = d.get("repeated")?.as_u64()?;
+    let (from, to) = zone.format_span_ms(d.get("first_at")?.as_i64()?, d.get("last_at")?.as_i64()?)?;
+    Some(t.fmt(
+        "audit-repeated",
+        &[("count", &count.to_string()), ("from", &from), ("to", &to)],
+    ))
 }
 
 /// Details shown as label / value on the phone cards, in this order.
@@ -550,6 +562,7 @@ impl AuditView {
             facts.push((t.get("admin-col-ip").to_owned(), ip.clone(), false));
         }
         facts.push((t.get("admin-col-actor").to_owned(), actor.clone(), false));
+        let repeated = repeated_label(t, zone, &parsed);
         let label_id = format!("audit-action-{}", r.action.replace('.', "-"));
         let result_id = format!("audit-result-{}", r.result);
         Self {
@@ -573,6 +586,7 @@ impl AuditView {
             details_pretty: serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| r.details.clone()),
             details: r.details,
             facts,
+            repeated,
         }
     }
 }
@@ -645,8 +659,15 @@ pub fn csv_cell(s: &str) -> String {
 }
 
 pub fn audit_csv(rows: &[audit::Row]) -> String {
-    let mut out = String::from("\u{feff}seq,ts,actor_type,actor_id,action,target,result,ip,details,hash\r\n");
+    let mut out =
+        String::from("\u{feff}seq,ts,actor_type,actor_id,action,target,result,ip,details,hash,repeated\r\n");
     for r in rows {
+        // Merged radius.reject rows: the attempts the row stands for (design §8.3).
+        let repeated = serde_json::from_str::<Value>(&r.details)
+            .ok()
+            .and_then(|d| d.get("repeated")?.as_u64())
+            .map(|n| n.to_string())
+            .unwrap_or_default();
         let cells = [
             r.seq.to_string(),
             rfc3339_ms(r.ts),
@@ -658,6 +679,7 @@ pub fn audit_csv(rows: &[audit::Row]) -> String {
             r.ip.clone().unwrap_or_default(),
             r.details.clone(),
             hex::encode(&r.hash),
+            repeated,
         ];
         let line: Vec<String> = cells.iter().map(|c| csv_cell(c)).collect();
         out.push_str(&line.join(","));
@@ -761,6 +783,41 @@ pub(super) async fn policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merged_rejects_show_their_count() {
+        let tokyo = DisplayZone::parse("Asia/Tokyo").unwrap();
+        // 2026-11-18 11:05:13 / 11:06:10 UTC
+        let d = json!({ "reason": "no_approval", "repeated": 12,
+            "first_at": 1_794_999_913_000i64, "last_at": 1_794_999_970_000i64 });
+        assert_eq!(
+            repeated_label(i18n::ui(Locale::Ja), &tokyo, &d).unwrap(),
+            "同じ拒否 ×12（20:05:13〜20:06:10）"
+        );
+        assert_eq!(
+            repeated_label(i18n::ui(Locale::En), &tokyo, &d).unwrap(),
+            "Same rejection ×12 (20:05:13 – 20:06:10)"
+        );
+        assert!(repeated_label(i18n::ui(Locale::Ja), &tokyo, &json!({ "reason": "x" })).is_none());
+
+        let row = |details: &str| audit::Row {
+            seq: 1,
+            ts: 0,
+            actor_type: "radius".into(),
+            actor_id: None,
+            action: "radius.reject".into(),
+            target: None,
+            result: "reject".into(),
+            ip: None,
+            details: details.into(),
+            hash: vec![0],
+        };
+        let csv = audit_csv(&[row(&d.to_string()), row("{}")]);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert!(lines[0].ends_with(",hash,repeated"));
+        assert!(lines[1].ends_with(",00,12"), "{}", lines[1]);
+        assert!(lines[2].ends_with(",00,"), "{}", lines[2]);
+    }
 
     #[test]
     fn csv_cells_cannot_become_formulas() {

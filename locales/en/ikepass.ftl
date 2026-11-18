@@ -327,6 +327,7 @@ audit-reason = Reason
 audit-client = Client address
 audit-class = Class
 audit-raw = All details (JSON)
+audit-repeated = Same rejection ×{ $count } ({ $from } – { $to })
 admin-revoked = Revoked
 audit-action-login = Signed in
 audit-action-logout = Signed out

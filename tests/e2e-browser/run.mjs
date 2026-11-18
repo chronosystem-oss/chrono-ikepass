@@ -450,6 +450,28 @@ async function admin(page, result, context, browser) {
   const body = await csv.text();
   check(body.split("\n")[0].includes("action") && body.includes("device.revoke") && body.includes(target), "CSV content");
 
+  // A phone retrying after its approval ended: identical rejects become one row with a count
+  // (the e2e config sets a 1 s window).
+  const retrier = `nobody+${Math.random().toString(16).slice(2, 10)}@vpn.example.com`;
+  const rejectOnce = () =>
+    radius("post-auth-reject", {
+      "User-Name": ["string", retrier],
+      "NAS-IP-Address": ["ipaddr", "127.0.0.1"],
+      "NAS-Identifier": ["string", "gw1"],
+      "Calling-Station-Id": ["string", "198.51.100.201[4500]"],
+    });
+  await rejectOnce();
+  await rejectOnce();
+  await new Promise((r) => setTimeout(r, 1200));
+  await rejectOnce();
+  const rejectRows = sql(`SELECT COUNT(*) FROM audit_log WHERE action = 'radius.reject' AND json_extract(details, '$.login_name') = '${retrier}'`);
+  check(Number(rejectRows) === 2, `merged rejects: ${rejectRows} rows`);
+  await page.goto(`${BASE}/admin/audit?action=radius.reject`);
+  const merged = await page.locator(".repeated:visible").first().textContent();
+  check(/^同じ拒否 ×2（\d\d:\d\d:\d\d〜\d\d:\d\d:\d\d）$/.test(merged ?? ""), `merged label ${merged}`);
+  const rcsv = await (await page.request.get(`${BASE}/admin/audit.csv?action=radius.reject`)).text();
+  check(rcsv.split("\n")[0].trim().endsWith(",repeated") && rcsv.split("\n").some((l) => l.includes(retrier) && l.trim().endsWith(",2")), "CSV repeated column");
+
   const policy = await page.goto(`${BASE}/admin/policy`);
   check(policy.status() === 200 && (await page.textContent("pre.policy")).includes("max_devices_per_user"), "policy page");
 }

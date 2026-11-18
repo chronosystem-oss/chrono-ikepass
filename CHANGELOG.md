@@ -8,6 +8,15 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- A device that keeps retrying after its approval ended (iOS reconnects every few seconds) no
+  longer fills the audit log with identical `radius.reject` rows: rejects with the same login
+  name, reason and NAS within `[radius] reject_audit_window_secs` (default 60, 0 writes every
+  reject) are written as one row with `repeated`, `first_at` and `last_at`. The count is written
+  when the next identical reject comes after the window, by the scheduler once the window has
+  ended, and on a graceful shutdown. `ikepass_radius_rejects_total` still counts every attempt.
+  The admin audit page shows "Same rejection ×12 (20:05:13 – 20:06:10)" and the CSV has a
+  `repeated` column at the end
+
 - The browser e2e no longer runs into 30 s page timeouts: the test nginx used Docker Desktop's
   IPv6 host address too (ikepass listens on IPv4), and opened a connection per request through
   Docker Desktop's host proxy, which now and then left one unanswered; it keeps connections
