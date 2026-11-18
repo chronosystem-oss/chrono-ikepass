@@ -671,3 +671,136 @@ design.md を直していないもの。
 - cargo deny: advisories / bans / licenses / sources とも ok。deny.toml の licenses に `0BSD` を足した (quoted_printable。条件の無い許諾で MIT OR Apache-2.0 の配布と両立する)。重複の警告は main と同じ 18 件 (増えていない)
 - OpenSSL・native-tls・aws-lc-rs は依存に無い (`cargo tree -i` で確認)
 - scripts/it-radius.sh 2 回 (16〜17 秒)・scripts/it-ike.sh 2 回 (110 秒) とも全ケース PASS。M5 で結合試験の中身は変えていない
+
+## M6
+
+パッケージ・配布・CI・運用と利用者の文書・公開前の硬化。PO の決定 S-5 と S-6。
+
+### 決めたこと
+
+| 項目 | 決定 | 理由 |
+|---|---|---|
+| S-5 (PO の決定) | 管理者の取り消せない操作 (失効・却下・切断) にも再認証 (step-up) を求めない。M5 のまま | 業務妨害の対策は監査と持ち主への通知。step-up は要望が出てから purpose を足す |
+| S-6 (PO の決定) | 管理者のセッションは絶対 1 時間。`[session] admin_absolute_secs` (既定 3600・300..=604800・`absolute_secs` 以下)。利用者は絶対 8 時間 (`absolute_secs`)・無操作 1 時間 (`idle_secs`) のまま設定に出した | 管理者の判定はログイン時だけ (IdP に毎回聞かない)。グループから外した人が 1 時間以内に管理者でなくなる |
+| セッションの寿命 | ログイン時の `is_admin` で寿命を決めて `expires_at` と cookie の Max-Age に入れる。無操作の判定と掃除も `idle_secs` を使う | 定数 `SESSION_ABSOLUTE_MS` / `SESSION_IDLE_MS` を設定に置き換えた |
+| release の profile | `lto = "fat"`・`codegen-units = 1`・`strip = "symbols"`・`panic = "unwind"` | 設計に panic の指定は無かった。abort は 1 つの要求の bug で全接続を落とす。tokio と hyper は task の panic を閉じ込める |
+| 静的バイナリ | cargo-zigbuild (x86_64 / aarch64 の musl)。手元は Docker のイメージ `ghcr.io/rust-cross/cargo-zigbuild` に 1.99.1 を入れて作った。CI は taiki-e/install-action と pip の ziglang | Mac から両方作れる。ring と同梱の SQLite の C も zig cc で通る |
+| コンテナ | `rust:1.99.1-alpine` でビルド (musl が既定で静的) → `gcr.io/distroless/static-debian13:nonroot`。65532:65532・`VOLUME /var/lib/ikepass`・`IKEPASS_CONFIG`・`CMD ["serve"]`・OCI のラベル・HEALTHCHECK。13.5 MB | debian12 から 13 へ。CA 証明書と tzdata を含む |
+| HEALTHCHECK | `ikepass healthcheck` (設定の `metrics_listen` へ HTTP/1.1 で GET /healthz・ワイルドカードはループバックへ)。metrics のリスナーに /healthz を足した | distroless に curl が無い。public は TLS のことがあり 証明書の検証が要る |
+| ログの色 | stderr が端末のときだけ ANSI の色 | journald とコンテナのログにエスケープが混じっていた |
+| systemd | ExecReload (SIGHUP)・StateDirectory・Protect* / Restrict* 一式・`SystemCallFilter=~@privileged @resources`・LimitNOFILE。PrivateUsers は付けない | Fedora 44 の systemd 259 のコンテナで起動・reload・`systemd-analyze security` 1.4 (OK) を確認 |
+| パッケージ | cargo-deb / cargo-generate-rpm のメタデータ。利用者は systemd-sysusers (無ければ useradd)。設定は conffile / `noreplace`。有効化も起動もしない。鍵・env・DB は消さない。deb は `Depends: passwd`・rpm は自動の依存を切る (静的バイナリ) | Debian trixie (arm64 / amd64) と Fedora 44 で導入・再導入・削除を確認 |
+| 鍵の更新 | `ikepass keys status` (表と鍵ごとの行数)・`ikepass keys rotate` (端末の NT ハッシュを primary で暗号化し直す・1 つのトランザクション・監査 `keys.reseal`)。受け取りの payload と冪等の応答は期限で消えるのを待つ。設定と鍵だけを読む (`config::load_keyring`) | 鍵リングは複数の鍵を持てたが 暗号化し直す道具が無かった。設計の `--to <id>` は primary と同じことなので付けない |
+| cargo audit | `.cargo/audit.toml` に deny.toml と同じ 2 件の例外 | CI で両方を流す |
+| CI | fmt・clippy・test (stable と 1.95)・deny・audit・musl 2 種のビルドと x86_64 の起動・コンテナのビルドとスモーク・it-radius・it-ike (xfrm の modprobe)。release は tag で archive・deb・rpm・CycloneDX・SHA256SUMS・任意で cosign keyless・ghcr の multi-arch イメージ (provenance と SBOM)・draft のリリース | actionlint 1.7.7 (Docker) で両方を検査 |
+| 結合試験の Linux 対応 | 変更なし。compose に `host.docker.internal:host-gateway` があり 試験は Linux で 0.0.0.0 に bind する (M2 から)。IKE は kernel-netlink なので CI でモジュールを読み込む | 手元は Docker Desktop だけで確認。Linux の runner は CI で初めて走る |
+| 文書 | 運用者と利用者向けは英語 (docs/install.md・operations.md・user-guide.md・real-device-tests.md・README・SECURITY・CONTRIBUTING・CHANGELOG)。設計・脅威・開発メモは日本語のまま | OSS の読み手 |
+| Prometheus | contrib/prometheus/ikepass-alerts.yml (13 規則)。promtool 3.5.0 で検査 | 運用の文書から参照 |
+
+### 硬化の点検
+
+threat-model §4.2 の対策をコードと試験で確かめた。
+
+| 脅威 | 実装 | 試験 |
+|---|---|---|
+| CSRF | 同期トークン (定数時間比較)・Origin / Sec-Fetch-Site・SameSite=Lax | session.rs の単体・m1 |
+| IDOR | 所有者か管理者の検査 | m1・m5 (他人の端末は 404・非管理者は 403) |
+| 受け取り画面 | 1 回限り・10 分・セッションに束縛・no-store・no-referrer | m1・m6 (no-store とヘッダー) |
+| internal のなりすまし | TLS 無しはループバック以外を設定エラー・Basic を SHA-256 の上で定数時間比較・任意で mTLS | config の単体・m2・server |
+| NT ハッシュの範囲 | active・期限内・承認ありの端末だけ | m2・it-radius |
+| BlastRADIUS | contrib の clients.conf で `require_message_authenticator = yes` | it-radius (FreeRADIUS 3.2.10) |
+| 偽の Disconnect | DAE はループバック (contrib)・Message-Authenticator・応答の Authenticator の検証 | dae の単体・properties (1 bit の改ざん)・it-ike |
+| 監査の改ざん | ハッシュ連鎖・外部出力・`audit verify` | m5 |
+| 画面の埋め込み等 | CSP・HSTS・nosniff・no-referrer・X-Frame-Options を public の全応答に | m6 (エラー・転送・静的ファイル・API を含む 17 の応答) |
+| cookie | `__Host-`・Secure・HttpOnly・SameSite=Lax・Path=/・Domain なし (session・flow・lang の 3 つ) | m6 |
+| 入力の解析 | rlm_rest の本文・DAE の応答 | properties (proptest 512 回ずつ) |
+| 依存 | cargo deny (advisories / bans / licenses / sources ok・重複の警告 18 件は M5 と同じ)・cargo audit (例外 2 件のみ) | CI |
+
+見つけた穴と扱い。
+
+| 項目 | 扱い |
+|---|---|
+| FreeRADIUS の `-X` / `-CX` が内部トークンを平文で出す (3.2.10 の it-radius のログで確認) | install.md と operations.md で警告・入れ替えの手順。threat-model §4.2 に追記 |
+| ikepass はメールのドメイン (`hd`) を見ない。誰でもログインできる IdP の設定と `default_class` で組織外の人が発行できる | install.md §5.3 で Google は Internal 必須と明記。threat-model R15。ドメインの許可の一覧は後続 |
+| 接続を伴わない authorize の急増の警告 (threat-model P4 の後続) | 未実装のまま。拒否の急増は Prometheus の規則 `IkepassRejectSpike` で拾う |
+| internal と metrics のリスナーにセキュリティ ヘッダーが無い | ブラウザ向けではないので付けない |
+| `network_mode: host` のコンテナは非 root で 443 に bind できない (`cap_add: [NET_BIND_SERVICE]` でも) | 文書で 4443 + リバースプロキシか nftables の redirect にした (確認済み)。設計 §6.3 の例を直した |
+
+### 設計書との差
+
+design.md を直したもの。
+
+| 項目 | 設計書 (M5 まで) | M6 (design.md も修正) | 理由 |
+|---|---|---|---|
+| §1.4 配布 | 静的バイナリ・コンテナ・RPM | deb を追加・x86_64 / aarch64 | 実装 |
+| §4.3 セッション | 8 時間 | 絶対 8 時間・無操作 1 時間・管理者は絶対 1 時間 (`[session]`) | S-6 |
+| §4.4 管理者 | グループから外れても最長 8 時間・再認証なし (v0.1) | 1 時間以内に効く・再認証なしは S-5 の決定 | S-5・S-6 |
+| §5.3 鍵 | `crypto.keys`・`keys rotate --to <id>` が全行を暗号化し直す | `key_file` / `keys_env`・`keys rotate` は端末の NT ハッシュだけ・`keys status`・手順 | 実装 (受け取りと冪等の行は短命) |
+| §6.1 設定 | | `[session]` | S-6 |
+| §6.2 systemd | M0 のユニット | 硬化したユニット全文・PrivateUsers を付けない理由・sysusers | 上の表 |
+| §6.3 コンテナ | distroless static (debian12)・FreeRADIUS は host | debian13・HEALTHCHECK・読み取り専用・cap_drop・ホストのネットワークでの 443 の扱い・keys_env | 上の表 |
+| §6.4 TLS | HSTS・CSP `default-src 'self'`・no-referrer・受け取りは no-store | 実際に付けるヘッダー全部 (CSP の全指令・nosniff・X-Frame-Options)・proxy でも HSTS | 実装に合わせた |
+| §8.2 ヘルス | | metrics の /healthz・`ikepass healthcheck` | 上の表 |
+| §8.3 監査 | | `keys.reseal` | 上の表 |
+| §9 crate | | zigbuild・release の profile・proptest (試験だけ)・audit の例外 | 上の表 |
+| §10.3 試験 | | 性質・API (M6)・配布の行 | 上の表 |
+
+threat-model.md も直した: §4.2 に 3 行 (ヘッダー・管理者の権限の残留・FreeRADIUS の `-X`)・P3 に S-5・§9 に R15。
+
+### 先送り
+
+| 項目 | 時期 |
+|---|---|
+| 実機試験 (docs/real-device-tests.md) | PO |
+| ドメイン (メール / `hd`) の許可の一覧 | 後続 (R15) |
+| 管理者の操作の step-up | 要望が出てから (S-5) |
+| GitHub Actions の実行 (CI と release は actionlint までで 実際には走らせていない) | 公開の後 |
+| aarch64 の .deb / .rpm を実機の arm64 Linux で systemd から起動 (Docker の Debian / Fedora で導入までは確認) | 公開の前に任意 |
+| release の署名 (cosign keyless) を有効にするか (`vars.SIGN_RELEASE`) | PO |
+| ghcr の OWNER・リポジトリの URL (`Cargo.toml repository`・文書の `OWNER`) | 公開時 |
+| ACME の内蔵・PostgreSQL・SCIM | 後続 (§10.1) |
+
+### 試験
+
+| 種類 | 数 | 内容 |
+|---|---|---|
+| 単体 (src) | 171 (M5 から +2) | `[session]` の既定と範囲と大小・管理者の寿命の計算 |
+| 結合 tests/m6.rs | 5 | 管理者のセッションが 1 時間で切れ グループを外して入り直すと 403・寿命の設定 (900 / 7200 / 無操作 600)・public の全経路のヘッダーと no-store・cookie 3 つの属性・`keys rotate` (鍵が欠ければ何も変えず終了コード 2・2 件を暗号化し直す・k2 だけで開ける・2 回目は 0 件・監査 1 行・`audit verify` が通る) |
+| 性質 tests/properties.rs | 8 | 上の表 (proptest・各 512 回) |
+| 既存 | m1 19・m2 14・m3 13・m4 5・m5 14・server 8 | そのまま通る。m1 の無操作の試験は定数の代わりに設定の値を使う |
+| 結合の script | it-radius 2 回 (24 / 17 秒)・it-ike 2 回 (114 / 111 秒) | 全ケース PASS。中身は変えていない |
+| MSRV | 1.95.0 (`rust:1.95-slim` で `cargo test --locked`) | 全件 PASS (単体 171・m1〜m6・properties・server) |
+| 配布 | 静的バイナリ (alpine の amd64 / arm64 で version・config check・migrate)・コンテナ (scripts/container-smoke.sh: 読み取り専用・cap_drop ALL・no-new-privileges で healthy・/healthz のヘッダー・/readyz は oidc not_configured で ready・SIGTERM で終了コード 0)・host のネットワーク (4443 で起動・443 は Permission denied)・systemd 259・deb (Debian trixie arm64 / amd64)・rpm (Fedora 44 aarch64) | Docker |
+
+### 新しい crate と道具
+
+| 名前 | 版 | 用途 |
+|---|---|---|
+| proptest (dev) | 1.12.0 (既定の機能なし・`std`) | 性質の試験。推移で rand_xorshift・unarray |
+| cargo-zigbuild (Docker のイメージ) | イメージの latest (zig 0.16.0) に Rust 1.99.1 | 静的バイナリ |
+| cargo-deb / cargo-generate-rpm / cargo-cyclonedx | 3.8.0 / 0.21.1 / 0.5.10 (Docker の volume `ikepass-cargo-tools` に入れた) | パッケージと SBOM |
+| actionlint / promtool / shellcheck | 1.7.7 / Prometheus 3.5.0 / stable (どれも Docker) | 検査 |
+
+- cargo deny: advisories / bans / licenses / sources とも ok。例外は増やしていない
+- OpenSSL・native-tls は依存に無いまま
+
+## v0.1 の状態
+
+| 範囲 (§10.1 の v0.1) | 状態 |
+|---|---|
+| OIDC ログインと再認証・端末の発行 / 承認 / 失効 / 更新・3 種の配布形式 | 実装・試験済み (実機は未) |
+| rlm_rest 連携・Session-Timeout・DAE・Class 別プール | 実装・FreeRADIUS 3.2.10 と strongSwan 6.0.1 で結合試験済み |
+| 通知・管理画面と API・監査・GeoIP・メトリクス | 実装・試験済み |
+| パッケージ (静的バイナリ・コンテナ・deb・rpm)・systemd・CI・release | 作成・手元で確認 (GitHub Actions は未実行) |
+| 文書 (導入・運用・利用者・実機試験) | 作成 |
+
+公開の前に PO がすること。
+
+| 項目 | 内容 |
+|---|---|
+| 実機試験 | docs/real-device-tests.md の試験環境を作り 表を埋める。結果で design §2.7 / §7・threat-model R10 / R13 を直す |
+| 著作権者 | LICENSE-MIT・deb の copyright・イメージの vendor は「The ikepass Authors」のまま。変えるなら公開の前に |
+| SECURITY.md の連絡先 | TODO を埋める (GitHub の private vulnerability reporting など) |
+| 公開先 | リポジトリの OWNER と URL (`Cargo.toml repository`・文書の `OWNER`・ghcr のイメージ名)。名前 (N-1) |
+| release の署名 | cosign keyless を使うなら `vars.SIGN_RELEASE = true` |
+| 最初の CI | 公開した後に ci と release (tag の前に workflow_dispatch) を 1 回流し Linux の runner での it-ike を確かめる |

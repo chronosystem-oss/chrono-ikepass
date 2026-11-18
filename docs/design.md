@@ -48,7 +48,7 @@
 | IP 束縛 | しない。不一致は記録と警告だけ |
 | 保存先 | SQLite 既定。PostgreSQL は後続 |
 | UI | サーバー描画 HTML (axum + askama + htmx)。Node のビルド無し。ja / en (Fluent。言語は cookie → Accept-Language → `default_locale`) |
-| 配布 | 単一静的バイナリ・コンテナイメージ・RPM。設定は TOML + 環境変数 |
+| 配布 | 単一静的バイナリ (x86_64 / aarch64 musl)・コンテナイメージ・RPM・deb (M6)。設定は TOML + 環境変数 |
 
 ## 2. アーキテクチャ
 
@@ -635,7 +635,7 @@ pools {
 | GET /devices/{id}/review | 発行の通知の「心当たりがなければ失効」のリンク先 (M5)。開くだけでは何も変えず 失効はボタン (POST + CSRF) |
 
 - 状態変更はすべて POST + CSRF トークン (同期トークン方式) + Origin 検査
-- cookie は `__Host-` 接頭辞・Secure・HttpOnly・SameSite=Lax。セッション 8 時間
+- cookie は `__Host-` 接頭辞・Secure・HttpOnly・SameSite=Lax。セッションは絶対 8 時間・無操作 1 時間・管理者のセッションは絶対 1 時間 (`[session]`。S-6・M6)
 - htmx は部分更新だけに使い JS 無しでも主要操作が成立する
 - 言語: cookie `__Host-ikepass-lang` → Accept-Language → `server.default_locale`。切り替えは各画面の見出しの横 (受け取り画面には出さない: 再読み込みすると 1 回限りの URL を使い切る)。`POST /lang` は表示の好みだけを変えるので CSRF トークンは取らず Origin / Sec-Fetch-Site だけを見る。エラー画面も同じ言語。problem+json の title は英語のまま (プログラム向け)
 
@@ -656,8 +656,8 @@ pools {
 | POST /api/v1/devices/{id}/revoke | JSON。Bearer トークン (scope `devices:revoke`)。状態に対して冪等で `changed` が今回変えたかを示す |
 | GET /api/v1/audit?since= | JSON。Bearer トークン (scope `audit:read`)。`since` は監査の seq (その次から古い順)・応答の `next` が次の `since` |
 
-- 管理者 = IdP グループ (`admin_groups`) の所属者。ログイン時の判定をセッションに記録する (グループから外れても そのセッションの間は管理者のまま。最長 8 時間)。管理者でない利用者は管理の全経路で 403
-- 管理画面の状態変更は利用者の画面と同じく POST + CSRF + Origin。管理者の操作に再認証 (step-up) は求めない (v0.1)
+- 管理者 = IdP グループ (`admin_groups`) の所属者。ログイン時の判定をセッションに記録する (グループから外れても そのセッションの間は管理者のまま)。管理者のセッションは絶対 1 時間 (`[session] admin_absolute_secs`。S-6・M6) なので外したグループは 1 時間以内に効く。管理者でない利用者は管理の全経路で 403
+- 管理画面の状態変更は利用者の画面と同じく POST + CSRF + Origin。管理者の操作 (失効などの取り消せない操作を含む) に再認証 (step-up) は求めない (S-5・PO の決定)
 - 管理 API のトークンは CLI (`ikepass admin token create --name ... [--scope ...] [--expires-days N]`) で発行し SHA-256 だけを保存。値 (`ikp_` + 256 bit の base64url) は作成時に 1 回だけ表示。`list` / `revoke` も CLI。CLI は DB だけを開く
 - 管理 API は cookie を見ない (CSRF 不要)。エラーは常に problem+json。レート制限はトークンごと 120 / 分 (§4.6)
 - 管理者の操作は監査に管理者 (API はトークンの ID) を実行者として残し 端末の持ち主に通知する (threat-model §5)
@@ -817,9 +817,9 @@ M5 で足した列: `users.locale` (最後にログインしたときの画面�
 
 - NT ハッシュ = MD4(UTF-16LE(秘密)) (RFC 2759 §8.3 NtPasswordHash)
 - 保存: AES-256-GCM。nonce 96 bit ランダム。AAD = `device_id || login_name || key_id`
-- 鍵の置き場: 設定の `crypto.keys` (環境変数) か 鍵ファイル (0400)。KMS は鍵ファイルを外部で復号して置く形で対応 (v0.1)
+- 鍵の置き場: 鍵ファイル (`crypto.key_file`・0400) か 環境変数 (`crypto.keys_env`)。KMS は鍵ファイルを外部で復号して置く形で対応 (v0.1)
 - 鍵リング: `primary` で新規暗号化。旧鍵は復号だけに使う
-- 鍵の更新: `ikepass keys rotate --to <new_id>` が全行を再暗号化。完了後に旧鍵を外す
+- 鍵の更新 (M6): 新しい鍵を足して `primary` にし再起動 → `ikepass keys rotate` が端末の NT ハッシュのうち `primary` 以外の鍵の行を 1 つのトランザクションで暗号化し直す (監査 `keys.reseal`。1 行でも開けなければ何も変えず終了コード 2)。受け取りの payload (10 分) と冪等の応答 (24 時間) は暗号化し直さず期限で消える。`ikepass keys status` で旧鍵の行が 0 になったら旧鍵を外す
 - NT ハッシュ・秘密・トークン・cookie は `secrecy` 型で扱い Debug / ログに出ない。使用後 zeroize
 - 失効・期限切れでは NT ハッシュの列を即時削除 (行と監査は残す)
 
@@ -963,6 +963,11 @@ sessions_days = 90
 [scheduler]
 interval_secs = 60             # 周期 (1..=3600)
 expiry_grace_secs = 120        # 期限後の DAE までの猶予 (0..=3600)
+
+[session]                      # ブラウザのセッション (M6)
+absolute_secs = 28800          # 絶対 8 時間
+admin_absolute_secs = 3600     # 管理者は絶対 1 時間 (S-6)。absolute_secs 以下
+idle_secs = 3600               # 無操作 1 時間
 ```
 
 - 環境変数は `IKEPASS__POLICY__APPROVAL_HOURS=12` の形で上書き (区切り `__`)
@@ -973,33 +978,64 @@ expiry_grace_secs = 120        # 期限後の DAE までの猶予 (0..=3600)
 
 ### 6.2 systemd
 
+packaging/ikepass.service (M6 で硬化)。`systemd-analyze security` の評価は 1.4 (OK)。
+
 ```ini
 [Unit]
-Description=ikepass
+Description=ikepass (per-device IKEv2 VPN approval via OIDC)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=notify
 ExecStart=/usr/bin/ikepass serve --config /etc/ikepass/config.toml
+ExecReload=/bin/kill -HUP $MAINPID
 EnvironmentFile=/etc/ikepass/env
 User=ikepass
 Group=ikepass
+StateDirectory=ikepass
+StateDirectoryMode=0700
+UMask=0077
 AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-ReadWritePaths=/var/lib/ikepass
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
 SystemCallFilter=@system-service
-MemoryDenyWriteExecute=yes
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
 Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=78
+TimeoutStopSec=30
+LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+- `PrivateUsers=` は付けない: 利用者の名前空間の中の CAP_NET_BIND_SERVICE では ホストのネットワーク名前空間の 443 に bind できない
+- `ReadWritePaths=/var/lib/ikepass` は `StateDirectory=` に置き換えた (無ければ ikepass の所有・0700 で作る)
+- 利用者は systemd-sysusers (packaging/ikepass.sysusers) で作る。パッケージは有効化も起動もしない (設定・鍵・秘密を先に置くため)
+- systemd 259 (Fedora 44) のコンテナで起動・SIGHUP・`systemd-analyze security` を確認 (M6)
 
 ### 6.3 コンテナ
 
@@ -1007,14 +1043,16 @@ WantedBy=multi-user.target
 services:
   ikepass:
     image: ghcr.io/OWNER/ikepass:0.1.0
-    command: ["serve", "--config", "/etc/ikepass/config.toml"]
-    ports: ["443:443"]
+    network_mode: host             # FreeRADIUS と strongSwan がホストの 127.0.0.1 で届く。public_listen = "0.0.0.0:4443" (下の注)
     volumes:
-      - ./config:/etc/ikepass:ro
+      - ./config/config.toml:/etc/ikepass/config.toml:ro
+      - ./config/tls:/etc/ikepass/tls:ro
       - data:/var/lib/ikepass
     env_file: ./env
     read_only: true
-    user: "65532:65532"
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
   freeradius:
     image: freeradius/freeradius-server:3.2.10
     network_mode: host
@@ -1026,7 +1064,10 @@ volumes:
   data: {}
 ```
 
-- イメージは distroless static (musl 静的バイナリ)。OWNER と版は公開時に決める
+- イメージ (M6): `gcr.io/distroless/static-debian13:nonroot` に musl の静的バイナリ。利用者 65532:65532・`ENTRYPOINT ["/usr/bin/ikepass"]`・`CMD ["serve"]`・`IKEPASS_CONFIG=/etc/ikepass/config.toml`・`VOLUME /var/lib/ikepass`・`HEALTHCHECK` は `ikepass healthcheck`・OCI のラベル。約 14 MB。OWNER と版は公開時に決める
+- 読み取り専用の root・`cap_drop: ALL` のまま bridge のネットワークなら 443 に bind できる (Docker はコンテナの名前空間の `net.ipv4.ip_unprivileged_port_start` を 0 にする。`scripts/container-smoke.sh` で確認)。`network_mode: host` ではホストの値が効き `cap_add: [NET_BIND_SERVICE]` でも非 root は 443 に bind できない (M6 で確認)。`public_listen` を 4443 にして (8443 は内部のリスナー) リバースプロキシか nftables の redirect で 443 を渡す
+- 鍵はコンテナでは `crypto.keys_env` が扱いやすい (ホストのファイルを 65532 が読める必要が無い)
+- ikepass・FreeRADIUS・strongSwan を同じネットワーク名前空間 (ホスト) に置き 内部のリスナー (127.0.0.1:8443) と DAE (127.0.0.1:3799) をループバックで使う。ikepass だけを bridge に置くなら 内部のリスナーを `[internal_tls]` (mTLS 推奨) で管理網に出す
 - FreeRADIUS イメージの版は着手時の最新安定版に合わせる (M2 の結合試験は 3.2.10)
 - 上の 2 つのファイルの他に mods-available/eap・mschap の差し替えと mods-enabled のリンクが要る (contrib/freeradius/ と tests/integration/radius/freeradius/Dockerfile)
 
@@ -1035,7 +1076,8 @@ volumes:
 - public: 公的 CA (ACME) の証明書。ikepass 自身の ACME は後続。v0.1 は certbot 等の出力ファイルを読む + SIGHUP で再読込
 - TLS 1.2 / 1.3 のみ (RFC 9325)。rustls の既定スイート
 - IKE のサーバー証明書と Web の証明書は同じ FQDN で共用してよい。NAS 側の更新は NAS の運用
-- HSTS (max-age 1 年)、CSP `default-src 'self'`、Referrer-Policy no-referrer、受け取り画面は Cache-Control no-store
+- public の全応答に HSTS (`max-age=31536000`)・CSP `default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`・`X-Content-Type-Options: nosniff`・`Referrer-Policy: no-referrer`・`X-Frame-Options: DENY`。画面と受け取りは `Cache-Control: no-store`。エラー・転送・静的ファイルを含む全経路を試験で確認 (tests/m6.rs)
+- HSTS は `mode = "proxy"` でも付ける (利用者から見た URL は常に https。`public_url` は https 必須)
 
 ## 7. プロファイル生成
 
@@ -1267,7 +1309,7 @@ Remove-Variable secret
 
 ### 8.2 ヘルス
 
-- /healthz: プロセス生存
+- /healthz: プロセス生存。public と metrics のリスナーの両方 (M6)。`ikepass healthcheck` は metrics の /healthz を叩く (distroless のコンテナの HEALTHCHECK 用)
 - /readyz: DB 書き込み可・鍵が読める・OIDC の discovery 取得済み
 - 内部 API は readyz が偽なら 503 (FreeRADIUS は fail → Reject)
 
@@ -1290,6 +1332,7 @@ Remove-Variable secret
 | admin.token_create / admin.token_revoke | 名前・scope・期限 (CLI。値は残さない) (M5) |
 | notify.give_up | 通知の断念。event, channel, 宛先 (Webhook は host だけ), 回数, 理由 (M5) |
 | system.reload | SIGHUP で読み直したもの (TLS・geo) と失敗 (M5) |
+| keys.reseal | `ikepass keys rotate` で暗号化し直した端末の数・新しい primary・元の鍵ごとの数 (M6) |
 
 - 各行に `prev_hash` と `hash = SHA-256(prev_hash || 行)`。`ikepass audit verify` で改ざん検出
 - `audit verify` (M5): 残っている最古の行から連鎖を確かめ 最初の不一致の seq を出す。続けて 監査の最古の行より新しい devices と approvals に それを作った `device.issue` / `approval.create` の行があるかを突き合わせる (DB に直接足した承認を見つける)。問題があれば終了コード 1・DB が開けないなどは 2
@@ -1365,7 +1408,9 @@ Remove-Variable secret
 - argon2 は使わない。保存する秘密は NT ハッシュ (MSCHAPv2 の都合) とランダム 256 bit のトークン (SHA-256 で十分) だけ
 - RADIUS の crate (radius 等) は保守状況が不明 (推測) で必要なのは DAE の送信だけ。自前の最小実装にして RFC 5176 の試験ベクタと strongSwan で確かめる
 - 静的バイナリ: `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl`。SQLite は bundled
-- `cargo deny` (ライセンス・脆弱性) と `cargo audit` を CI に入れる
+- `cargo deny` (ライセンス・脆弱性) と `cargo audit` を CI に入れる (M6。例外は deny.toml と .cargo/audit.toml で同じ)
+- 静的バイナリは cargo-zigbuild で作る (M6。CI と Docker のどちらでも)。release の profile は `lto = "fat"`・`codegen-units = 1`・`strip = "symbols"`・`panic = "unwind"` (1 つの要求の panic はその task だけを終わらせ 他の接続を止めない)
+- 試験だけ: proptest (rlm_rest の本文と DAE のパケットの性質の試験。M6)
 
 ## 10. 範囲・工程・試験
 
@@ -1420,6 +1465,9 @@ gantt
 | 結合 (RADIUS) | FreeRADIUS + ikepass。EAP-MSCHAPv2 を eapol_test で流し Accept / Reject / Session-Timeout / Class を確認 (`scripts/it-radius.sh`) | wpa_supplicant の eapol_test |
 | 結合 (IKE) | strongSwan (サーバー) + strongSwan (クライアント・eap-mschapv2) + FreeRADIUS + ikepass をコンテナで。接続・プール割当・Session-Timeout 後の再認証・DAE 切断・各 OS のプロファイルの提案だけでの接続 (`scripts/it-ike.sh`) | docker compose |
 | API (M5) | 管理画面と管理 API の認可 (非管理者は全経路 403)・CSV インジェクション・通知 (同じプロセスの SMTP サーバーで STARTTLS / SMTPS と AUTH・TLS の Webhook 受信で署名)・再送の時刻表と断念・期限の案内・MMDB での flag (試験で小さな MMDB を作る)・`audit verify` の改ざん検出・メトリクスの名前とラベル | cargo test (tests/m5.rs) |
+| 性質 (M6) | rlm_rest の本文の解析 (任意のバイト列で panic しない・値は 253 byte 以下・オブジェクト以外は拒否)・DAE (組み立てと検証の往復・応答の 1 bit の改ざんを検出・任意のバイト列を受け入れない) | proptest (tests/properties.rs) |
+| API (M6) | 管理者のセッションの寿命 (S-6)・public の全応答のセキュリティ ヘッダーと no-store・cookie の属性・`keys rotate` | cargo test (tests/m6.rs) |
+| 配布 (M6) | 静的バイナリの起動 (alpine の x86_64 / aarch64)・コンテナを読み取り専用・非 root・権限なしで起動し /healthz と /readyz と HEALTHCHECK と SIGTERM の停止・systemd のユニットを systemd の上で起動・deb と rpm の導入と削除 | scripts/container-smoke.sh・Docker |
 | 障害 | ikepass 停止・DB 読み取り専用・鍵なし → Reject (fail-closed) を確認 | 同上 |
 | 実機 | 下の表 | 手動 + 手順書 |
 

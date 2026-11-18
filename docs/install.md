@@ -98,7 +98,8 @@ deletes only the packaged `config.toml`. The keys, `/etc/ikepass/env` and the da
 services:
   ikepass:
     image: ghcr.io/OWNER/ikepass:0.1.0
-    ports: ["443:443"]
+    network_mode: host           # FreeRADIUS and strongSwan on the host reach 127.0.0.1:8443;
+                                 # public_listen must then be >= 1024 (see below)
     volumes:
       - ./config/config.toml:/etc/ikepass/config.toml:ro
       - ./config/tls:/etc/ikepass/tls:ro
@@ -115,13 +116,18 @@ volumes:
 
 - The image is distroless (no shell), runs as `65532:65532`, and has a `HEALTHCHECK` that runs
   `ikepass healthcheck` (GET `/healthz` on the metrics listener inside the container)
-- Binding to 443 as non-root works because Docker sets `net.ipv4.ip_unprivileged_port_start=0`
-  in the container's network namespace. With other runtimes, listen on 8443 and map the port
+- The process is not root and has no capabilities, so it can bind 443 only inside its own network
+  namespace (Docker sets `net.ipv4.ip_unprivileged_port_start=0` there; bridge mode with
+  `ports: ["443:443"]` works). With `network_mode: host` the host's limit applies even with
+  `cap_add: [NET_BIND_SERVICE]` (checked): set `public_listen = "0.0.0.0:4443"` and either put a
+  reverse proxy on 443 (section 8.2) or redirect the port:
+  `nft add rule ip nat prerouting tcp dport 443 redirect to :4443`
 - Files mounted from the host must be readable by uid 65532. For the data keys, prefer
   `[crypto] keys_env = "IKEPASS_KEYS"` in a container (`IKEPASS_KEYS=k2026a=base64:...` in the env file)
-- FreeRADIUS has to reach the internal listener. Either run FreeRADIUS in the same network
-  namespace (`network_mode: "service:ikepass"`), or set `internal_listen = "0.0.0.0:8443"`
-  together with `[internal_tls]` (mTLS recommended) and publish 8443 only on a private network
+- FreeRADIUS has to reach the internal listener and ikepass has to reach strongSwan's DAE port.
+  With `network_mode: host` (above) both stay on loopback as in a package install. With a bridge
+  network, publish 443 only and put the internal listener on a private address with
+  `[internal_tls]` (mTLS recommended); set `[[nas]] dae_address` to an address the container can reach
 - `scripts/container-smoke.sh` in the source tree shows a minimal working run
 
 ### 3.4 From source
