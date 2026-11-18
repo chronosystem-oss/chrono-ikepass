@@ -418,6 +418,15 @@ IKEPASS_IT_KEEP=1 scripts/it-ike.sh  # 調査用にコンテナを残す
 # 後片付け: IKEPASS_IT_WORK=$PWD/target/it-ike IKEPASS_IT_RADIUS_TOKEN=x docker compose -f tests/integration/ike/compose.yaml down
 ```
 
+### ブラウザの E2E
+
+```sh
+scripts/e2e-browser.sh                    # WebKit と Chromium (約 1.5 分・Docker と Node と *.localtest.me の DNS が要る)
+IKEPASS_E2E_KEEP=1 scripts/e2e-browser.sh # nginx・IdP・ikepass を残す
+```
+
+手順と結果のファイルは tests/e2e-browser/README.md。
+
 ```mermaid
 flowchart LR
   T[cargo test --ignored<br/>ikepass を同じプロセスで起動<br/>DB に端末を直接入れる]
@@ -840,4 +849,9 @@ threat-model.md も直した: §4.2 に 3 行 (ヘッダー・管理者の権限
 | 項目 | 内容 |
 |---|---|
 | Referrer-Policy | `no-referrer` を返していたため iOS 18.7 の Safari が端末の発行の POST に `Origin: null` を付け CSRF の照合で 403 になった。Fetch 仕様では no-referrer のとき GET / HEAD 以外は同じサイトでも Origin を null にする。`same-origin` に変えた。外へは参照元を送らないので受け取りの URL が漏れない点は同じ。試験は Origin を付けない要求だったので見つからなかった。`tests/m6.rs` に回帰の試験を足した |
+| meta referrer | 95e6f31 の後も同じ 403 (E_CSRF) が続いた。base.html と index.html に `<meta name="referrer" content="no-referrer">` が残っていて 画面の方針はヘッダーより meta が優先されるため POST の Origin は null のままだった。本物の WebKit 27.2 と Chromium 158 で再現し (scripts/e2e-browser.sh) どちらも `Origin: null`・`Sec-Fetch-Site: same-origin`・Referer なしを送っていた。meta を消した。修正後は両方とも `Origin: https://vpn.localtest.me:8443` を送り発行から .mobileconfig の取得まで通る。m6 のヘッダーの試験に 画面が meta referrer を持たないことを足し 発行の試験は meta も見て実効の方針を決める |
+| null の Origin | 方針がどこかでまた no-referrer に戻っても止まらないように `Origin: null` は `Sec-Fetch-Site: same-origin` のときだけ通す。Sec-Fetch-Site は画面のスクリプトから変えられない。同期トークンは必ず照合する。Sec-Fetch-Site が無い・cross-site・same-site・none の null は従来どおり 403 (session.rs の単体・m6) |
+| 拒否のログ | CSRF の拒否は何も残さず 実機の 403 の理由が分からなかった。E_CSRF・E_FORBIDDEN・E_NO_VPN_CLASS・E_ACCOUNT_NOT_ALLOWED を info で `request refused` として code・method・経路のテンプレート・落ちた検査を書く。CSRF は origin_mismatch / sec_fetch_site / token_missing / token_mismatch と受け取った Origin と Sec-Fetch-Site (表示できる ASCII で 80 文字まで)。トークン・cookie・秘密は書かない。e2e-browser で偽のトークンの行が出てトークンの値が出ないことを確かめる |
+| 古いタブの state_mismatch | 先に開いたサインインのタブを後から進めると 別のタブの /login が flow の cookie を上書きしているので state が合わず 403 だった。想定内の動き (ログイン CSRF の防止) だが利用者には行き止まりになる。callback が state の flow を見つけたら code を使わずに消し 同じ目的と戻り先で /login からやり直す。やり直しは 1 回だけ (0006 で `oidc_flows.restarted`)。cookie を保てないブラウザは 2 度目に 403 になり往復しない。他人の state を踏まされても その人のサインインが始まるだけで code は交換しない。flow が無い state は従来どおり 403。m1 と e2e-browser (両エンジン) で確認 |
+| WebKit の download 属性 | Playwright の WebKit は `<a download>` の .mobileconfig のリンクを押しても要求を出さなかった (Chromium は取得する)。e2e は WebKit だけ リンクを遷移として開いて取得する。iOS の Safari が download 属性付きのプロファイルをどう扱うか (設定 App への案内か ファイル App への保存か) は実機で確かめる |
 

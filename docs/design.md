@@ -636,7 +636,9 @@ pools {
 | POST /lang | 表示言語の cookie (`__Host-ikepass-lang`) を設定して `next` へ戻る (M4) |
 | GET /devices/{id}/review | 発行の通知の「心当たりがなければ失効」のリンク先 (M5)。開くだけでは何も変えず 失効はボタン (POST + CSRF) |
 
-- 状態変更はすべて POST + CSRF トークン (同期トークン方式) + Origin 検査
+- 状態変更はすべて POST + CSRF トークン (同期トークン方式) + Origin 検査。`Origin: null` は `Sec-Fetch-Site: same-origin` のときだけ通す (no-referrer の画面からの自分自身への POST。トークンは必ず照合する)
+- /oidc/callback の state が flow の cookie と合わないか flow が期限切れのとき その state の flow がこのサーバーにあれば code を使わずに同じ目的と戻り先で /login からやり直す (1 回だけ。やり直した flow は `restarted` で印を付け 2 度目は 403)。古いサインインのタブを後から進めた場合に当たる。flow が無ければ 403
+- 403 (E_CSRF・E_FORBIDDEN・E_NO_VPN_CLASS・E_ACCOUNT_NOT_ALLOWED) は info で `request refused` を残す: code・method・経路のテンプレート・落ちた検査 (origin_mismatch / sec_fetch_site / token_missing / token_mismatch と受け取った Origin と Sec-Fetch-Site・state_mismatch など)。トークン・cookie・秘密は書かない
 - ログインの制限 (S-7・threat-model R15)。/oidc/callback で ID トークンの検証の後 利用者とセッションを作る前に判定する
 
 | 設定 (`[oidc]`) | 判定 |
@@ -693,7 +695,7 @@ RFC 9457 (problem+json)。UI では同じコードを翻訳文で表示する。
 | E_AUTH_REQUIRED | 401 | 未ログイン |
 | E_FRESH_AUTH_REQUIRED | 401 | auth_time が古い / acr 不足 |
 | E_FORBIDDEN | 403 | 他人の端末・管理権限なし |
-| E_CSRF | 403 | CSRF / Origin 不一致 |
+| E_CSRF | 403 | CSRF / Origin 不一致・callback の state 不一致 (やり直せないとき) |
 | E_DEVICE_NOT_FOUND | 404 | 端末なし |
 | E_DEVICE_LIMIT | 409 | 1 人あたりの端末上限 |
 | E_DEVICE_NOT_ACTIVE | 409 | 失効・期限切れ・管理者承認待ち |
@@ -1094,7 +1096,7 @@ volumes:
 - public: 公的 CA (ACME) の証明書。ikepass 自身の ACME は後続。v0.1 は certbot 等の出力ファイルを読む + SIGHUP で再読込
 - TLS 1.2 / 1.3 のみ (RFC 9325)。rustls の既定スイート
 - IKE のサーバー証明書と Web の証明書は同じ FQDN で共用してよい。NAS 側の更新は NAS の運用
-- public の全応答に HSTS (`max-age=31536000`)・CSP `default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`・`X-Content-Type-Options: nosniff`・`Referrer-Policy: same-origin` (no-referrer だとブラウザは同じサイトへの POST でも `Origin: null` を送り CSRF の照合で 403 になる。Fetch 仕様・iOS 18.7 の Safari で確認)・`X-Frame-Options: DENY`。画面と受け取りは `Cache-Control: no-store`。エラー・転送・静的ファイルを含む全経路を試験で確認 (tests/m6.rs)
+- public の全応答に HSTS (`max-age=31536000`)・CSP `default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`・`X-Content-Type-Options: nosniff`・`Referrer-Policy: same-origin` (no-referrer だとブラウザは同じサイトへの POST でも `Origin: null` を送り CSRF の照合で 403 になる。Fetch 仕様・iOS 18.7 の Safari で確認。画面に `<meta name="referrer">` を置かない: ヘッダーより優先される)・`X-Frame-Options: DENY`。画面と受け取りは `Cache-Control: no-store`。エラー・転送・静的ファイルを含む全経路を試験で確認 (tests/m6.rs)
 - HSTS は `mode = "proxy"` でも付ける (利用者から見た URL は常に https。`public_url` は https 必須)
 
 ## 7. プロファイル生成
@@ -1488,6 +1490,7 @@ gantt
 | 性質 (M6) | rlm_rest の本文の解析 (任意のバイト列で panic しない・値は 253 byte 以下・オブジェクト以外は拒否)・DAE (組み立てと検証の往復・応答の 1 bit の改ざんを検出・任意のバイト列を受け入れない) | proptest (tests/properties.rs) |
 | API (M6) | 管理者のセッションの寿命 (S-6)・public の全応答のセキュリティ ヘッダーと no-store・cookie の属性・`keys rotate` | cargo test (tests/m6.rs) |
 | ログインの制限 (S-7) | 許可するドメイン・下位ドメイン・大文字・email 無し・email_verified (false / 無し と切り替え)・UserInfo への後戻り・required_claims・監査の行・メトリクス・ja / en の画面・設定の検証と警告 | cargo test (tests/s7.rs・oidc::allow・config) |
+| ブラウザ (E2E) | 本物の WebKit と Chromium (Playwright) で nginx (TLS・HTTP/2・X-Forwarded-*) 越しに サインイン・端末の追加 (iOS)・受け取り・.mobileconfig の取得。古いサインインのタブの再開・偽のトークンの 403 と拒否のログ。POST の Origin / Sec-Fetch-Site を記録 | scripts/e2e-browser.sh (Docker と Node) |
 | 配布 (M6) | 静的バイナリの起動 (alpine の x86_64 / aarch64)・コンテナを読み取り専用・非 root・権限なしで起動し /healthz と /readyz と HEALTHCHECK と SIGTERM の停止・systemd のユニットを systemd の上で起動・deb と rpm の導入と削除 | scripts/container-smoke.sh・Docker |
 | 障害 | ikepass 停止・DB 読み取り専用・鍵なし → Reject (fail-closed) を確認 | 同上 |
 | 実機 | 下の表 | 手動 + 手順書 |

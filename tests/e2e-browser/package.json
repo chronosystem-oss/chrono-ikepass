@@ -1,0 +1,10 @@
+{
+  "name": "ikepass-e2e-browser",
+  "private": true,
+  "type": "module",
+  "description": "Browser end-to-end test for ikepass (scripts/e2e-browser.sh)",
+  "license": "MIT OR Apache-2.0",
+  "dependencies": {
+    "playwright": "1.65.0"
+  }
+}

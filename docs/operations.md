@@ -45,6 +45,11 @@ Known label values are registered at 0 on start, so `increase()` works from the 
   addresses, User-Agent (as in the audit log)
 - `freeradius -X` / `-CX` prints the rlm_rest configuration with the internal token expanded.
   Do not keep that output; rotate the token if it was shared (section 5.2)
+- Refused requests (403) are logged at info as `request refused` with the error code, method,
+  route template and the check that failed, e.g.
+  `code="E_CSRF" method=POST route="/devices" reason="origin_mismatch origin=\"null\" sec_fetch_site=\"cross-site\""`.
+  The Origin and Sec-Fetch-Site values are quoted; tokens and cookies never are. A sign-in that
+  came back to an older tab and was started again logs `sign-in restarted reason="state_mismatch"`
 - strongSwan logs identities (`alice+k7mq@vpn.example.com`) and client addresses. Apply the same
   retention as the ikepass audit log
 

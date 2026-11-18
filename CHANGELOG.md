@@ -6,6 +6,19 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Device issuance from Safari and Chrome was refused with 403 `E_CSRF`: the page templates still
+  set `<meta name="referrer" content="no-referrer">`, so browsers sent `Origin: null` on form
+  posts. The meta tag is gone, and `Origin: null` is accepted together with
+  `Sec-Fetch-Site: same-origin` (the form token is still required)
+- Resuming an older sign-in tab no longer ends on a 403 page: the sign-in restarts once
+
+### Added
+
+- `request refused` log lines (info) for 403 responses, naming the route and the failed check
+- `scripts/e2e-browser.sh`: WebKit and Chromium through nginx to ikepass and a test IdP
+
 ## [0.1.0] - unreleased
 
 First release.
