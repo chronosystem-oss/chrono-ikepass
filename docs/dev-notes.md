@@ -705,13 +705,13 @@ threat-model §4.2 の対策をコードと試験で確かめた。
 |---|---|---|
 | CSRF | 同期トークン (定数時間比較)・Origin / Sec-Fetch-Site・SameSite=Lax | session.rs の単体・m1 |
 | IDOR | 所有者か管理者の検査 | m1・m5 (他人の端末は 404・非管理者は 403) |
-| 受け取り画面 | 1 回限り・10 分・セッションに束縛・no-store・no-referrer | m1・m6 (no-store とヘッダー) |
+| 受け取り画面 | 1 回限り・10 分・セッションに束縛・no-store・Referrer-Policy same-origin | m1・m6 (no-store とヘッダー) |
 | internal のなりすまし | TLS 無しはループバック以外を設定エラー・Basic を SHA-256 の上で定数時間比較・任意で mTLS | config の単体・m2・server |
 | NT ハッシュの範囲 | active・期限内・承認ありの端末だけ | m2・it-radius |
 | BlastRADIUS | contrib の clients.conf で `require_message_authenticator = yes` | it-radius (FreeRADIUS 3.2.10) |
 | 偽の Disconnect | DAE はループバック (contrib)・Message-Authenticator・応答の Authenticator の検証 | dae の単体・properties (1 bit の改ざん)・it-ike |
 | 監査の改ざん | ハッシュ連鎖・外部出力・`audit verify` | m5 |
-| 画面の埋め込み等 | CSP・HSTS・nosniff・no-referrer・X-Frame-Options を public の全応答に | m6 (エラー・転送・静的ファイル・API を含む 17 の応答) |
+| 画面の埋め込み等 | CSP・HSTS・nosniff・Referrer-Policy same-origin・X-Frame-Options を public の全応答に | m6 (エラー・転送・静的ファイル・API を含む 17 の応答) |
 | cookie | `__Host-`・Secure・HttpOnly・SameSite=Lax・Path=/・Domain なし (session・flow・lang の 3 つ) | m6 |
 | 入力の解析 | rlm_rest の本文・DAE の応答 | properties (proptest 512 回ずつ) |
 | 依存 | cargo deny (advisories / bans / licenses / sources ok・重複の警告 18 件は M5 と同じ)・cargo audit (例外 2 件のみ) | CI |
@@ -739,7 +739,7 @@ design.md を直したもの。
 | §6.1 設定 | | `[session]` | S-6 |
 | §6.2 systemd | M0 のユニット | 硬化したユニット全文・PrivateUsers を付けない理由・sysusers | 上の表 |
 | §6.3 コンテナ | distroless static (debian12)・FreeRADIUS は host | debian13・HEALTHCHECK・読み取り専用・cap_drop・ホストのネットワークでの 443 の扱い・keys_env | 上の表 |
-| §6.4 TLS | HSTS・CSP `default-src 'self'`・no-referrer・受け取りは no-store | 実際に付けるヘッダー全部 (CSP の全指令・nosniff・X-Frame-Options)・proxy でも HSTS | 実装に合わせた |
+| §6.4 TLS | HSTS・CSP `default-src 'self'`・Referrer-Policy same-origin・受け取りは no-store | 実際に付けるヘッダー全部 (CSP の全指令・nosniff・X-Frame-Options)・proxy でも HSTS | 実装に合わせた |
 | §8.2 ヘルス | | metrics の /healthz・`ikepass healthcheck` | 上の表 |
 | §8.3 監査 | | `keys.reseal` | 上の表 |
 | §9 crate | | zigbuild・release の profile・proptest (試験だけ)・audit の例外 | 上の表 |
@@ -834,3 +834,10 @@ threat-model.md も直した: §4.2 に 3 行 (ヘッダー・管理者の権限
 | 公開先 | リポジトリの OWNER と URL (`Cargo.toml repository`・文書の `OWNER`・ghcr のイメージ名)。名前 (N-1) |
 | release の署名 | cosign keyless を使うなら `vars.SIGN_RELEASE = true` |
 | 最初の CI | 公開した後に ci と release (tag の前に workflow_dispatch) を 1 回流し Linux の runner での it-ike を確かめる |
+
+## 実機で見つけた誤り (v0.1 試験)
+
+| 項目 | 内容 |
+|---|---|
+| Referrer-Policy | `no-referrer` を返していたため iOS 18.7 の Safari が端末の発行の POST に `Origin: null` を付け CSRF の照合で 403 になった。Fetch 仕様では no-referrer のとき GET / HEAD 以外は同じサイトでも Origin を null にする。`same-origin` に変えた。外へは参照元を送らないので受け取りの URL が漏れない点は同じ。試験は Origin を付けない要求だったので見つからなかった。`tests/m6.rs` に回帰の試験を足した |
+

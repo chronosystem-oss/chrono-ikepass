@@ -135,7 +135,7 @@ async fn listeners_serve_health_ready_internal_and_metrics() {
             .unwrap()
             .contains("default-src 'self'")
     );
-    assert_eq!(r.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(r.headers()["referrer-policy"], "same-origin");
     assert!(r.headers().contains_key("strict-transport-security"));
     let html = r.text().await.unwrap();
     assert!(html.contains("<html lang=\"ja\">"));

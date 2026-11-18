@@ -93,7 +93,7 @@ flowchart LR
 |---|---|---|
 | CSRF | 同期トークン + Origin 検査 + SameSite=Lax | v0.1 |
 | IDOR | すべての端末操作で所有者 or 管理者を検査。ID は UUIDv7 だが推測困難性に頼らない | v0.1 |
-| 受け取り画面の漏えい | 1 回限り・10 分・ログイン中のセッションに束縛・no-store・no-referrer | v0.1 |
+| 受け取り画面の漏えい | 1 回限り・10 分・ログイン中のセッションに束縛・no-store・Referrer-Policy same-origin | v0.1 |
 | internal のなりすまし | ループバック待受 + Basic トークン (定数時間比較) + 任意で mTLS | v0.1 |
 | A1 の取得範囲 | authorize は「active かつ期限内かつ承認が生きている」端末にしか NT ハッシュを返さない | v0.1 |
 | BlastRADIUS (CVE-2024-3596) | FreeRADIUS 3.2.5 以上・`require_message_authenticator = yes`・ループバック / 管理網 | v0.1 |
@@ -102,7 +102,7 @@ flowchart LR
 | グループの昇格 | Class は ikepass が IdP グループから決める。端末側の申告は使わない | v0.1 |
 | 監査の改ざん | ハッシュ連鎖 + 外部転送 | v0.1 |
 | 承認の直接追加 (DB 改ざん) | 承認行に auth_time / acr を記録し 監査の行と突合 (`audit verify`) | v0.1 は検出のみ |
-| 画面の埋め込み・型の誤認・参照元の漏えい | public の全応答に CSP (`frame-ancestors 'none'` ほか)・HSTS・nosniff・no-referrer・X-Frame-Options。画面と受け取りは no-store (tests/m6.rs で全経路を確認) | v0.1 (M6) |
+| 画面の埋め込み・型の誤認・参照元の漏えい | public の全応答に CSP (`frame-ancestors 'none'` ほか)・HSTS・nosniff・Referrer-Policy same-origin・X-Frame-Options。画面と受け取りは no-store (tests/m6.rs で全経路を確認) | v0.1 (M6) |
 | 管理者の権限の残留 | 管理者のセッションは絶対 1 時間 (S-6)。グループから外せば 1 時間以内に管理者でなくなる | v0.1 (M6) |
 | 内部トークンの漏えい (FreeRADIUS の `-X` / `-CX`) | 出力に `password = "<トークン>"` が出る (3.2.10 で確認)。文書で警告し 漏れたら入れ替え (docs/operations.md §5.2) | 運用 |
 

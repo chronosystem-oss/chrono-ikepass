@@ -1094,7 +1094,7 @@ volumes:
 - public: 公的 CA (ACME) の証明書。ikepass 自身の ACME は後続。v0.1 は certbot 等の出力ファイルを読む + SIGHUP で再読込
 - TLS 1.2 / 1.3 のみ (RFC 9325)。rustls の既定スイート
 - IKE のサーバー証明書と Web の証明書は同じ FQDN で共用してよい。NAS 側の更新は NAS の運用
-- public の全応答に HSTS (`max-age=31536000`)・CSP `default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`・`X-Content-Type-Options: nosniff`・`Referrer-Policy: no-referrer`・`X-Frame-Options: DENY`。画面と受け取りは `Cache-Control: no-store`。エラー・転送・静的ファイルを含む全経路を試験で確認 (tests/m6.rs)
+- public の全応答に HSTS (`max-age=31536000`)・CSP `default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`・`X-Content-Type-Options: nosniff`・`Referrer-Policy: same-origin` (no-referrer だとブラウザは同じサイトへの POST でも `Origin: null` を送り CSRF の照合で 403 になる。Fetch 仕様・iOS 18.7 の Safari で確認)・`X-Frame-Options: DENY`。画面と受け取りは `Cache-Control: no-store`。エラー・転送・静的ファイルを含む全経路を試験で確認 (tests/m6.rs)
 - HSTS は `mode = "proxy"` でも付ける (利用者から見た URL は常に https。`public_url` は https 必須)
 
 ## 7. プロファイル生成

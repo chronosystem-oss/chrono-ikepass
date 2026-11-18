@@ -128,7 +128,7 @@ fn assert_security_headers(path: &str, r: &Resp) {
         "{path}"
     );
     assert_eq!(h("x-content-type-options"), "nosniff", "{path}");
-    assert_eq!(h("referrer-policy"), "no-referrer", "{path}");
+    assert_eq!(h("referrer-policy"), "same-origin", "{path}");
     assert_eq!(h("x-frame-options"), "DENY", "{path}");
 }
 
@@ -313,4 +313,20 @@ async fn keys_rotate_reseals_device_secrets() {
     assert_eq!(audits, 1);
     let out = cli(&app, &["audit", "verify"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+/// A real browser derives the Origin of a form POST from the page's Referrer-Policy: with
+/// `no-referrer` it sends `Origin: null` even to the same site (Fetch, "serializing a request
+/// origin"), which the CSRF check refuses. iOS Safari hit this on the first real device test.
+#[tokio::test]
+async fn form_posts_work_with_the_origin_a_browser_sends() {
+    let (idp, mut app) = setup_with("").await;
+    let form = app.login_for_issue(&idp, "alice").await;
+    let policy = form.headers["referrer-policy"].to_str().unwrap().to_owned();
+    app.origin = Some(match policy.as_str() {
+        "no-referrer" => "null".to_owned(),
+        _ => common::PUBLIC_URL.to_owned(),
+    });
+    let r = app.issue("phone", "ios").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "policy {policy}: {}", r.text());
 }
