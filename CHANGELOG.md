@@ -21,6 +21,10 @@ All notable changes are recorded here. The format follows
 - `[ui]` theming: `theme_dir` (served under `/theme/`: `theme.css` after the built-in
   stylesheet, `logo.svg` / `logo-dark.svg`, a favicon, fonts), `product_name` and `logo_alt`.
   `config check` validates the directory; `examples/theme/` is a sample
+- `[ui] time_zone` (IANA name, default `UTC`): times on the pages and in the emails are shown
+  in that zone, e.g. `2026-11-19 00:40 JST`; the audit log's date filter follows it. The tz
+  database is built in (jiff), so static builds need no tzdata. The audit CSV, the API, webhooks
+  and the CLI stay UTC
 - Screenshots of every user page (iPhone and desktop, light and dark, with and without a theme)
   from `scripts/e2e-browser.sh` into `target/e2e-screens/`
 

@@ -22,6 +22,7 @@ use crate::admin::{self, AdminError, By, DeviceFilter};
 use crate::audit::{self, Filter};
 use crate::config::{Config, Locale};
 use crate::notify::render::{fmt_ms, rfc3339_ms};
+use crate::timezone::DisplayZone;
 
 const PAGE: i64 = 100;
 const AUDIT_PAGE: i64 = 200;
@@ -137,6 +138,7 @@ pub(super) async fn devices(
     Query(q): Query<DevicesQuery>,
 ) -> Result<Response, AppError> {
     let t = i18n::ui(locale);
+    let zone = &state.config.ui.time_zone;
     let status = if STATUSES.contains(&q.status.as_str()) {
         q.status.clone()
     } else {
@@ -164,7 +166,7 @@ pub(super) async fn devices(
             revoked: d.revoked_at.map(|at| {
                 format!(
                     "{} ({}, {})",
-                    fmt_ms(Some(at)),
+                    fmt_ms(zone, Some(at)),
                     d.revoke_reason.as_deref().unwrap_or("-"),
                     d.revoked_by.as_deref().unwrap_or("-")
                 )
@@ -172,10 +174,10 @@ pub(super) async fn devices(
             os: t.os_name(&d.os).to_owned(),
             approval: d
                 .approval_until
-                .map(|u| fmt_ms(Some(u)))
+                .map(|u| fmt_ms(zone, Some(u)))
                 .unwrap_or_else(|| t.get("not-approved").to_owned()),
-            last_connect: fmt_ms(d.last_connect_at),
-            expires: fmt_ms(Some(d.expires_at)),
+            last_connect: fmt_ms(zone, d.last_connect_at),
+            expires: fmt_ms(zone, Some(d.expires_at)),
             sessions_label: t.fmt("admin-open-sessions", &[("n", &d.open_sessions.to_string())]),
             sessions: d.open_sessions,
             id: d.id,
@@ -321,6 +323,7 @@ pub(super) async fn sessions(
     Query(q): Query<SearchQuery>,
 ) -> Result<Response, AppError> {
     let t = i18n::ui(locale);
+    let zone = &state.config.ui.time_zone;
     let search: String = q.q.chars().take(100).collect();
     let rows = admin::list_sessions(&state.pool, &search).await?;
     let sessions = rows
@@ -333,7 +336,7 @@ pub(super) async fn sessions(
             nas: s.nas_id,
             framed_ip: s.framed_ip.unwrap_or_else(|| "-".into()),
             calling_station: s.calling_station.unwrap_or_default(),
-            started: fmt_ms(Some(s.started_at)),
+            started: fmt_ms(zone, Some(s.started_at)),
             flags: serde_json::from_str::<Vec<String>>(&s.flags)
                 .unwrap_or_default()
                 .join(", "),
@@ -391,24 +394,20 @@ pub(super) struct AuditQuery {
     target: String,
     #[serde(default)]
     result: String,
-    /// `YYYY-MM-DD` (UTC), inclusive.
+    /// `YYYY-MM-DD` in `[ui] time_zone`, inclusive.
     #[serde(default)]
     from: String,
-    /// `YYYY-MM-DD` (UTC), inclusive.
+    /// `YYYY-MM-DD` in `[ui] time_zone`, inclusive.
     #[serde(default)]
     to: String,
     #[serde(default)]
     before: Option<i64>,
 }
 
-/// Start of a UTC day in ms.
-fn day_ms(s: &str) -> Option<i64> {
-    let mut it = s.trim().splitn(3, '-');
-    let y: i32 = it.next()?.parse().ok()?;
-    let m: u8 = it.next()?.parse().ok()?;
-    let d: u8 = it.next()?.parse().ok()?;
-    let date = time::Date::from_calendar_date(y, time::Month::try_from(m).ok()?, d).ok()?;
-    Some(date.midnight().assume_utc().unix_timestamp() * 1000)
+/// `YYYY-MM-DD` of the day after `date`.
+fn next_day(date: &str) -> Option<String> {
+    let d: jiff::civil::Date = date.trim().parse().ok()?;
+    d.tomorrow().ok().map(|d| d.to_string())
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -416,31 +415,32 @@ fn short(s: &str, n: usize) -> String {
 }
 
 impl AuditQuery {
-    fn clean(mut self) -> Self {
+    fn clean(mut self, zone: &DisplayZone) -> Self {
         self.action = short(self.action.trim(), 64);
         self.actor = short(self.actor.trim(), 64);
         self.target = short(self.target.trim(), 64);
         if self.result != "ok" && self.result != "fail" {
             self.result.clear();
         }
-        if day_ms(&self.from).is_none() {
+        if zone.day_start_ms(&self.from).is_none() {
             self.from.clear();
         }
-        if day_ms(&self.to).is_none() {
+        if zone.day_start_ms(&self.to).is_none() {
             self.to.clear();
         }
         self
     }
 
-    fn filter(&self, limit: i64) -> Filter {
+    fn filter(&self, zone: &DisplayZone, limit: i64) -> Filter {
         Filter {
             before_seq: self.before,
             action: self.action.clone(),
             actor: self.actor.clone(),
             target: self.target.clone(),
             result: self.result.clone(),
-            from_ms: day_ms(&self.from),
-            to_ms: day_ms(&self.to).map(|d| d + 86_400_000),
+            from_ms: zone.day_start_ms(&self.from),
+            // The next day's start, not +24h: a DST day is 23 or 25 hours long.
+            to_ms: next_day(&self.to).and_then(|d| zone.day_start_ms(&d)),
             limit,
             ..Filter::default()
         }
@@ -499,8 +499,9 @@ pub(super) async fn audit_page(
     Query(q): Query<AuditQuery>,
 ) -> Result<Response, AppError> {
     let t = i18n::ui(locale);
-    let q = q.clean();
-    let rows = audit::list(&state.pool, &q.filter(AUDIT_PAGE + 1)).await?;
+    let zone = &state.config.ui.time_zone;
+    let q = q.clean(zone);
+    let rows = audit::list(&state.pool, &q.filter(zone, AUDIT_PAGE + 1)).await?;
     let older = (rows.len() as i64 > AUDIT_PAGE)
         .then(|| rows.get(AUDIT_PAGE as usize - 1).map(|r| r.seq))
         .flatten()
@@ -510,7 +511,7 @@ pub(super) async fn audit_page(
         .take(AUDIT_PAGE as usize)
         .map(|r| AuditView {
             seq: r.seq,
-            ts: rfc3339_ms(r.ts),
+            ts: zone.format_ms(r.ts),
             action: r.action,
             result: r.result,
             actor: match r.actor_id {
@@ -582,8 +583,9 @@ pub(super) async fn audit_csv_download(
     admin: AdminAuthed,
     Query(q): Query<AuditQuery>,
 ) -> Result<Response, AppError> {
-    let q = q.clean();
-    let mut f = q.filter(CSV_MAX_ROWS);
+    let zone = &state.config.ui.time_zone;
+    let q = q.clean(zone);
+    let mut f = q.filter(zone, CSV_MAX_ROWS);
     f.before_seq = None;
     let rows = audit::list(&state.pool, &f).await?;
     let by = admin.by();
@@ -692,9 +694,31 @@ mod tests {
     }
 
     #[test]
-    fn dates() {
-        assert_eq!(day_ms("1970-01-02"), Some(86_400_000));
-        assert_eq!(day_ms("2026-02-30"), None);
-        assert_eq!(day_ms("x"), None);
+    fn dates_in_the_display_zone() {
+        let utc = DisplayZone::utc();
+        let q = AuditQuery {
+            from: "1970-01-02".into(),
+            to: "1970-01-02".into(),
+            ..AuditQuery::default()
+        }
+        .clean(&utc);
+        let f = q.filter(&utc, 10);
+        assert_eq!((f.from_ms, f.to_ms), (Some(86_400_000), Some(172_800_000)));
+        let bad = AuditQuery {
+            from: "2026-02-30".into(),
+            to: "x".into(),
+            ..AuditQuery::default()
+        }
+        .clean(&utc);
+        assert!(bad.from.is_empty() && bad.to.is_empty());
+        // New York 2026-03-08 has 23 hours (DST starts): 05:00 UTC to 04:00 UTC next day.
+        let ny = DisplayZone::parse("America/New_York").unwrap();
+        let q = AuditQuery {
+            from: "2026-03-08".into(),
+            to: "2026-03-08".into(),
+            ..AuditQuery::default()
+        };
+        let f = q.filter(&ny, 10);
+        assert_eq!(f.to_ms.unwrap() - f.from_ms.unwrap(), 23 * 3_600_000);
     }
 }

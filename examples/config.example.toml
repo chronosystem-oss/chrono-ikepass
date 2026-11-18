@@ -164,3 +164,5 @@ level = "info"                   # RUST_LOG overrides
 # theme_dir = "/etc/ikepass/theme"   # theme.css, logo.svg, logo-dark.svg, favicon.ico... served under /theme/
 # product_name = "Example VPN"       # top bar and page titles (default: the localised "VPN device approval")
 # logo_alt = "Example Corp"          # alternative text of the logo (default: product_name)
+# time_zone = "Asia/Tokyo"           # IANA zone of the times on the pages and in emails (default: UTC).
+#                                    # The audit CSV and the API stay UTC (docs/install.md 4.5)

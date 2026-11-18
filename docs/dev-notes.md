@@ -885,3 +885,29 @@ threat-model.md も直した: §4.2 に 3 行 (ヘッダー・管理者の権限
 | scripts/e2e-browser.sh | 機能の試験の後に スクリーンショット (webkit 390x844・chromium 1280x800・明暗・テーマ無しとサンプル) を target/e2e-screens/ へ。撮るたびに ikepass を起動し直す (IP ごとのログインの制限) |
 
 - 撮影は `reducedMotion: "reduce"`。色の切り替えのトランジションの途中が写っていた
+
+## 時間帯 (UI-2)
+
+画面とメールの時刻を設定の時間帯で出す。PO の決定 UI-2。
+
+### 決めたこと
+
+| 項目 | 決定 | 理由 |
+|---|---|---|
+| 設定 | `[ui] time_zone` (IANA 名)。既定 `UTC` | 既存の設置の表示を変えない |
+| crate | jiff 1.0 (`default-features = false`・`std` と `tzdb-bundle-always`)。Unlicense OR MIT | 保守が活発。tz database を同梱し musl の静的な binary がホストの tzdata を読まない。chrono-tz は chrono と phf が増える |
+| 名前の検査 | 同梱の database にある名前だけ。POSIX の TZ 文字列・`+09:00` は不可。設定の読み込みで失敗 (`config check` も同じ) | 誤記が起動後に UTC に落ちて気付かれないのを防ぐ |
+| 書式 | `2026-11-19 00:40 JST` (`%Y-%m-%d %H:%M %Z`)。言語によらず同じ | UTC の既存の形と同じ並び。略号の無い時間帯は `+04` のように出る |
+| 監査の日付の絞り込み | その時間帯の 0 時から翌日の 0 時。+24 時間にしない | 夏時間の日は 23 / 25 時間 |
+| 列の見出し | 「日時 (UTC)」→「日時」 | 各セルに時間帯が付く |
+| 変えないもの | 監査の CSV・`/api/v1/audit`・Webhook・syslog / stdout・CLI は UTC の RFC 3339。`/api/v1/devices` は Unix ミリ秒 | 機械が読む |
+| 残り時間 | そのまま (`残り 8 時間 12 分`) | 時間帯に依らない |
+
+### 試験
+
+| 試験 | 中身 |
+|---|---|
+| timezone.rs の単体 | UTC と Asia/Tokyo (0 時をまたいで日付が変わる)・America/New_York の EST と EDT・不正な名前・日の始まり・TOML から読む |
+| admin.rs の単体 | 監査の絞り込みの範囲 (UTC と New York の夏時間の始まりの日が 23 時間) |
+| render.rs の単体 | メールの時刻が Asia/Tokyo で JST |
+| tests/theme.rs | 端末の一覧が UTC と JST で出る・`config check` が `Asia/Tokio` と `+09:00` を拒む |

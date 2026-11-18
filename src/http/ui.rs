@@ -20,20 +20,7 @@ use crate::config::Locale;
 use crate::devices::{self, Device, DeviceError, IssueRequest, PickupError, PickupStep};
 use crate::profile::{self, Format, android};
 use crate::storage::now_ms;
-
-fn fmt_ms(ms: i64) -> String {
-    match time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000) {
-        Ok(t) => format!(
-            "{:04}-{:02}-{:02} {:02}:{:02} UTC",
-            t.year(),
-            u8::from(t.month()),
-            t.day(),
-            t.hour(),
-            t.minute()
-        ),
-        Err(_) => "-".into(),
-    }
-}
+use crate::timezone::DisplayZone;
 
 fn render(page: impl Template, locale: Locale) -> Result<Response, AppError> {
     let body = page.render().map_err(AppError::internal)?;
@@ -86,7 +73,7 @@ pub(super) struct DeviceView {
 }
 
 impl DeviceView {
-    fn new(t: &'static Ui, d: Device, now: i64) -> Self {
+    fn new(t: &'static Ui, zone: &DisplayZone, d: Device, now: i64) -> Self {
         let live = d.status == "active" || d.status == "pending_admin";
         let can_approve = d.status == "active" && d.expires_at > now;
         let until = d.approval_until.filter(|u| can_approve && *u > now);
@@ -97,9 +84,11 @@ impl DeviceView {
             id: d.id,
             os_name: t.os_name(&d.os),
             status: t.status(&d.status),
-            created: fmt_ms(d.created_at),
-            expires: fmt_ms(d.expires_at),
-            approval: until.map(fmt_ms).unwrap_or_else(|| t.get("none").into()),
+            created: zone.format_ms(d.created_at),
+            expires: zone.format_ms(d.expires_at),
+            approval: until
+                .map(|u| zone.format_ms(u))
+                .unwrap_or_else(|| t.get("none").into()),
             label: d.label,
             login_name: d.login_name,
             tone: match d.status.as_str() {
@@ -152,7 +141,10 @@ pub(super) async fn list(
             at_limit: live >= state.config.policy.max_devices_per_user as usize,
             any_live: live > 0,
             is_admin: auth.session.is_admin,
-            devices: rows.into_iter().map(|d| DeviceView::new(t, d, now)).collect(),
+            devices: rows
+                .into_iter()
+                .map(|d| DeviceView::new(t, &state.config.ui.time_zone, d, now))
+                .collect(),
         },
         locale,
     )
@@ -333,7 +325,7 @@ pub(super) async fn detail(
             lang_next: Some(format!("/devices/{id}")),
             signed_in: true,
             csrf: &auth.session.csrf_token,
-            d: DeviceView::new(t, d, now_ms()),
+            d: DeviceView::new(t, &state.config.ui.time_zone, d, now_ms()),
             idempotency_key: Uuid::now_v7().to_string(),
         },
         locale,
@@ -368,7 +360,7 @@ pub(super) async fn review(
             lang_next: Some(format!("/devices/{id}/review")),
             signed_in: true,
             csrf: &auth.session.csrf_token,
-            d: DeviceView::new(t, d, now_ms()),
+            d: DeviceView::new(t, &state.config.ui.time_zone, d, now_ms()),
         },
         locale,
     )
@@ -932,11 +924,5 @@ mod tests {
             windows_command("ikepass-alice-k7mq.ps1"),
             r#"powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\ikepass-alice-k7mq.ps1""#
         );
-    }
-
-    #[test]
-    fn time_format() {
-        assert_eq!(fmt_ms(0), "1970-01-01 00:00 UTC");
-        assert_eq!(fmt_ms(1_800_000_000_000), "2027-01-15 08:00 UTC");
     }
 }

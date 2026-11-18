@@ -8,23 +8,11 @@ use url::Url;
 
 use crate::config::{Config, Locale};
 use crate::i18n;
+use crate::timezone::DisplayZone;
 
-/// `2026-11-18 09:30 UTC` for a millisecond timestamp in the payload.
-pub fn fmt_ms(ms: Option<i64>) -> String {
-    let Some(ms) = ms else {
-        return "-".into();
-    };
-    match time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000) {
-        Ok(t) => format!(
-            "{:04}-{:02}-{:02} {:02}:{:02} UTC",
-            t.year(),
-            u8::from(t.month()),
-            t.day(),
-            t.hour(),
-            t.minute()
-        ),
-        Err(_) => "-".into(),
-    }
+/// `2026-11-19 00:40 JST` in the `[ui] time_zone`; `-` for none.
+pub fn fmt_ms(zone: &DisplayZone, ms: Option<i64>) -> String {
+    ms.map_or_else(|| "-".into(), |ms| zone.format_ms(ms))
 }
 
 /// RFC 3339 in UTC with milliseconds.
@@ -87,8 +75,9 @@ pub fn email(cfg: &Config, locale: Locale, event: &str, p: &Value) -> (String, S
             link(base, &format!("/admin/devices?q={q}"))
         }
     };
-    let at = fmt_ms(p.get("at").and_then(Value::as_i64));
-    let until = fmt_ms(p.get("expires_at").and_then(Value::as_i64));
+    let zone = &cfg.ui.time_zone;
+    let at = fmt_ms(zone, p.get("at").and_then(Value::as_i64));
+    let until = fmt_ms(zone, p.get("expires_at").and_then(Value::as_i64));
     let label = text(p, "label");
     let user = text(p, "user");
     let reason = text(p, "reason");
@@ -139,8 +128,9 @@ mod tests {
 
     #[test]
     fn times() {
-        assert_eq!(fmt_ms(Some(0)), "1970-01-01 00:00 UTC");
-        assert_eq!(fmt_ms(None), "-");
+        let utc = DisplayZone::utc();
+        assert_eq!(fmt_ms(&utc, Some(0)), "1970-01-01 00:00 UTC");
+        assert_eq!(fmt_ms(&utc, None), "-");
         assert_eq!(rfc3339_ms(1_614_265_330_123), "2021-02-25T15:02:10.123Z");
     }
 
@@ -216,6 +206,11 @@ display_name = "Example VPN"
         );
         let (s, _) = email(&cfg, crate::config::Locale::Ja, "credential_expiring", &payload);
         assert!(s.contains("14"), "{s}");
+
+        let mut tokyo = cfg.clone();
+        tokyo.ui.time_zone = DisplayZone::parse("Asia/Tokyo").unwrap();
+        let (_, body) = email(&tokyo, crate::config::Locale::Ja, "device_issued", &payload);
+        assert!(body.contains("2027-01-15 17:00 JST"), "{body}");
     }
 
     #[test]

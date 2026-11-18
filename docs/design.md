@@ -1000,6 +1000,7 @@ idle_secs = 3600               # 無操作 1 時間
 theme_dir = "/etc/ikepass/theme"   # /theme/ で配る。theme.css・logo.svg・favicon.ico など
 product_name = "Example VPN"   # 見出しと <title>。既定は i18n の app-title
 logo_alt = "Example Corp"      # ロゴの代替テキスト。既定は product_name
+time_zone = "Asia/Tokyo"       # 画面とメールの時刻の時間帯 (IANA 名)。既定は UTC
 ```
 
 - 環境変数は `IKEPASS__POLICY__APPROVAL_HOURS=12` の形で上書き (区切り `__`)
@@ -1008,6 +1009,7 @@ logo_alt = "Example Corp"      # ロゴの代替テキスト。既定は product
 - `policy.default_class` があり `oidc.allowed_email_domains` と `required_claims` が両方とも空なら警告する (R15)。IdP 側で制限している既存の構成を止めないため失敗にはしない (S-7)
 - notify の既定は §8.6 の表 (上の例は設定の例)。SMTP を設定しないとメールは積まない
 - SIGHUP で読み直すのは TLS の証明書と GeoIP の MMDB だけ。設定ファイルの変更は再起動で反映する
+- `ui.time_zone` (UI-2): 画面 (承認の終わり・資格情報の期限・作成日時・管理の表・監査ログ) とメールの時刻を `2026-11-19 00:40 JST` の形で出す。言語によらず同じ形。tz database は jiff の同梱のもの (ホストの tzdata を読まない)。未知の名前・POSIX の TZ 文字列・`+09:00` は `config check` で失敗。監査ログの日付の絞り込みもこの時間帯の 0 時から翌日の 0 時 (夏時間の日は 23 / 25 時間)。機械が読む出力は変えない: 監査の CSV・`/api/v1/audit`・Webhook・監査の syslog / stdout・CLI は UTC の RFC 3339、`/api/v1/devices` の `*_at` は Unix ミリ秒
 
 ### 6.2 systemd
 

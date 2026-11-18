@@ -621,6 +621,8 @@ pub struct UiConfig {
     /// Alternative text of the logo. Defaults to the product name.
     #[serde(deserialize_with = "empty_string_as_none")]
     pub logo_alt: Option<String>,
+    /// IANA zone of the times on the pages and in the emails. Default `UTC`.
+    pub time_zone: crate::timezone::DisplayZone,
 }
 
 fn empty_path_as_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {

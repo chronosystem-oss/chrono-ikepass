@@ -25,5 +25,6 @@ pub mod server;
 pub mod storage;
 pub mod telemetry;
 pub mod theme;
+pub mod timezone;
 pub mod tls;
 pub mod users;

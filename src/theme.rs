@@ -347,6 +347,7 @@ mod tests {
             theme_dir: Some(d.path().into()),
             product_name: Some("Example VPN".into()),
             logo_alt: None,
+            ..UiConfig::default()
         })
         .unwrap();
         let b = &theme.brand;
@@ -383,6 +384,7 @@ mod tests {
             theme_dir: Some(d.path().into()),
             product_name: Some("bad\nname".into()),
             logo_alt: Some(" ".into()),
+            ..UiConfig::default()
         })
         .unwrap_err();
         assert_eq!(e.len(), 4, "{e:?}");

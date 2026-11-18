@@ -161,7 +161,7 @@ Any key can be overridden with `IKEPASS__<SECTION>__<KEY>`, e.g. `IKEPASS__POLIC
 | `[session]` | Browser sign-in lifetime: 8 h absolute, 1 h idle; admin sessions 1 h absolute |
 | `[geo]` | Optional country / ASN mismatch flags from MMDB files (GeoLite2 or DB-IP Lite) |
 | `[audit]` | `export = "syslog"` or `"stdout"` to copy audit rows out of the database |
-| `[ui]` | Optional: `theme_dir`, `product_name`, `logo_alt` (4.4) |
+| `[ui]` | Optional: `theme_dir`, `product_name`, `logo_alt` (4.4), `time_zone` (4.5) |
 
 Check it at any time; exit status 78 means invalid:
 
@@ -256,6 +256,23 @@ What ikepass does with the directory:
   (`default-src 'self'`), so `theme.css` cannot load anything from another origin, and there are
   no inline styles or scripts.
 
+### 4.5 Time zone
+
+Times on the pages (approval end, credential expiry, the admin tables, the audit log) and in the
+emails are shown in UTC unless `[ui] time_zone` names an IANA time zone:
+
+```toml
+[ui]
+time_zone = "Asia/Tokyo"   # shown as "2026-11-19 00:40 JST"; default "UTC"
+```
+
+The tz database is built into the binary, so the host needs no tzdata and a static build shows
+the same names everywhere; a newer ikepass release brings newer zone rules. `config check`
+rejects unknown names (POSIX TZ strings and fixed offsets such as `+09:00` are not accepted).
+The audit log's date filter uses the same zone. Machine-readable output does not depend on it:
+the audit CSV, `/api/v1/audit`, webhook bodies, the syslog / stdout audit export and the
+`ikepass` CLI use UTC RFC 3339 (`2026-11-18T15:40:00.000Z`); `/api/v1/devices` keeps Unix
+milliseconds (`*_at` fields).
 ## 5. Set up the identity provider
 
 Register ikepass as a confidential web client.

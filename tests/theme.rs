@@ -244,12 +244,17 @@ fn config_check_validates_the_theme_directory() {
         ("product_name = \"   \"", "ui.product_name"),
         ("logo_alt = \"a\\u0007b\"", "ui.logo_alt"),
         ("colour = \"red\"", "unknown field"),
+        ("time_zone = \"Asia/Tokio\"", "unknown time zone"),
+        ("time_zone = \"+09:00\"", "unknown time zone"),
     ] {
         let r = check(&format!("{MINIMAL}[ui]\n{ui}\n"));
         let out = String::from_utf8_lossy(&r.stdout) + String::from_utf8_lossy(&r.stderr);
         assert!(!r.status.success(), "{ui}: {out}");
         assert!(out.contains(want), "{ui}: {out}");
     }
+
+    let tz = check(&format!("{MINIMAL}[ui]\ntime_zone = \"Asia/Tokyo\"\n"));
+    assert!(tz.status.success(), "{}", String::from_utf8_lossy(&tz.stderr));
 
     let big = tempfile::tempdir().unwrap();
     std::fs::write(big.path().join("logo.png"), vec![0u8; 1024 * 1024 + 1]).unwrap();
@@ -323,4 +328,20 @@ async fn approval_from_the_device_list() {
     assert_eq!(r.location(), format!("/devices/{id}"));
     let detail = app.get(&format!("/devices/{id}")).await.text();
     assert!(detail.contains("Revoke this device"), "{detail}");
+}
+
+/// `[ui] time_zone`: the device pages and the admin tables show times in that zone; the
+/// audit CSV stays UTC.
+#[tokio::test]
+async fn times_in_the_display_zone() {
+    for (ui, suffix) in [("", " UTC"), ("[ui]\ntime_zone = \"Asia/Tokyo\"\n", " JST")] {
+        let (idp, mut app) = setup(ui).await;
+        app.login_for_issue(&idp, "alice").await;
+        let r = app.issue("phone", "ios").await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
+        let html = app.get("/devices").await.text();
+        assert!(html.contains(suffix), "{ui}: {html}");
+        let other = if suffix == " UTC" { " JST" } else { " UTC" };
+        assert!(!html.contains(other), "{ui}: {html}");
+    }
 }
