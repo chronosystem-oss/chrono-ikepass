@@ -46,7 +46,7 @@
 </div>
 </div>
 {% endif %}
-<p class="device-foot muted small"><span>{{ t.get("col-expires") }}: {{ d.expires }}</span> <a href="/devices/{{ d.id }}">{{ t.get("details") }}</a></p>
+<div class="device-foot"><span class="muted small">{{ t.get("col-expires") }}: {{ d.expires }}</span><a class="btn btn-outline device-open" href="/devices/{{ d.id }}">{{ t.get("device-open") }}</a></div>
 </li>
 {% endfor %}
 </ul>

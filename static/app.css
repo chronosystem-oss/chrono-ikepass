@@ -323,3 +323,11 @@ p.filter-csv { margin: 0 0 1rem; }
   details.filter-panel > summary { width: auto; }
 }
 
+/* The way into a device's page is a real button: phones need a 44pt target (Apple HIG). */
+.device-foot { align-items: center; }
+.device-foot .device-open { min-height: 2.75rem; }
+.device-foot .device-open::after { content: "\203A"; margin-left: 0.375rem; font-size: 1.125rem; line-height: 1; }
+@media (max-width: 639px) {
+  .device-foot .device-open { width: 100%; justify-content: center; }
+}
+
