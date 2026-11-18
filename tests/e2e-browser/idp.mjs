@@ -5,7 +5,12 @@
 //
 //   node idp.mjs <port> <issuer> <cert.pem> <key.pem>
 //
-// Users: any username; the password is "pw". Groups come from IDP_GROUPS (comma separated).
+// Users: any username; the password is "pw". Groups come from IDP_GROUPS (comma separated),
+// except for these name prefixes used by the error scenarios:
+//   user-*     groups ["vpn-users"] (not an administrator)
+//   nogroup-*  no groups
+//   deny-*     the provider answers error=access_denied instead of a code
+// A name with "@" is also the email address (any domain); others get @IDP_EMAIL_DOMAIN.
 import { createServer } from "node:https";
 import { readFileSync } from "node:fs";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
@@ -53,6 +58,15 @@ function send(res, status, type, text, headers = {}) {
 }
 
 const json = (res, status, v) => send(res, status, "application/json", JSON.stringify(v));
+
+function groupsOf(user) {
+  if (user.startsWith("user-")) return ["vpn-users"];
+  if (user.startsWith("nogroup-")) return [];
+  return GROUPS;
+}
+
+const emailOf = (user) => (user.includes("@") ? user : `${user}@${EMAIL_DOMAIN}`);
+const nameOf = (user) => user.split("@")[0];
 
 // Keycloak answers 302 (not 303) to the client's redirect_uri.
 function redirectWithCode(res, req, user, authTime, extraHeaders = {}) {
@@ -119,6 +133,14 @@ async function handle(req, res) {
     if (!q) return send(res, 400, "text/plain", "login form expired");
     if (!f.get("username") || f.get("password") !== "pw") return loginForm(res, id, "Invalid username or password.");
     pending.delete(id);
+    if (f.get("username").startsWith("deny-")) {
+      const u = new URL(q.redirect_uri);
+      u.searchParams.set("error", "access_denied");
+      u.searchParams.set("state", q.state);
+      u.searchParams.set("iss", issuer);
+      res.writeHead(302, { location: u.toString(), "cache-control": "no-store" });
+      return res.end();
+    }
     const authTime = now();
     const cookie = b64u(randomBytes(16));
     sso.set(cookie, { user: f.get("username"), authTime });
@@ -155,18 +177,18 @@ async function handle(req, res) {
         exp: iat + 300,
         auth_time: c.authTime,
         nonce: c.req.nonce,
-        preferred_username: c.user,
-        name: c.user,
-        email: `${c.user}@${EMAIL_DOMAIN}`,
+        preferred_username: nameOf(c.user),
+        name: nameOf(c.user),
+        email: emailOf(c.user),
         email_verified: true,
-        groups: GROUPS,
+        groups: groupsOf(c.user),
       }),
     });
   }
   if (path === `${base}/protocol/openid-connect/userinfo`) {
     const user = tokens.get((req.headers.authorization ?? "").replace(/^Bearer /, ""));
     if (!user) return json(res, 401, { error: "invalid_token" });
-    return json(res, 200, { sub: `sub-${user}`, preferred_username: user, groups: GROUPS });
+    return json(res, 200, { sub: `sub-${user}`, preferred_username: nameOf(user), groups: groupsOf(user) });
   }
   send(res, 404, "text/plain", "not found");
 }

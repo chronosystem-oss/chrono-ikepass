@@ -8,6 +8,12 @@
 #   IKEPASS_E2E_KEEP=1 scripts/...            leave everything running for debugging
 #   IKEPASS_E2E_SCREENS=0 scripts/...         skip the screenshots
 #   IKEPASS_E2E_SCREENS_ONLY=1 scripts/...    only the screenshots
+#   E2E_ONLY=admin,idor scripts/...           only these scenarios (no stamp)
+#
+# The scenarios (tests/e2e-browser/run.mjs) run under two configs, "a" (the defaults) and "b"
+# (admin approval, two devices per user, no password in the Windows script); report.mjs prints
+# the scenario x engine table. After a full run with both engines and every scenario passing,
+# target/e2e-browser.pass holds scripts/e2e-stamp.sh's hash of the UI files.
 #
 # Screenshots (light and dark; webkit at 390x844, chromium at 1280x800) land in
 # target/e2e-screens/<theme>/: "default" (no theme) and the theme directory
@@ -16,7 +22,7 @@
 # IKEPASS_E2E_TIME_ZONE the [ui] time_zone (UTC by default). The user pages are followed by the
 # admin pages, with RADIUS accepts, refusals and sessions sent to the internal listener first.
 #
-# Needs Docker, Node 20+ and DNS for *.localtest.me (127.0.0.1). Results, the nginx access
+# Needs Docker, Node 20+, sqlite3 and DNS for *.localtest.me (127.0.0.1). Results, the nginx access
 # log and the ikepass log end up in target/e2e-browser/.
 set -euo pipefail
 
@@ -66,7 +72,9 @@ public_url="https://vpn.localtest.me:$public_port"
 issuer="https://idp.localtest.me:$idp_port/realms/e2e"
 client_secret="e2e-client-secret-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 
-cat >"$work/config.toml" <<TOML
+# make_config <file> <extra [policy] lines> <extra [vpn] lines>
+make_config() {
+cat >"$1" <<TOML
 [server]
 public_listen = "127.0.0.1:$app_port"
 internal_listen = "127.0.0.1:$((app_port + 1))"
@@ -99,13 +107,19 @@ domain = "vpn.example.com"
 server_address = "vpn.example.com"
 remote_identifier = "vpn.example.com"
 display_name = "Example VPN"
+$3
 
 [policy]
 issuance_max_age_secs = 0
+$2
 
 [[class_map]]
 idp_group = "vpn-admins"
 class = "vg:admin"
+
+[[class_map]]
+idp_group = "vpn-users"
+class = "vg:staff"
 
 [notify]
 notify_user_on = []
@@ -117,6 +131,16 @@ nas_identifier = "gw1"
 dae_address = "127.0.0.1:3799"
 dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
 TOML
+}
+# a: the defaults. b: devices wait for an administrator, two per user, no password in the
+# Windows script.
+make_config "$work/config.toml" "" ""
+make_config "$work/config-b.toml" $'require_admin_approval = true\nmax_devices_per_user = 2' \
+    'windows_embed_secret = false'
+stamp_file="$root/target/e2e-browser.pass"
+# A run of the scenarios replaces the stamp (removed now, written again only if all pass).
+[[ -n "${IKEPASS_E2E_SCREENS_ONLY:-}" ]] || rm -f "$stamp_file"
+stamp_before=$("$root/scripts/e2e-stamp.sh")
 
 cargo build --locked --quiet
 if [[ ! -d "$e2e/node_modules/playwright" ]]; then
@@ -160,7 +184,13 @@ wait_ready() {
 
 start_ikepass "$work/config.toml"
 
-sed "s/@UPSTREAM@/host.docker.internal:$app_port/" "$e2e/nginx.conf" >"$work/nginx.conf"
+# The IPv4 address of the host: Docker Desktop maps host.docker.internal (and host-gateway) to
+# an IPv6 address as well, which nginx then tries in turn; ikepass listens on 127.0.0.1 only,
+# so those connects failed or hung and a page load now and then ran into the 30 s timeout.
+host_ip=$(docker run --rm --add-host host.docker.internal:host-gateway "$nginx_image" \
+    awk '$2 == "host.docker.internal" && $1 ~ /^[0-9.]+$/ { print $1; exit }' /etc/hosts)
+[[ -n "$host_ip" ]] || { echo "FAIL: no IPv4 address for the Docker host" >&2; exit 1; }
+sed "s/@UPSTREAM@/$host_ip:$app_port/" "$e2e/nginx.conf" >"$work/nginx.conf"
 docker run -d --name "$name" \
     --add-host host.docker.internal:host-gateway \
     -p "127.0.0.1:$public_port:8443" \
@@ -171,14 +201,26 @@ docker run -d --name "$name" \
 wait_ready
 
 status=0
-if [[ -z "${IKEPASS_E2E_SCREENS_ONLY:-}" ]]; then
+run_scenarios() {
     (cd "$e2e" && E2E_BASE_URL="$public_url" E2E_IDP_ORIGIN="https://idp.localtest.me:$idp_port" \
-        node run.mjs "$work/out" "${browsers[@]}") || status=$?
+        E2E_INTERNAL_URL="http://127.0.0.1:$((app_port + 1))" E2E_RADIUS_TOKEN="$radius_token" \
+        E2E_DB="$work/data/ikepass.db" E2E_CONFIG="$1" \
+        node run.mjs "$work/out" "${browsers[@]}") || status=1
+}
+if [[ -z "${IKEPASS_E2E_SCREENS_ONLY:-}" ]]; then
+    run_scenarios a
+    start_ikepass "$work/config-b.toml"
+    wait_ready
+    run_scenarios b
+    start_ikepass "$work/config.toml"
+    wait_ready
+    (cd "$e2e" && node report.mjs "$work/out" "${browsers[@]}") || status=1
     echo "--- ikepass refusals and restarts"
     grep -E 'request refused|sign-in re' "$work/ikepass.log" || true
     # The forged-token scenario must leave a refusal line naming the route and the check, and
-    # no form token may reach the log.
-    if ! grep -q 'request refused code="E_CSRF" method=POST route="/devices" reason="token_mismatch' "$work/ikepass.log"; then
+    # no form token may reach the log. (Only when those scenarios ran: E2E_ONLY picks some.)
+    ran() { [[ -z "${E2E_ONLY:-}" || ",$E2E_ONLY," == *",$1,"* ]]; }
+    if ran forged-token && ! grep -q 'request refused code="E_CSRF" method=POST route="/devices" reason="token_mismatch' "$work/ikepass.log"; then
         echo "FAIL: no refusal log line for the forged token" >&2
         status=1
     fi
@@ -186,7 +228,10 @@ if [[ -z "${IKEPASS_E2E_SCREENS_ONLY:-}" ]]; then
         echo "FAIL: a form token value reached the log" >&2
         status=1
     fi
-    grep -q 'sign-in restarted reason="state_mismatch"' "$work/ikepass.log" || { echo "FAIL: no restart log line" >&2; status=1; }
+    if ran stale-tab && ! grep -q 'sign-in restarted reason="state_mismatch"' "$work/ikepass.log"; then
+        echo "FAIL: no restart log line" >&2
+        status=1
+    fi
 fi
 
 if [[ "${IKEPASS_E2E_SCREENS:-1}" != 0 ]]; then
@@ -211,5 +256,16 @@ if [[ "${IKEPASS_E2E_SCREENS:-1}" != 0 ]]; then
     done
     echo "screenshots: $screens_root"
 fi
-[[ "$status" == 0 ]] && echo "PASS e2e-browser (${browsers[*]})"
+if [[ "$status" == 0 ]]; then
+    echo "PASS e2e-browser (${browsers[*]})"
+    # The stamp says this tree of the UI passed the whole run (both engines, all scenarios).
+    if [[ -z "${IKEPASS_E2E_SCREENS_ONLY:-}" && -z "${E2E_ONLY:-}" && ${#browsers[@]} -eq 2 ]]; then
+        if [[ "$("$root/scripts/e2e-stamp.sh")" == "$stamp_before" ]]; then
+            echo "$stamp_before" >"$stamp_file"
+            echo "stamp: $stamp_file ($stamp_before)"
+        else
+            echo "the UI files changed during the run: no stamp" >&2
+        fi
+    fi
+fi
 exit "$status"
