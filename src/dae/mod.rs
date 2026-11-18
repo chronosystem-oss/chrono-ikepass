@@ -4,7 +4,8 @@
 //! unwanted (revoke, approval revoke, rotation, scheduler) and sent by [`run_worker`]
 //! after commit, so an HTTP response never waits for a NAS and a restart resends what
 //! was not finished. Each request is sent once and retransmitted 3 times (after 1 s,
-//! 2 s and 4 s), then given up after 4 more seconds.
+//! 2 s and 4 s), then given up after 4 more seconds. A request is not sent before its
+//! `next_attempt_at`, which [`hold_in_tunnel`] moves forward.
 
 pub mod packet;
 
@@ -12,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,6 +42,7 @@ pub const DEFAULT_WAITS: [Duration; 4] = [
 ];
 /// Upper bound between worker passes when nothing wakes it.
 const IDLE_POLL: Duration = Duration::from_secs(30);
+const MIN_PASS: Duration = Duration::from_millis(100);
 const BATCH: i64 = 64;
 
 /// Why a session is being disconnected (audit and `dae_requests.reason`).
@@ -191,6 +193,46 @@ async fn insert(
     .execute(&mut *conn)
     .await?
     .rows_affected())
+}
+
+/// Delays the unsent requests queued since `since` (ms) for open sessions whose
+/// Framed-IP-Address is `client` by `delay`: the request that queued them came through
+/// that tunnel, and cutting it at once would lose the response and the next page
+/// (design §2.8). Call in the queueing transaction. Returns the rows delayed.
+pub async fn hold_in_tunnel(
+    conn: &mut SqliteConnection,
+    client: Option<&str>,
+    since: i64,
+    delay: Duration,
+) -> Result<u64, sqlx::Error> {
+    let Some(client) = client.and_then(|c| c.parse::<IpAddr>().ok()) else {
+        return Ok(0);
+    };
+    if delay.is_zero() {
+        return Ok(0);
+    }
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT q.id, s.framed_ip FROM dae_requests q JOIN sessions s ON s.id = q.session_id \
+         WHERE q.done_at IS NULL AND q.attempts = 0 AND q.created_at >= ?1 \
+         AND s.stopped_at IS NULL AND s.framed_ip IS NOT NULL",
+    )
+    .bind(since)
+    .fetch_all(&mut *conn)
+    .await?;
+    let not_before = now_ms() + i64::try_from(delay.as_millis()).unwrap_or(i64::MAX / 2);
+    let mut n = 0;
+    for (id, framed) in rows {
+        if framed.trim().parse::<IpAddr>().ok() != Some(client) {
+            continue;
+        }
+        n += sqlx::query("UPDATE dae_requests SET next_attempt_at = MAX(next_attempt_at, ?2) WHERE id = ?1")
+            .bind(id)
+            .bind(not_before)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+    }
+    Ok(n)
 }
 
 /// A datagram path to one NAS. [`UdpSocket`] in production; an in-memory fake in tests.
@@ -467,15 +509,32 @@ async fn record(
     tx.commit().await
 }
 
-/// Background task: sends queued requests when woken and every 30 s.
+/// How long until the earliest unfinished request is due, at most [`IDLE_POLL`].
+pub async fn next_pass_in(pool: &SqlitePool) -> Result<Duration, sqlx::Error> {
+    let next: Option<i64> =
+        sqlx::query_scalar("SELECT MIN(next_attempt_at) FROM dae_requests WHERE done_at IS NULL")
+            .fetch_one(pool)
+            .await?;
+    Ok(match next {
+        // A floor so that a row the pass could not finish does not spin the loop.
+        Some(at) => {
+            Duration::from_millis(u64::try_from(at - now_ms()).unwrap_or(0)).clamp(MIN_PASS, IDLE_POLL)
+        }
+        None => IDLE_POLL,
+    })
+}
+
+/// Background task: sends queued requests when woken, when a delayed one falls due and
+/// every 30 s.
 pub async fn run_worker(dae: Arc<Dae>, pool: SqlitePool, cfg: Arc<Config>) {
     loop {
         if let Err(e) = process_due(&dae, &pool, &cfg).await {
             tracing::warn!(error = %e, "DAE worker pass failed");
         }
+        let wait = next_pass_in(&pool).await.unwrap_or(IDLE_POLL);
         tokio::select! {
             () = dae.wake.notified() => {}
-            () = tokio::time::sleep(IDLE_POLL) => {}
+            () = tokio::time::sleep(wait) => {}
         }
     }
 }

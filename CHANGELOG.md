@@ -13,6 +13,12 @@ All notable changes are recorded here. The format follows
   posts. The meta tag is gone, and `Origin: null` is accepted together with
   `Sec-Fetch-Site: same-origin` (the form token is still required)
 - Resuming an older sign-in tab no longer ends on a 403 page: the sign-in restarts once
+- Revoking an approval or a device from a phone connected through the VPN no longer ends on
+  "cannot open the page": when the request comes from the Framed-IP-Address of a session being
+  disconnected, that session's Disconnect-Request waits `[radius] dae_in_tunnel_delay_secs`
+  (default 3, 0 turns it off) so the response and the next page get through, and the page says
+  the VPN will be disconnected in a few seconds. Admin revoke and disconnect do the same. The
+  DAE worker now wakes when a delayed request falls due
 
 ### Added
 

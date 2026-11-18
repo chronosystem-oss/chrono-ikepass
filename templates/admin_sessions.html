@@ -3,6 +3,7 @@
 {% block content %}
 {% include "admin_nav.html" %}
 <div class="page-header"><h1>{{ t.get("admin-sessions") }}</h1></div>
+{% if disconnect_soon %}<p class="alert alert-warning" role="status">{{ t.get("disconnect-soon") }}</p>{% endif %}
 <form method="get" action="/admin/sessions" class="filters">
 <label>{{ t.get("admin-search") }} <input name="q" value="{{ q }}" maxlength="100"></label>
 <div class="filter-actions"><button type="submit" class="btn btn-outline">{{ t.get("admin-filter") }}</button></div>

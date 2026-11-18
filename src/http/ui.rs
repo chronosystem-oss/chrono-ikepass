@@ -2,7 +2,7 @@
 //! pickup (design §4.3).
 
 use askama::Template;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
@@ -10,11 +10,11 @@ use secrecy::ExposeSecret;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::AppState;
 use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
 use super::i18n::{self, Lang, Ui};
 use super::session::{self, Authed, PURPOSE_ISSUE};
+use super::{AppState, NOTICE_DISCONNECT_SOON, hold_own_tunnel, with_notice};
 use crate::approvals::{self, ApprovalError};
 use crate::config::Locale;
 use crate::devices::{self, Device, DeviceError, IssueRequest, PickupError, PickupStep};
@@ -115,12 +115,27 @@ struct DevicesPage<'a> {
     at_limit: bool,
     any_live: bool,
     is_admin: bool,
+    disconnect_soon: bool,
+}
+
+/// `?notice=` set by a redirect after an action.
+#[derive(Deserialize, Default)]
+pub(super) struct NoticeQuery {
+    #[serde(default)]
+    notice: String,
+}
+
+impl NoticeQuery {
+    fn disconnect_soon(&self) -> bool {
+        self.notice == NOTICE_DISCONNECT_SOON
+    }
 }
 
 pub(super) async fn list(
     State(state): State<AppState>,
     auth: Authed,
     Lang(locale): Lang,
+    Query(n): Query<NoticeQuery>,
 ) -> Result<Response, AppError> {
     let t = i18n::ui(locale);
     let mut conn = state.pool.acquire().await?;
@@ -141,6 +156,7 @@ pub(super) async fn list(
             at_limit: live >= state.config.policy.max_devices_per_user as usize,
             any_live: live > 0,
             is_admin: auth.session.is_admin,
+            disconnect_soon: n.disconnect_soon(),
             devices: rows
                 .into_iter()
                 .map(|d| DeviceView::new(t, &state.config.ui.time_zone, d, now))
@@ -301,6 +317,7 @@ struct DevicePage<'a> {
     csrf: &'a str,
     d: DeviceView,
     idempotency_key: String,
+    disconnect_soon: bool,
 }
 
 async fn owned(state: &AppState, auth: &Authed, id: Uuid) -> Result<Device, AppError> {
@@ -315,6 +332,7 @@ pub(super) async fn detail(
     auth: Authed,
     Path(id): Path<Uuid>,
     Lang(locale): Lang,
+    Query(n): Query<NoticeQuery>,
 ) -> Result<Response, AppError> {
     let t = i18n::ui(locale);
     let d = owned(&state, &auth, id).await?;
@@ -327,6 +345,7 @@ pub(super) async fn detail(
             csrf: &auth.session.csrf_token,
             d: DeviceView::new(t, &state.config.ui.time_zone, d, now_ms()),
             idempotency_key: Uuid::now_v7().to_string(),
+            disconnect_soon: n.disconnect_soon(),
         },
         locale,
     )
@@ -405,14 +424,16 @@ pub(super) async fn revoke(
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let since = now_ms();
     let changed = devices::revoke(&mut tx, &state.config, &auth.user, id, "user", auth.ip.clone())
         .await
         .map_err(device_error)?;
+    let held = changed && hold_own_tunnel(&state, &mut tx, auth.ip.as_deref(), since).await?;
     tx.commit().await?;
     if changed {
         state.dae.wake();
     }
-    Ok(see_other("/devices"))
+    Ok(see_other(&with_notice("/devices", held)))
 }
 
 pub(super) async fn revoke_all(
@@ -423,14 +444,16 @@ pub(super) async fn revoke_all(
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let since = now_ms();
     let ids = devices::revoke_all(&mut tx, &state.config, &auth.user, auth.ip.clone())
         .await
         .map_err(device_error)?;
+    let held = !ids.is_empty() && hold_own_tunnel(&state, &mut tx, auth.ip.as_deref(), since).await?;
     tx.commit().await?;
     if !ids.is_empty() {
         state.dae.wake();
     }
-    Ok(see_other("/devices"))
+    Ok(see_other(&with_notice("/devices", held)))
 }
 
 #[derive(Deserialize)]
@@ -553,14 +576,16 @@ pub(super) async fn revoke_approval(
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let since = now_ms();
     let ended = approvals::revoke(&mut tx, &context(&state, &auth), id)
         .await
         .map_err(approval_error)?;
+    let held = ended > 0 && hold_own_tunnel(&state, &mut tx, auth.ip.as_deref(), since).await?;
     tx.commit().await?;
     if ended > 0 {
         state.dae.wake();
     }
-    Ok(see_other(&f.back(id)))
+    Ok(see_other(&with_notice(&f.back(id), held)))
 }
 
 /// What the pickup page shows for the device's OS (design §7).

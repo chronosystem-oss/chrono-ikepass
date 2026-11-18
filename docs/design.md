@@ -247,6 +247,7 @@ sequenceDiagram
 - 実装 (M3): 送る先は accounting で開いているセッション (sessions) ごと。Acct-Session-Id はそのセッションの値・送り先と秘密はセッションの NAS (`[[nas]]` の `dae_address` と `dae_secret_env`)
 - 失効・承認の取り消し・更新の旧端末の失効・スケジューラは 状態の変更と同じトランザクションで `dae_requests` に積み コミット後に送信の担当 (worker) を起こす。HTTP の応答は送信を待たない。再起動で終わっていない行は送り直す
 - 再送は同じバイト列 (同じ Identifier と Authenticator)。最後の再送の後 4 秒待って打ち切る (最長 11 秒)。ACK と Error-Cause 503 (Session-Context-Not-Found) の NAK で終わる。503 はセッションを閉じる (`NAS-Session-Not-Found`)。他の NAK は無応答と同じく再送する
+- 自分のトンネルの中から押した場合: 利用者の承認の取り消し・端末の失効・すべて失効と 管理者の失効・切断で 要求の送信元 (`tls.mode = "proxy"` では信頼するプロキシからの X-Forwarded-For だけを使う解決済みの値) が閉じるセッションの Framed-IP-Address と一致すれば そのセッションの Disconnect-Request だけ `[radius] dae_in_tunnel_delay_secs` (既定 3 秒・0..=30・0 で無効) 遅らせる。303 の応答と次の画面がトンネルを通り終えるため。同じ操作の他のセッションは遅らせない。`dae_requests.next_attempt_at` を先に進めるだけで worker は最も早い期限まで寝て起きる。再起動でも行に残るので期限を守る。画面には「数秒後に VPN を切断します。」(`?notice=disconnect-soon`) を出す。更新とスケジューラは利用者の操作ではないので遅らせない
 - 結果は監査 `dae.send` とメトリクス `ikepass_dae_total{result}`。ACK と 503 以外は管理者への通知 (`dae_failed`) を outbox に積む
 - strongSwan 6.0.1 で確認 (M3): Disconnect-ACK の後 IKE_SA が消え Accounting Stop (User-Request) が届く。応答に Message-Authenticator は付かない (付いていれば検証する)
 
@@ -812,7 +813,7 @@ erDiagram
   }
 ```
 
-他に `audit_log` (id, ts, actor_type, actor_id, action, target, result, ip, details, prev_hash, hash)、`outbox` (通知の再送キュー。channel・event・recipient・locale・payload・attempts・next_attempt_at・last_error・sent_at・dead_at)、`idempotency_keys`、`admin_tokens` (name・token_sha256・scopes・expires_at・last_used_at・revoked_at)、`dae_requests` (DAE の送信キュー。session_id・device_id・nas_id・user_name・acct_session_id・reason・attempts・done_at・result・error_cause。M3)、`audit_export` (JSON Lines の出力済みの seq。M5)。
+他に `audit_log` (id, ts, actor_type, actor_id, action, target, result, ip, details, prev_hash, hash)、`outbox` (通知の再送キュー。channel・event・recipient・locale・payload・attempts・next_attempt_at・last_error・sent_at・dead_at)、`idempotency_keys`、`admin_tokens` (name・token_sha256・scopes・expires_at・last_used_at・revoked_at)、`dae_requests` (DAE の送信キュー。session_id・device_id・nas_id・user_name・acct_session_id・reason・next_attempt_at (これより前は送らない)・attempts・done_at・result・error_cause。M3)、`audit_export` (JSON Lines の出力済みの seq。M5)。
 
 M5 で足した列: `users.locale` (最後にログインしたときの画面の言語。通知の言語)・`devices.remind14_at` / `remind3_at` (期限の案内を送った時刻)・`outbox.locale`。
 
@@ -945,6 +946,7 @@ default_class = ""
 [radius]
 token_env = "IKEPASS_RADIUS_TOKEN"
 acct_interim_secs = 300        # Access-Accept の Acct-Interim-Interval
+dae_in_tunnel_delay_secs = 3   # 自分のトンネルを切る操作の DAE を遅らせる秒数 (0..=30・0 = 遅らせない・§2.8)
 
 [[nas]]                        # 1 つ以上必須 (S-3)
 name = "gw1"

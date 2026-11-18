@@ -377,6 +377,193 @@ async fn device_revoke_and_revoke_all_queue_dae() {
     assert_eq!(revoke[1]["dae_queued"], 1);
 }
 
+/// (acct_session_id, next_attempt_at - created_at) of the unfinished requests.
+async fn dae_holds(pool: &SqlitePool) -> Vec<(String, i64)> {
+    sqlx::query_as(
+        "SELECT acct_session_id, next_attempt_at - created_at FROM dae_requests WHERE done_at IS NULL \
+         ORDER BY acct_session_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn finish_dae(pool: &SqlitePool) {
+    sqlx::query("UPDATE dae_requests SET done_at = ?1, result = 'ack' WHERE done_at IS NULL")
+        .bind(now_ms())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+const NOTE: &str = "The VPN will be disconnected in a few seconds.";
+
+/// Design §2.8: a request that came through the tunnel it cuts delays that tunnel's
+/// Disconnect-Request by `dae_in_tunnel_delay_secs`; other sessions are cut at once.
+#[tokio::test]
+async fn in_tunnel_requests_delay_their_own_disconnect() {
+    let (idp, mut app) = setup().await;
+    let id = issued(&idp, &mut app).await;
+    let pool = app.state.pool.clone();
+    open_session(&pool, id, "acct-in", 1000).await;
+    let other = open_session(&pool, id, "acct-other", 1000).await;
+    sqlx::query("UPDATE sessions SET framed_ip = '10.64.10.6' WHERE id = ?1")
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let csrf = app.csrf().await;
+    let revoke = format!("/devices/{id}/approval/revoke");
+    let approve = format!("/devices/{id}/approve");
+
+    // From inside the tunnel of acct-in.
+    app.ip = "10.64.10.5:50000".parse().unwrap();
+    let r = app.post(&revoke, &[("csrf", &csrf)]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
+    assert_eq!(r.location(), format!("/devices/{id}?notice=disconnect-soon"));
+    let holds = dae_holds(&pool).await;
+    assert_eq!(holds[0].0, "acct-in");
+    assert!((2900..=3100).contains(&holds[0].1), "{holds:?}");
+    assert_eq!(holds[1], ("acct-other".to_owned(), 0));
+    let page = app.get(&r.location()).await;
+    assert!(page.text().contains(NOTE), "{}", page.text());
+    assert!(!app.get(&format!("/devices/{id}")).await.text().contains(NOTE));
+
+    // From outside: at once, no note.
+    finish_dae(&pool).await;
+    assert_eq!(
+        app.post(&approve, &[("csrf", &csrf)]).await.status,
+        StatusCode::SEE_OTHER
+    );
+    app.ip = "203.0.113.10:50000".parse().unwrap();
+    let r = app.post(&revoke, &[("csrf", &csrf)]).await;
+    assert_eq!(r.location(), format!("/devices/{id}"));
+    assert!(dae_holds(&pool).await.iter().all(|h| h.1 == 0));
+
+    // X-Forwarded-For counts only from a trusted proxy (here 127.0.0.1).
+    for (peer, held) in [("198.51.100.1:443", false), ("127.0.0.1:443", true)] {
+        finish_dae(&pool).await;
+        app.ip = "203.0.113.10:50000".parse().unwrap();
+        assert_eq!(
+            app.post(&approve, &[("csrf", &csrf)]).await.status,
+            StatusCode::SEE_OTHER
+        );
+        app.ip = peer.parse().unwrap();
+        let body = format!(
+            "csrf={}",
+            url::form_urlencoded::byte_serialize(csrf.as_bytes()).collect::<String>()
+        );
+        let req = axum::http::Request::post(revoke.as_str())
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("origin", app.origin.clone().unwrap())
+            .header("x-forwarded-for", "10.64.10.5")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let r = app.send(req).await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{peer}: {}", r.text());
+        assert_eq!(r.location().contains("notice=disconnect-soon"), held, "{peer}");
+        let holds = dae_holds(&pool).await;
+        assert_eq!(holds[0].1 > 0, held, "{peer}: {holds:?}");
+        assert_eq!(holds[1].1, 0);
+    }
+
+    // Device revoke and revoke-all from inside the tunnel.
+    finish_dae(&pool).await;
+    app.ip = "10.64.10.5:50000".parse().unwrap();
+    let r = app
+        .post(&format!("/devices/{id}/revoke"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(r.location(), "/devices?notice=disconnect-soon");
+    assert!(app.get(&r.location()).await.text().contains(NOTE));
+    let holds = dae_holds(&pool).await;
+    assert!(holds[0].1 > 0 && holds[1].1 == 0, "{holds:?}");
+
+    let r = app.issue("laptop", "macos").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let second = latest_device(&pool).await;
+    open_session(&pool, second, "acct-2", 1000).await;
+    finish_dae(&pool).await;
+    let r = app.post("/devices/revoke-all", &[("csrf", &csrf)]).await;
+    assert_eq!(r.location(), "/devices?notice=disconnect-soon");
+    assert!(dae_holds(&pool).await[0].1 > 0);
+}
+
+#[tokio::test]
+async fn in_tunnel_delay_zero_disconnects_at_once() {
+    let idp = MockIdp::start().await;
+    let opts = Options {
+        // [policy] is followed by its own tables; a new table here is [radius].
+        extra_policy: "\n[radius]\ndae_in_tunnel_delay_secs = 0\n".into(),
+        ..Options::default()
+    };
+    let mut app = App::start(&idp, opts).await;
+    let id = issued(&idp, &mut app).await;
+    let pool = app.state.pool.clone();
+    open_session(&pool, id, "acct-in", 1000).await;
+    let csrf = app.csrf().await;
+    app.ip = "10.64.10.5:50000".parse().unwrap();
+    let r = app
+        .post(&format!("/devices/{id}/approval/revoke"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(r.location(), format!("/devices/{id}"));
+    assert_eq!(dae_holds(&pool).await, [("acct-in".to_owned(), 0)]);
+}
+
+/// A held request is not sent early, survives a restart (a fresh worker reads the row) and
+/// is sent when due without anything waking the worker.
+#[tokio::test]
+async fn held_requests_wait_and_survive_a_restart() {
+    let idp = MockIdp::start().await;
+    let app = App::start(&idp, Options::default()).await;
+    let pool = app.state.pool.clone();
+    let cfg = app.state.config.clone();
+    let d = seeder(&app).ready("hugo", "h0h0", "hugo-secret").await;
+    open_session(&pool, d.device_id, "acct-h", 1000).await;
+    let since = now_ms();
+    let mut tx = pool.begin().await.unwrap();
+    dae::enqueue_device(&mut tx, d.device_id, dae::Cause::ApprovalRevoked)
+        .await
+        .unwrap();
+    // Another address, a missing one and a zero delay hold nothing.
+    for (ip, ms) in [(Some("10.64.10.9"), 700), (None, 700), (Some("10.64.10.5"), 0)] {
+        assert_eq!(
+            dae::hold_in_tunnel(&mut tx, ip, since, Duration::from_millis(ms))
+                .await
+                .unwrap(),
+            0
+        );
+    }
+    assert_eq!(
+        dae::hold_in_tunnel(&mut tx, Some("10.64.10.5"), since, Duration::from_millis(700))
+            .await
+            .unwrap(),
+        1
+    );
+    tx.commit().await.unwrap();
+
+    let (addr, nas) = fake_nas(|req| {
+        packet::build_reply(req, packet::DISCONNECT_ACK, None, false, DAE_SECRET.as_bytes()).ok()
+    })
+    .await;
+    assert_eq!(dae::process_due(&dae_for(addr), &pool, &cfg).await.unwrap(), 0);
+    let wait = dae::next_pass_in(&pool).await.unwrap();
+    assert!(
+        wait > Duration::from_millis(300) && wait <= Duration::from_millis(700),
+        "{wait:?}"
+    );
+
+    // "Restart": a new Dae and worker, never woken.
+    let started = std::time::Instant::now();
+    let worker = tokio::spawn(dae::run_worker(dae_for(addr), pool.clone(), cfg.clone()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(dae_rows(&pool).await[0].2, None, "not before next_attempt_at");
+    let seen = nas.await.unwrap();
+    assert_eq!(seen.len(), 1);
+    worker.abort();
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    assert_eq!(dae_rows(&pool).await[0].2.as_deref(), Some("ack"));
+}
+
 /// A NAS on a local UDP port that answers each request with what `answer` returns.
 async fn fake_nas(
     answer: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static,

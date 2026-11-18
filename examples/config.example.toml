@@ -95,6 +95,7 @@ class = "vg:contractor"
 token_env = "IKEPASS_RADIUS_TOKEN"   # >= 32 characters
 username = "freeradius"
 acct_interim_secs = 300              # Acct-Interim-Interval on Access-Accept (60..=3600)
+dae_in_tunnel_delay_secs = 3         # delay the Disconnect-Request of the tunnel the click came through (0..=30, 0 = off)
 
 # Required: at least one NAS. Requests must come from a listed NAS (NAS-Identifier, and
 # NAS-IP-Address when set); Disconnect-Requests (RFC 5176) go to its dae_address.

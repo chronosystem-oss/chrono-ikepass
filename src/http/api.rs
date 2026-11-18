@@ -141,12 +141,16 @@ pub(super) async fn revoke(
     auth.require(admin::SCOPE_DEVICES_REVOKE)?;
     let by = auth.by();
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let since = crate::storage::now_ms();
     let changed = admin::revoke(&mut tx, &state.config, &by, id)
         .await
         .map_err(|e| match e {
             AdminError::NotFound => AppError::new(Code::DeviceNotFound),
             other => AppError::internal(other),
         })?;
+    if changed {
+        super::hold_own_tunnel(&state, &mut tx, auth.ip.as_deref(), since).await?;
+    }
     tx.commit().await?;
     if changed {
         admin::count("device_revoke", &by);

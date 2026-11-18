@@ -551,6 +551,21 @@ fn radius_m2_settings() {
 }
 
 #[test]
+fn dae_in_tunnel_delay() {
+    let f = Fixture::new();
+    let s = f.load(&f.base()).unwrap();
+    assert_eq!(s.config.radius.dae_in_tunnel_delay_secs, 3);
+    let off = format!("{}\n[radius]\ndae_in_tunnel_delay_secs = 0\n", f.base());
+    assert_eq!(f.load(&off).unwrap().config.radius.dae_in_tunnel_delay_secs, 0);
+    let bad = format!("{}\n[radius]\ndae_in_tunnel_delay_secs = 31\n", f.base());
+    assert!(
+        has(&f.errors(&bad), "radius.dae_in_tunnel_delay_secs = 31"),
+        "{:?}",
+        f.errors(&bad)
+    );
+}
+
+#[test]
 fn vpn_m4_settings() {
     let f = Fixture::new();
     let s = f.load(&f.base()).unwrap();

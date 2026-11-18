@@ -362,6 +362,11 @@ fn radius(c: &RadiusConfig, r: &mut Report) {
         r.error("radius.username must be non-empty and must not contain ':'");
     }
     r.range("radius.acct_interim_secs", c.acct_interim_secs, 60..=3600);
+    r.range(
+        "radius.dae_in_tunnel_delay_secs",
+        c.dae_in_tunnel_delay_secs,
+        0..=30,
+    );
 }
 
 fn nas(list: &[NasConfig], r: &mut Report) {

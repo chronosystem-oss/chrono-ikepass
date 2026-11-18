@@ -28,6 +28,7 @@ col-expires = Credential expires
 col-approval = Approved until
 details = Details
 limit-reached = You have reached the device limit. Revoke a device to add another.
+disconnect-soon = The VPN will be disconnected in a few seconds.
 no-class = Your account is not in a group that may use the VPN. Ask your administrator.
 rename = Rename
 revoke = Revoke

@@ -467,6 +467,98 @@ fn json_of(r: &Resp) -> Value {
     serde_json::from_slice(&r.body).unwrap_or_else(|_| panic!("not JSON: {}", r.text()))
 }
 
+/// Design §2.8: an admin connected through the VPN delays only their own tunnel's cut.
+#[tokio::test]
+async fn admin_actions_from_inside_the_tunnel_delay_its_disconnect() {
+    let idp = MockIdp::start().await;
+    let mut adm = App::start(&idp, Options::default()).await;
+    let pool = adm.state.pool.clone();
+    let s = seeder(&adm);
+    let mine = s.ready("carl", "c0c0", "carl-secret").await;
+    let theirs = s.ready("bob", "b0b0", "bob-secret").await;
+    let session = |device: Uuid, ip: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO sessions (id, device_id, nas_id, acct_session_id, framed_ip, started_at) \
+                 VALUES (?1, ?2, 'gw1', ?3, ?4, ?5)",
+            )
+            .bind(id)
+            .bind(device)
+            .bind(id.to_string())
+            .bind(ip)
+            .bind(now_ms())
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let own = session(mine.device_id, "10.64.10.7").await;
+    let other = session(theirs.device_id, "10.64.10.8").await;
+    admin_login(&idp, &mut adm).await;
+    let csrf = adm.get("/admin/devices").await.input("csrf");
+    adm.ip = "10.64.10.7:50000".parse().unwrap();
+    let held = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            let d: i64 = sqlx::query_scalar(
+                "SELECT next_attempt_at - created_at FROM dae_requests WHERE session_id = ?1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            d
+        }
+    };
+
+    let r = adm
+        .post(&format!("/admin/sessions/{other}/disconnect"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(r.location(), "/admin/sessions");
+    assert_eq!(held(other).await, 0);
+
+    let r = adm
+        .post(&format!("/admin/sessions/{own}/disconnect"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(r.location(), "/admin/sessions?notice=disconnect-soon");
+    assert!((2900..=3100).contains(&held(own).await));
+    let page = adm
+        .send(
+            Request::get(r.location().as_str())
+                .header(header::ACCEPT_LANGUAGE, "ja")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert!(
+        page.text().contains("数秒後に VPN を切断します。"),
+        "{}",
+        page.text()
+    );
+
+    sqlx::query("UPDATE dae_requests SET done_at = ?1, result = 'ack'")
+        .bind(now_ms())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let r = adm
+        .post(
+            &format!("/admin/devices/{}/revoke", mine.device_id),
+            &[("csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(r.location(), "/admin/devices?notice=disconnect-soon");
+    assert!(
+        adm.get(&r.location())
+            .await
+            .text()
+            .contains("disconnected in a few seconds")
+    );
+}
+
 #[tokio::test]
 async fn admin_api_tokens_scopes_and_idempotent_revoke() {
     let idp = MockIdp::start().await;

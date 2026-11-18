@@ -8,6 +8,7 @@
 {% if has_class && !at_limit %}<a class="btn btn-primary" href="/devices/new">{{ t.get("new-device") }}</a>{% endif %}
 </div>
 </div>
+{% if disconnect_soon %}<p class="alert alert-warning" role="status">{{ t.get("disconnect-soon") }}</p>{% endif %}
 {% if !has_class %}
 <p class="alert alert-warning">{{ t.get("no-class") }}</p>
 {% else if at_limit %}

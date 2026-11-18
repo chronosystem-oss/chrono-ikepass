@@ -334,6 +334,9 @@ pub struct RadiusConfig {
     pub username: String,
     /// `Acct-Interim-Interval` returned on Access-Accept (seconds).
     pub acct_interim_secs: u32,
+    /// Delay of the Disconnect-Request for a session whose Framed-IP-Address made the
+    /// request that disconnects it, so the response can still pass the tunnel (0 = none).
+    pub dae_in_tunnel_delay_secs: u32,
 }
 
 impl Default for RadiusConfig {
@@ -342,6 +345,7 @@ impl Default for RadiusConfig {
             token_env: "IKEPASS_RADIUS_TOKEN".into(),
             username: "freeradius".into(),
             acct_interim_secs: 300,
+            dae_in_tunnel_delay_secs: 3,
         }
     }
 }

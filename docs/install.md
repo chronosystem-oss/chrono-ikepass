@@ -155,7 +155,7 @@ Any key can be overridden with `IKEPASS__<SECTION>__<KEY>`, e.g. `IKEPASS__POLIC
 | `[vpn]` | `domain` (the part after `@` in login names), `server_address` and `remote_identifier` (the IKE FQDN, equal to the certificate name), `display_name` |
 | `[policy]` | `approval_hours` (9), `credential_days` (180), `max_devices_per_user` (5), `require_admin_approval` (false), `default_class` |
 | `[[class_map]]` | IdP group → RADIUS Class; first match wins. The Class selects the strongSwan connection and pool |
-| `[radius]` | `token_env` (the shared HTTP Basic password for FreeRADIUS) |
+| `[radius]` | `token_env` (the shared HTTP Basic password for FreeRADIUS); `dae_in_tunnel_delay_secs` (default 3) delays the disconnect of the tunnel a revoke was clicked through, so the page still loads |
 | `[[nas]]` | At least one: `nas_identifier` (= strongSwan `nas_identifier`), `dae_address`, `dae_secret_env` |
 | `[notify]` | Who gets which email (`notify_user_on`, `notify_admin_on`, `admin_emails`), `[notify.smtp]`, `[[notify.webhook]]` |
 | `[session]` | Browser sign-in lifetime: 8 h absolute, 1 h idle; admin sessions 1 h absolute |

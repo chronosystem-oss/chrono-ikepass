@@ -14,10 +14,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::AppState;
 use super::error::{AppError, Code};
 use super::i18n::{self, Lang, Ui};
 use super::session::{self, Authed};
+use super::{AppState, NOTICE_DISCONNECT_SOON, hold_own_tunnel, with_notice};
 use crate::admin::{self, AdminError, By, DeviceFilter};
 use crate::audit::{self, Filter};
 use crate::config::{Config, Locale};
@@ -92,6 +92,8 @@ pub(super) struct DevicesQuery {
     status: String,
     #[serde(default)]
     page: u32,
+    #[serde(default)]
+    notice: String,
 }
 
 pub(super) struct DeviceView {
@@ -129,6 +131,7 @@ struct DevicesPage<'a> {
     pending: usize,
     pending_note: String,
     next_page: Option<String>,
+    disconnect_soon: bool,
 }
 
 const STATUSES: [&str; 4] = ["pending_admin", "active", "revoked", "expired"];
@@ -216,6 +219,7 @@ pub(super) async fn devices(
             }),
             q: search,
             devices: views,
+            disconnect_soon: q.notice == NOTICE_DISCONNECT_SOON,
         },
         locale,
     )
@@ -243,12 +247,14 @@ async fn device_action(
     )?;
     let by = admin.by();
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let since = crate::storage::now_ms();
     let changed = match action {
         "device_allow" => admin::allow(&mut tx, &state.config, &by, id).await,
         "device_reject" => admin::reject(&mut tx, &state.config, &by, id).await,
         _ => admin::revoke(&mut tx, &state.config, &by, id).await,
     }
     .map_err(admin_error)?;
+    let held = changed && hold_own_tunnel(state, &mut tx, admin.0.ip.as_deref(), since).await?;
     tx.commit().await?;
     if changed {
         admin::count(action, &by);
@@ -256,7 +262,7 @@ async fn device_action(
         state.notifier.wake();
         tracing::info!(device = %id, admin = %admin.0.user.id, action, "admin action");
     }
-    Ok(Redirect::to("/admin/devices").into_response())
+    Ok(Redirect::to(&with_notice("/admin/devices", held)).into_response())
 }
 
 pub(super) async fn allow(
@@ -315,12 +321,15 @@ struct SessionsPage<'a> {
     section: &'static str,
     q: String,
     sessions: Vec<SessionView>,
+    disconnect_soon: bool,
 }
 
 #[derive(Deserialize, Default)]
 pub(super) struct SearchQuery {
     #[serde(default)]
     q: String,
+    #[serde(default)]
+    notice: String,
 }
 
 pub(super) async fn sessions(
@@ -360,6 +369,7 @@ pub(super) async fn sessions(
             section: "sessions",
             q: search,
             sessions,
+            disconnect_soon: q.notice == NOTICE_DISCONNECT_SOON,
         },
         locale,
     )
@@ -380,13 +390,15 @@ pub(super) async fn disconnect(
     )?;
     let by = admin.by();
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let since = crate::storage::now_ms();
     let queued = admin::disconnect(&mut tx, &by, id).await.map_err(admin_error)?;
+    let held = queued > 0 && hold_own_tunnel(&state, &mut tx, admin.0.ip.as_deref(), since).await?;
     tx.commit().await?;
     admin::count("session_disconnect", &by);
     if queued > 0 {
         state.dae.wake();
     }
-    Ok(Redirect::to("/admin/sessions").into_response())
+    Ok(Redirect::to(&with_notice("/admin/sessions", held)).into_response())
 }
 
 // --- audit ------------------------------------------------------------------------------

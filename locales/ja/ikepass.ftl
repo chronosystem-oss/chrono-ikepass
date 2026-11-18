@@ -28,6 +28,7 @@ col-expires = 資格情報の期限
 col-approval = 承認の終わり
 details = 詳細
 limit-reached = 端末の上限に達しています。追加するには どれかを失効してください。
+disconnect-soon = 数秒後に VPN を切断します。
 no-class = あなたのアカウントは VPN を使えるグループに入っていません。管理者に問い合わせてください。
 rename = 名前を変える
 revoke = 失効
