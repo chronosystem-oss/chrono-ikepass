@@ -173,6 +173,26 @@ fn policy_ranges() {
 }
 
 #[test]
+fn reauth_by_acr_values_needs_a_level() {
+    let f = Fixture::new();
+    let e = f.errors(&format!("{}\n[policy]\nreauth = \"acr_values\"\n", f.base()));
+    assert!(has(&e, "policy.reauth"), "{e:?}");
+    let s = f
+        .load(&format!(
+            "{}\n[policy]\nreauth = \"acr_values\"\nacr_values = [\"mfa-fresh\"]\n",
+            f.base()
+        ))
+        .unwrap();
+    assert_eq!(s.config.policy.reauth, Reauth::AcrValues);
+    assert_eq!(
+        f.load(&f.base()).unwrap().config.policy.reauth,
+        Reauth::PromptLogin
+    );
+    let e = f.errors(&format!("{}\n[policy]\nreauth = \"none\"\n", f.base()));
+    assert!(has(&e, "reauth"), "{e:?}");
+}
+
+#[test]
 fn class_map_rules() {
     let f = Fixture::new();
     let e = f.errors(&format!(

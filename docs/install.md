@@ -292,7 +292,7 @@ ikepass uses these claims:
 | `sub` | - | The user's identity |
 | username | `username_claim` (default `preferred_username`; falls back to `email`) | The login name base: the local part, lowercased, `[a-z0-9._-]`, at most 32 characters. `alice@example.com` → `alice+k7mq@vpn.example.com` |
 | groups | `groups_claim` (default `groups`; dotted paths such as `realm_access.roles` work) | `admin_groups` and `[[class_map]]`. Read from the ID token, else from the userinfo endpoint |
-| `auth_time`, `acr`, `amr` | `issuance_max_age_secs`, `approval_max_age_secs`, `acr_values` | Re-authentication before issuing or approving a device |
+| `auth_time`, `acr`, `amr` | `issuance_max_age_secs`, `approval_max_age_secs`, `acr_values`, `reauth` | Re-authentication before issuing or approving a device |
 | `email`, `email_verified` | `allowed_email_domains`, `allow_unverified_email` | Who may sign in (below). Read from the ID token, else from the userinfo endpoint; both from the same source |
 | any | `required_claims` | Who may sign in (below), e.g. Google `hd` or Entra ID `tid` |
 
@@ -366,6 +366,40 @@ admin_groups = ["vpn-admins"]
 
 For a step-up with Keycloak's step-up authentication flows, map a level to an ACR value
 (Realm settings → ACR to LoA mapping) and set `acr_values = ["<that acr>"]`.
+
+By default issuing and approving send `prompt=login`, so the user goes through the whole sign-in
+again (password and second factor). To ask only for the second factor, let Keycloak's step-up
+decide what to ask and leave `prompt=login` out:
+
+```toml
+[policy]
+reauth = "acr_values"
+acr_values = ["mfa-fresh"]
+```
+
+The browser flow needs two Level of Authentication levels: level 1 is the whole sign-in as it is
+today (Max Age = the SSO session max), level 2 is the second factor again with Max Age 0 (valid
+for this request only), and Realm settings → ACR to LoA mapping maps `mfa-fresh` to 2. A sign-in
+that requests no acr runs level 1 only, so other clients see no change. ikepass then requires
+`acr` = `mfa-fresh` and an `auth_time` from after the request; Keycloak renews `auth_time` when a
+level is asked again. An IdP that ignores `acr_values` (answers from its session) fails one of the
+two, and the user sees "Sign in again" (`E_FRESH_AUTH_REQUIRED`).
+
+Without an SSO session, level 1 runs and then level 2 would ask for the second factor a second
+time. A level-2 sub-flow that runs only when the level-1 sub-flow did not run in this request
+(Condition - sub-flow executed, check result "not executed"), next to one that runs Allow access
+when it did, avoids that:
+
+| Execution | Requirement |
+|---|---|
+| Cookie | Alternative |
+| forms | Alternative |
+| ├ level 1 (Condition - Level of Authentication 1, Max Age 36000) | Conditional |
+| │ ├ Username Password Form | Required |
+| │ └ 2nd factor (Condition, OTP Form) | Conditional |
+| └ level 2 (Condition - Level of Authentication 2, Max Age 0) | Conditional |
+|   ├ 2nd factor (Condition - sub-flow executed: level 1, not executed; OTP Form) | Conditional |
+|   └ done (Condition - sub-flow executed: level 1, executed; Allow access) | Conditional |
 
 ### 5.2 Microsoft Entra ID
 

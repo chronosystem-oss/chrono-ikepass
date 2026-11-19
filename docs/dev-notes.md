@@ -110,6 +110,7 @@ OIDC ログイン・セッション・端末の発行・受け取り・.mobileco
 | 時刻の許容 | 60 秒 (exp・iat・nbf・auth_time) | |
 | 発行時の再認証 | `issuance_max_age_secs = 0` は prompt=login を送り auth_time ≥ 要求時刻 − 60 秒 を確かめる。正の値は max_age を送り auth_time を確かめる。どちらも auth_time の無い ID トークンは拒否 | IdP が prompt を無視して古い SSO を返した場合を見つける |
 | acr | `policy.acr_values` があれば発行の要求に acr_values を付け acr が一覧に入るか確かめる | 設計 §2.4 |
+| acr だけの再認証 | `policy.reauth = "acr_values"` は max_age 0 でも prompt=login を送らず acr_values だけを送る。確かめる中身は prompt=login と同じ (auth_time ≥ 要求時刻 − 60 秒・acr が一覧に入る)。acr_values が空なら config check で誤り | Keycloak の LoA の条件 (Max Age 0) は 2 段目だけをやり直し auth_time を新しくする。SSO のまま返す IdP は auth_time か acr で落ちる |
 | step-up の有効時間 | 10 分 (`web_sessions.fresh_until`) | 再認証の直後だけ発行・更新できる |
 | セッション | DB の行 (`web_sessions`)。cookie はランダム 256 bit で DB には SHA-256 だけ。絶対 8 時間・無操作 1 時間。ログインのたびに新しい ID | threat-model A8 は「セッションは DB」 |
 | cookie | `__Host-ikepass-session` と `__Host-ikepass-flow`。Path=/・Secure・HttpOnly・SameSite=Lax | 設計 §4.3 |

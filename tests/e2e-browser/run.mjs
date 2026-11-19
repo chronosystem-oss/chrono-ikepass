@@ -10,8 +10,8 @@
 // Env: E2E_BASE_URL (ikepass behind nginx), E2E_IDP_ORIGIN, E2E_INTERNAL_URL and
 // E2E_RADIUS_TOKEN (the rlm_rest listener), E2E_DB (the SQLite file, read and aged with the
 // sqlite3 command), E2E_CONFIG ("a": the default config; "b": require_admin_approval,
-// max_devices_per_user = 2, windows_embed_secret = false), E2E_ONLY (comma separated
-// scenario names). One result file per scenario: <out-dir>/<config>-<engine>-<name>.json.
+// max_devices_per_user = 2, windows_embed_secret = false; "c": reauth = "acr_values"),
+// E2E_ONLY (comma separated scenario names). One result file per scenario: <out-dir>/<config>-<engine>-<name>.json.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -697,6 +697,48 @@ async function idpError(page, result) {
   check(Number(rows) >= 1, "no audit row");
 }
 
+// policy.reauth = "acr_values" (config c): "add a device" asks the IdP only for the second
+// factor of its step-up (acr_values, no prompt=login); a wrong code stays at the IdP, the right
+// one issues the device with the stepped-up acr.
+async function stepUp(page, result) {
+  await signInPlain(page, result.user);
+  const [login] = await Promise.all([
+    page.waitForRequest((r) => r.url().startsWith(`${IDP}/`) && r.url().includes("/auth?")),
+    page.click('a[href="/devices/new"]'),
+  ]);
+  const params = new URL(login.url()).searchParams;
+  check(params.get("acr_values") === "mfa-fresh" && !params.has("prompt") && !params.has("max_age"), `step-up request ${login.url()}`);
+  await page.waitForSelector("#otp");
+  check((await page.locator("#password").count()) === 0, "the IdP asked for the password again");
+  await page.fill("#otp", "000000");
+  await page.click("#kc-login");
+  await page.waitForSelector("#error");
+  check(page.url().startsWith(IDP), "a wrong code left the IdP");
+  await page.fill("#otp", "123456");
+  await page.click("#kc-login");
+  await page.waitForURL(`${BASE}/devices/new`);
+  const id = await issue(page, "iPhone", "ios");
+  await expectNotice(page, "issued");
+  const acr = sql(`SELECT acr FROM approvals WHERE device_id = ${hexId(id)}`);
+  check(acr === "mfa-fresh", `approval acr ${acr}`);
+}
+
+// The IdP ignores acr_values and answers from its SSO session: the old auth_time and the plain
+// acr are refused, nothing is issued.
+async function stepUpIgnored(page, result) {
+  page.__user = `noacr-${result.user}`;
+  await signInPlain(page, page.__user);
+  const [resp] = await Promise.all([
+    page.waitForResponse((r) => r.url().startsWith(`${BASE}/oidc/callback`)),
+    page.click('a[href="/devices/new"]'),
+  ]);
+  await page.waitForLoadState();
+  await expectError(page, resp, 401, "E_FRESH_AUTH_REQUIRED");
+  check(devicesOf(page.__user) === 0, "a device was issued");
+  const rows = sql(`SELECT COUNT(*) FROM audit_log WHERE action = 'login' AND result = 'fail' AND details LIKE '%id_token:%'`);
+  check(Number(rows) >= 1, "no audit row");
+}
+
 // The web session ended while a page was open: a POST is 401 and changes nothing; opening a
 // page goes through the sign-in again.
 async function expiredSession(page, result) {
@@ -860,6 +902,8 @@ export const SCENARIOS = [
   ["idp-error", "a", idpError],
   ["expired-session", "a", expiredSession],
   ["device-limit", "b", deviceLimit],
+  ["step-up", "c", stepUp],
+  ["step-up-ignored", "c", stepUpIgnored],
   ["not-found", "a", notFound],
   ["layout", "a", layout],
 ];
@@ -916,8 +960,8 @@ async function run(engine, name, n, steps) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   mkdirSync(outDir, { recursive: true });
   let failed = false;
-  // n numbers the client address: config b continues after config a's range.
-  let n = CONFIG === "a" ? 1 : 101;
+  // n numbers the client address: each config has its own range.
+  let n = { a: 1, b: 101, c: 201 }[CONFIG];
   for (const engine of names) {
     for (const [name, configs, steps] of SCENARIOS) {
       const i = n++;

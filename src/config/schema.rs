@@ -284,6 +284,18 @@ pub struct VpnConfig {
     pub windows_embed_secret: bool,
 }
 
+/// How issuance and approval ask for a sign-in during the request (a max age of 0).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reauth {
+    /// `prompt=login`: the IdP repeats the whole sign-in.
+    #[default]
+    PromptLogin,
+    /// `acr_values` only: the IdP's step-up asks for what the level needs (Keycloak: a
+    /// Level of Authentication condition with Max Age 0). `auth_time` must still be new.
+    AcrValues,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PolicyConfig {
@@ -293,10 +305,12 @@ pub struct PolicyConfig {
     pub max_devices_per_user: u32,
     pub issue_grants_approval: bool,
     pub require_admin_approval: bool,
-    /// 0 = `prompt=login`.
+    /// 0 = a sign-in during this request (see `reauth`).
     pub issuance_max_age_secs: u32,
     pub approval_max_age_secs: u32,
     pub acr_values: Vec<String>,
+    /// How a max age of 0 asks the IdP for a new sign-in.
+    pub reauth: Reauth,
     /// Empty = refuse issuance when no `class_map` rule matches.
     pub default_class: String,
 }
@@ -313,6 +327,7 @@ impl Default for PolicyConfig {
             issuance_max_age_secs: 0,
             approval_max_age_secs: 0,
             acr_values: Vec::new(),
+            reauth: Reauth::default(),
             default_class: String::new(),
         }
     }

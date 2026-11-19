@@ -316,6 +316,9 @@ fn policy(p: &PolicyConfig, r: &mut Report) {
     if p.acr_values.iter().any(|a| a.trim().is_empty()) {
         r.error("policy.acr_values must not contain empty values");
     }
+    if p.reauth == Reauth::AcrValues && p.acr_values.is_empty() {
+        r.error("policy.reauth = \"acr_values\" needs policy.acr_values (the level the IdP asks for again)");
+    }
     if p.issue_grants_approval && !crate::approvals::issuance_covers_approval(p) {
         r.warn(
             "policy.issue_grants_approval has no effect: issuance_max_age_secs is looser than \

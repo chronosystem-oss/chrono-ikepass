@@ -10,8 +10,9 @@
 #   IKEPASS_E2E_SCREENS_ONLY=1 scripts/...    only the screenshots
 #   E2E_ONLY=admin,idor scripts/...           only these scenarios (no stamp)
 #
-# The scenarios (tests/e2e-browser/run.mjs) run under two configs, "a" (the defaults) and "b"
-# (admin approval, two devices per user, no password in the Windows script); report.mjs prints
+# The scenarios (tests/e2e-browser/run.mjs) run under three configs, "a" (the defaults), "b"
+# (admin approval, two devices per user, no password in the Windows script) and "c" (the step-up
+# by acr_values only); report.mjs prints
 # the scenario x engine table. After a full run with both engines and every scenario passing,
 # target/e2e-browser.pass holds scripts/e2e-stamp.sh's hash of the UI files.
 #
@@ -136,10 +137,11 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
 TOML
 }
 # a: the defaults. b: devices wait for an administrator, two per user, no password in the
-# Windows script.
+# Windows script. c: the step-up asks the IdP only for acr_values (no prompt=login).
 make_config "$work/config.toml" "" ""
 make_config "$work/config-b.toml" $'require_admin_approval = true\nmax_devices_per_user = 2' \
     'windows_embed_secret = false'
+make_config "$work/config-c.toml" $'reauth = "acr_values"\nacr_values = ["mfa-fresh"]' ""
 stamp_file="$root/target/e2e-browser.pass"
 # A run of the scenarios replaces the stamp (removed now, written again only if all pass).
 [[ -n "${IKEPASS_E2E_SCREENS_ONLY:-}" ]] || rm -f "$stamp_file"
@@ -215,6 +217,9 @@ if [[ -z "${IKEPASS_E2E_SCREENS_ONLY:-}" ]]; then
     start_ikepass "$work/config-b.toml"
     wait_ready
     run_scenarios b
+    start_ikepass "$work/config-c.toml"
+    wait_ready
+    run_scenarios c
     start_ikepass "$work/config.toml"
     wait_ready
     (cd "$e2e" && node report.mjs "$work/out" "${browsers[@]}") || status=1

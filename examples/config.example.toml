@@ -76,6 +76,8 @@ require_admin_approval = false
 issuance_max_age_secs = 0        # 0 = prompt=login
 approval_max_age_secs = 0        # 0 = prompt=login before POST /devices/{id}/approve
 acr_values = []                  # e.g. ["phr"]; IdP dependent
+reauth = "prompt_login"          # how a max age of 0 asks again: "prompt_login" (the whole sign-in)
+                                 # or "acr_values" (only the IdP's step-up for acr_values; needs acr_values)
 default_class = ""               # empty = refuse issuance when no class_map rule matches
 
 # First matching rule wins.

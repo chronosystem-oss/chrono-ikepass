@@ -48,6 +48,13 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- `[policy] reauth = "acr_values"`: issuing and approving ask the IdP only for `acr_values`
+  (no `prompt=login`), so an IdP step-up such as a Keycloak Level of Authentication condition
+  with Max Age 0 asks for the second factor alone instead of the whole sign-in. The ID token must
+  still carry one of `acr_values` and an `auth_time` from after the request. The default
+  (`prompt_login`) is unchanged; `config check` refuses `acr_values` mode without `acr_values`
+  (docs/install.md 5.1)
+
 - `ikepass admin device issue --user <name> --groups g1,g2 --os <os> [--email] [--label]
   [--approve-hours N]` issues a device on the host as the web flow does (class from
   `class_map`, `max_devices_per_user`, sealed NT hash, notifications) and prints the login name,

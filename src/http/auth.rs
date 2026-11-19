@@ -14,6 +14,7 @@ use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
 use super::session::{self, Authed, FLOW_COOKIE, PURPOSE_APPROVE, PURPOSE_ISSUE, SESSION_COOKIE};
 use crate::audit::{self, Actor, Entry};
+use crate::config::Reauth;
 use crate::oidc::{self, AuthRequest, Expect, OidcError};
 use crate::storage::now_ms;
 use crate::users::{self, Profile, UserError};
@@ -69,8 +70,8 @@ pub(super) async fn login(
             }
         });
     let policy = &state.config.policy;
-    // Issuance and approval re-authenticate: prompt=login, or max_age when configured
-    // (design §2.4, §2.5).
+    // Issuance and approval re-authenticate: prompt=login (or only acr_values, policy.reauth),
+    // or max_age when configured (design §2.4, §2.5).
     let step_up_max_age = match purpose {
         PURPOSE_ISSUE => Some(policy.issuance_max_age_secs),
         PURPOSE_APPROVE => Some(policy.approval_max_age_secs),
@@ -79,7 +80,8 @@ pub(super) async fn login(
     let (prompt_login, max_age, acr_values) = match step_up_max_age {
         Some(secs) => {
             let max_age = (secs > 0).then_some(secs);
-            (max_age.is_none(), max_age, policy.acr_values.clone())
+            let prompt = max_age.is_none() && policy.reauth == Reauth::PromptLogin;
+            (prompt, max_age, policy.acr_values.clone())
         }
         None => (false, None, Vec::new()),
     };
@@ -277,7 +279,12 @@ pub(super) async fn callback(
         nonce: &flow.nonce,
         now_secs,
         max_age_secs: flow.max_age_secs,
-        reauth_since_secs: flow.prompt_login.then_some(flow.created_at / 1000),
+        // A step-up without max_age must sign in after the request, whether it sent prompt=login
+        // or only acr_values: an IdP that answers from its SSO session keeps the old auth_time.
+        reauth_since_secs: (flow.prompt_login
+            || (matches!(flow.purpose.as_str(), PURPOSE_ISSUE | PURPOSE_APPROVE)
+                && flow.max_age_secs.is_none()))
+        .then_some(flow.created_at / 1000),
         acr_values: &acr_values,
     };
     let claims = match oidc

@@ -957,6 +957,7 @@ require_admin_approval = false
 issuance_max_age_secs = 0      # 0 = prompt=login
 approval_max_age_secs = 0
 acr_values = []                # 例 ["phr"] / IdP 依存
+reauth = "prompt_login"        # "acr_values" = prompt=login を送らず acr_values だけで IdP の step-up に任せる
 default_class = ""
 
 [radius]

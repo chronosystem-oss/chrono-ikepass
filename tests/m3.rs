@@ -313,6 +313,89 @@ async fn approval_policy_max_age_and_acr() {
     assert_eq!(html_code(&r), "E_FRESH_AUTH_REQUIRED");
 }
 
+/// `reauth = "acr_values"`: the step-up asks only for the level (no prompt=login), and the ID
+/// token must carry that level and an auth_time from after the request.
+#[tokio::test]
+async fn approval_step_up_by_acr_values() {
+    let idp = MockIdp::start().await;
+    let mut app = App::start(
+        &idp,
+        Options {
+            extra_policy: "reauth = \"acr_values\"\nacr_values = [\"mfa-fresh\"]".into(),
+            ..Options::default()
+        },
+    )
+    .await;
+    // Issuance uses the same step-up.
+    let r = app
+        .login_with(&idp, "/login?purpose=issue", "alice", |c, _| {
+            c["acr"] = json!("mfa-fresh")
+        })
+        .await;
+    assert_eq!(r.location(), "/devices/new", "{}", r.text());
+    let r = app.issue("phone", "ios").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
+    let pool = app.state.pool.clone();
+    let id = latest_device(&pool).await;
+    let before = approvals(&pool, id).await.len();
+    assert_eq!(before, 1, "the issuance step-up meets the approval policy");
+    let mut b = app.new_browser();
+    b.login(&idp, "alice").await;
+    let link = format!("/login?purpose=approve&next=/devices/{id}");
+
+    let loc = b.get(&link).await.location();
+    assert!(
+        loc.contains("acr_values=mfa-fresh") && !loc.contains("prompt=") && !loc.contains("max_age"),
+        "{loc}"
+    );
+    // The IdP ignored acr_values and answered from its SSO session.
+    let cb = idp.authorize(&loc, "alice", |c, _| {
+        c["acr"] = json!("mfa");
+        c["auth_time"] = json!(now_secs() - 3600);
+    });
+    assert_eq!(html_code(&b.get(&cb).await), "E_FRESH_AUTH_REQUIRED");
+    // The right level, but the old sign-in (an IdP that keeps auth_time on a step-up).
+    let loc = b.get(&link).await.location();
+    let cb = idp.authorize(&loc, "alice", |c, _| {
+        c["acr"] = json!("mfa-fresh");
+        c["auth_time"] = json!(now_secs() - 3600);
+    });
+    assert_eq!(html_code(&b.get(&cb).await), "E_FRESH_AUTH_REQUIRED");
+    // A new sign-in without the level (acr_values removed from the URL on the way).
+    let loc = b.get(&link).await.location();
+    let cb = idp.authorize(&loc, "alice", |c, _| c["acr"] = json!("mfa"));
+    assert_eq!(html_code(&b.get(&cb).await), "E_FRESH_AUTH_REQUIRED");
+    let loc = b.get(&link).await.location();
+    let cb = idp.authorize(&loc, "alice", |c, _| {
+        c.as_object_mut().unwrap().remove("acr");
+    });
+    assert_eq!(html_code(&b.get(&cb).await), "E_FRESH_AUTH_REQUIRED");
+    assert_eq!(approvals(&pool, id).await.len(), before, "nothing approved");
+
+    // The step-up: the level and a new auth_time.
+    let loc = b.get(&link).await.location();
+    let cb = idp.authorize(&loc, "alice", |c, _| c["acr"] = json!("mfa-fresh"));
+    let r = b.get(&cb).await;
+    assert_eq!(r.location(), format!("/devices/{id}"));
+    let csrf = b.csrf().await;
+    let r = b
+        .post(&format!("/devices/{id}/approve"), &[("csrf", &csrf)])
+        .await;
+    assert!(r.status.is_redirection(), "{} {}", r.status, r.text());
+    assert_eq!(approvals(&pool, id).await.len(), before + 1);
+    let acr: Option<String> =
+        sqlx::query_scalar("SELECT acr FROM approvals WHERE device_id = ?1 ORDER BY created_at DESC LIMIT 1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(acr.as_deref(), Some("mfa-fresh"));
+
+    // A plain sign-in sends neither prompt nor acr_values.
+    let loc = app.new_browser().get("/login").await.location();
+    assert!(!loc.contains("prompt=") && !loc.contains("acr_values"), "{loc}");
+}
+
 #[tokio::test]
 async fn issuance_grants_an_approval_only_under_an_equally_strict_policy() {
     let idp = MockIdp::start().await;

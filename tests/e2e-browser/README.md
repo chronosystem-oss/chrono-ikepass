@@ -29,11 +29,14 @@ scenario runs in a fresh browser in Japanese and checks what the page shows (err
 | idp-error | a | the IdP answers `error=access_denied`: 401 `E_AUTH_REQUIRED`, audited |
 | expired-session | a | a POST after the session ended: 401, nothing changed; a page goes through the sign-in |
 | device-limit | b | at two devices: 409 `E_DEVICE_LIMIT` |
+| step-up | c | "add a device" with `reauth = "acr_values"`: the request has `acr_values` and no `prompt`, the IdP asks only for the second factor, a wrong code stays there, the device is issued with `acr` = `mfa-fresh` |
+| step-up-ignored | c | the IdP ignores `acr_values` and answers from its session: 401 `E_FRESH_AUTH_REQUIRED`, nothing issued, audited |
 | not-found | a | an unknown path: 404 `E_NOT_FOUND`; an unknown device: 404 `E_DEVICE_NOT_FOUND` |
 | layout | a | at 1400 px every signed-in page has the admin pages' column (same x and width as the top bar), the device cards sit side by side, the audit log is cards with no squeezed fact, a bounded height and full-width JSON; at 390 px one column, no sideways scroll, folded filters; filters and the CSV link work at both |
 
 Config a is the defaults; config b adds `require_admin_approval`, `max_devices_per_user = 2` and
-`windows_embed_secret = false`. Each scenario plays its own client address: it sends
+`windows_embed_secret = false`; config c sets `reauth = "acr_values"` with
+`acr_values = ["mfa-fresh"]`, which the test IdP treats like a Keycloak step-up level. Each scenario plays its own client address: it sends
 `X-E2E-Client`, which the test nginx passes on as `X-Forwarded-For` (not part of the install.md
 configuration), so the per-IP rate limits of one scenario do not reach another. The test IdP
 picks groups and answers by the user name (see the head of `idp.mjs`).

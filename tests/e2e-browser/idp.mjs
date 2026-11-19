@@ -2,6 +2,9 @@
 // the authorization endpoint shows a login form on its own origin, the form posts back to the
 // provider, and the provider answers 302 to the client's redirect_uri with code, state,
 // session_state and iss. An SSO cookie skips the form unless prompt=login or max_age forces it.
+// acr_values=mfa-fresh is a step-up like a Keycloak Level of Authentication condition with Max
+// Age 0: with an SSO session only the second factor (code 123456) is asked; without one the
+// password form is enough here. The token carries acr "mfa", or "mfa-fresh" after a step-up.
 //
 //   node idp.mjs <port> <issuer> <cert.pem> <key.pem>
 //
@@ -10,6 +13,7 @@
 //   user-*     groups ["vpn-users"] (not an administrator)
 //   nogroup-*  no groups
 //   deny-*     the provider answers error=access_denied instead of a code
+//   noacr-*    the provider ignores acr_values and answers from its SSO session
 // A name with "@" is also the email address (any domain); others get @IDP_EMAIL_DOMAIN.
 import { createServer } from "node:https";
 import { readFileSync } from "node:fs";
@@ -30,6 +34,10 @@ const pending = new Map(); // login form id -> authorization request
 const codes = new Map(); // code -> { req, user, authTime }
 const sso = new Map(); // SSO cookie -> { user, authTime }
 const tokens = new Map(); // access token -> user
+
+const STEP_UP_ACR = "mfa-fresh";
+const SECOND_FACTOR = "123456";
+const stepUp = (q) => (q.acr_values ?? "").split(" ").includes(STEP_UP_ACR);
 
 const b64u = (b) => Buffer.from(b).toString("base64url");
 const now = () => Math.floor(Date.now() / 1000);
@@ -69,9 +77,9 @@ const emailOf = (user) => (user.includes("@") ? user : `${user}@${EMAIL_DOMAIN}`
 const nameOf = (user) => user.split("@")[0];
 
 // Keycloak answers 302 (not 303) to the client's redirect_uri.
-function redirectWithCode(res, req, user, authTime, extraHeaders = {}) {
+function redirectWithCode(res, req, user, authTime, extraHeaders = {}, acr = "mfa") {
   const code = b64u(randomBytes(24));
-  codes.set(code, { req, user, authTime });
+  codes.set(code, { req, user, authTime, acr });
   const u = new URL(req.redirect_uri);
   u.searchParams.set("state", req.state);
   u.searchParams.set("session_state", b64u(randomBytes(8)));
@@ -91,6 +99,20 @@ function loginForm(res, id, error) {
 <form id="kc-form-login" method="post" action="${base}/login-actions/authenticate?id=${esc(id)}">
 <input id="username" name="username" autocomplete="username">
 <input id="password" name="password" type="password" autocomplete="current-password">
+<input id="kc-login" type="submit" value="Sign In">
+</form></body></html>`,
+  );
+}
+
+function secondFactorForm(res, id, error) {
+  send(
+    res,
+    200,
+    "text/html; charset=utf-8",
+    `<!doctype html><html><head><meta charset="utf-8"><title>Second factor</title></head><body>
+<h1>One-time code</h1>${error ? `<p id="error">${esc(error)}</p>` : ""}
+<form id="kc-otp-login-form" method="post" action="${base}/login-actions/authenticate?id=${esc(id)}">
+<input id="otp" name="otp" autocomplete="one-time-code">
 <input id="kc-login" type="submit" value="Sign In">
 </form></body></html>`,
   );
@@ -119,10 +141,15 @@ async function handle(req, res) {
     if (q.client_id !== CLIENT_ID || q.response_type !== "code" || !q.redirect_uri || !q.state) {
       return send(res, 400, "text/plain", "invalid authorization request");
     }
-    const s = sso.get(cookies(req).E2E_IDENTITY);
+    const cookie = cookies(req).E2E_IDENTITY;
+    const s = sso.get(cookie);
     const forced = q.prompt === "login" || (q.max_age !== undefined && s && now() - s.authTime > Number(q.max_age));
-    if (s && !forced) return redirectWithCode(res, q, s.user, s.authTime);
     const id = b64u(randomBytes(16));
+    if (s && !forced && stepUp(q) && !s.user.startsWith("noacr-")) {
+      pending.set(id, { ...q, stepUpOf: cookie });
+      return secondFactorForm(res, id);
+    }
+    if (s && !forced) return redirectWithCode(res, q, s.user, s.authTime);
     pending.set(id, q);
     return loginForm(res, id);
   }
@@ -131,6 +158,14 @@ async function handle(req, res) {
     const q = pending.get(id);
     const f = await body(req);
     if (!q) return send(res, 400, "text/plain", "login form expired");
+    if (q.stepUpOf) {
+      const s = sso.get(q.stepUpOf);
+      if (!s) return send(res, 400, "text/plain", "session expired");
+      if (f.get("otp") !== SECOND_FACTOR) return secondFactorForm(res, id, "Invalid authenticator code.");
+      pending.delete(id);
+      s.authTime = now();
+      return redirectWithCode(res, q, s.user, s.authTime, {}, STEP_UP_ACR);
+    }
     if (!f.get("username") || f.get("password") !== "pw") return loginForm(res, id, "Invalid username or password.");
     pending.delete(id);
     if (f.get("username").startsWith("deny-")) {
@@ -144,9 +179,14 @@ async function handle(req, res) {
     const authTime = now();
     const cookie = b64u(randomBytes(16));
     sso.set(cookie, { user: f.get("username"), authTime });
-    return redirectWithCode(res, q, f.get("username"), authTime, {
-      "set-cookie": `E2E_IDENTITY=${cookie}; Path=${base}/; Secure; HttpOnly; SameSite=None`,
-    });
+    return redirectWithCode(
+      res,
+      q,
+      f.get("username"),
+      authTime,
+      { "set-cookie": `E2E_IDENTITY=${cookie}; Path=${base}/; Secure; HttpOnly; SameSite=None` },
+      stepUp(q) ? STEP_UP_ACR : "mfa",
+    );
   }
   if (path === `${base}/protocol/openid-connect/token` && req.method === "POST") {
     const f = await body(req);
@@ -176,6 +216,7 @@ async function handle(req, res) {
         iat,
         exp: iat + 300,
         auth_time: c.authTime,
+        acr: c.acr,
         nonce: c.req.nonce,
         preferred_username: nameOf(c.user),
         name: nameOf(c.user),
