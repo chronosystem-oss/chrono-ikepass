@@ -734,6 +734,103 @@ async function notFound(page, result) {
   await expectError(page, resp, 404, "E_DEVICE_NOT_FOUND");
 }
 
+// Page widths. Desktop (1400 px): every signed-in page uses the admin pages' column, the device
+// cards sit side by side, and the audit log is cards whose facts and JSON are not squeezed.
+// Phone (390 px): one column, no sideways scrolling, folded filters.
+async function layout(page, result, context, browser) {
+  await signInForIssue(page, result.user);
+  const first = await issue(page, "phone", "ios");
+  await issue(page, "a-device-with-a-rather-long-name-for-the-layout", "windows");
+  await issue(page, "tablet", "android");
+  if (INTERNAL) {
+    await radius("post-auth-reject", {
+      "User-Name": ["string", "a-very-long-login-name-for-the-layout-check+q7xz@vpn.example.com"],
+      "NAS-IP-Address": ["ipaddr", "127.0.0.1"],
+      "NAS-Identifier": ["string", "gw1"],
+      "Calling-Station-Id": ["string", "203.0.113.77[4500]"],
+    });
+  }
+  const box = (p, sel) => p.locator(sel).first().evaluate((e) => e.getBoundingClientRect().toJSON());
+  const noSideScroll = async (p) => {
+    const [sw, cw] = await p.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
+    check(sw <= cw, `${new URL(p.url()).pathname} scrolls sideways (${sw} > ${cw})`);
+  };
+  const paths = ["/devices", "/devices/new", `/devices/${first}`, "/admin/devices", "/admin/sessions", "/admin/audit", "/admin/policy"];
+  result.layout = {};
+
+  for (const [kind, options, tag] of [
+    ["desktop", { viewport: { width: 1400, height: 900 } }, 3],
+    ["phone", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, 4],
+  ]) {
+    const ctx = await browser.newContext({ ...options, locale: "ja-JP", ignoreHTTPSErrors: true });
+    const p = await ctx.newPage();
+    p.__user = result.user;
+    await p.setExtraHTTPHeaders({ "x-e2e-client": `198.18.${result.n}.${tag}` });
+    // The issuance sign-in, so /devices/new opens without another one.
+    await signInForIssue(p, result.user);
+    const widths = {};
+    for (const path of paths) {
+      await p.goto(`${BASE}${path}`);
+      await p.waitForLoadState();
+      check(new URL(p.url()).pathname === path, `${path} led to ${p.url()}`);
+      const main = await box(p, "main");
+      const bar = await box(p, ".topbar-inner");
+      widths[path] = `${Math.round(main.x)}+${Math.round(main.width)}`;
+      check(
+        Math.abs(main.x - bar.x) <= 1 && Math.abs(main.width - bar.width) <= 1,
+        `${kind} ${path}: main ${main.x}+${main.width}, top bar ${bar.x}+${bar.width}`,
+      );
+      await noSideScroll(p);
+    }
+    check(new Set(Object.values(widths)).size === 1, `${kind}: the pages differ in width ${JSON.stringify(widths)}`);
+    const column = Number(widths["/devices"].split("+")[1]);
+
+    await p.goto(`${BASE}/devices`);
+    const cards = await p.locator("li.device").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()));
+    check(cards.length >= 3, `${cards.length} device cards`);
+
+    await p.goto(`${BASE}/admin/audit`);
+    check((await p.locator("table.audit").count()) === 0, "the audit log is still a table");
+    const rows = await p.locator("ol.rowcards.audit > li").evaluateAll((els) =>
+      els.slice(0, 20).map((e) => {
+        const r = e.getBoundingClientRect();
+        return { h: r.height, w: r.width };
+      }),
+    );
+    check(rows.length >= 3, `${rows.length} audit cards`);
+    const tallest = Math.max(...rows.map((r) => r.h));
+    const dds = await p.locator("ol.rowcards.audit .facts dd").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
+    const narrowest = Math.min(...dds);
+    const raw = p.locator("ol.rowcards.audit details.raw").first();
+    await raw.locator("summary").click();
+    const pre = (await raw.locator("pre").evaluate((e) => e.getBoundingClientRect().toJSON())).width;
+    await noSideScroll(p);
+    result.layout[kind] = { column, cards: cards.length, audit_cards: rows.length, tallest, narrowest_fact: narrowest, raw_json: pre };
+
+    if (kind === "desktop") {
+      check(column >= 1100, `desktop column ${column} px`);
+      check(Math.abs(cards[1].y - cards[0].y) < 1 && cards[1].x >= cards[0].x + cards[0].width, "the device cards are not side by side");
+      check(tallest <= 220, `an audit card is ${tallest} px tall`);
+      check(narrowest >= 240, `an audit fact is squeezed to ${narrowest} px`);
+      check(pre >= 900, `the raw JSON is ${pre} px wide`);
+    } else {
+      check(column <= 390, `phone column ${column} px`);
+      check(cards[1].y >= cards[0].y + cards[0].height, "the device cards are not stacked");
+      check(rows.every((r) => r.w <= 390), "an audit card is wider than the phone");
+      check(narrowest >= 150, `an audit fact is squeezed to ${narrowest} px`);
+      check(!(await p.isVisible('form.filters input[name="action"]')), "the filters are open on a phone");
+    }
+    // Filters (folded where the browser cannot keep them open) and the CSV link.
+    if (!(await p.isVisible('form.filters input[name="action"]'))) await p.click("details.filter-panel > summary");
+    await p.fill('form.filters input[name="action"]', "device.issue");
+    await navClick(p, "form.filters button");
+    check(new URL(p.url()).searchParams.get("action") === "device.issue", `${kind}: audit filter not applied`);
+    check((await p.locator("ol.rowcards.audit > li").count()) >= 1, `${kind}: no filtered rows`);
+    check((await p.getAttribute("p.filter-csv a", "href")).includes("action=device.issue"), `${kind}: CSV link`);
+    await ctx.close();
+  }
+}
+
 // --- runner -----------------------------------------------------------------------------
 
 // [name, configs it runs under, function]
@@ -764,6 +861,7 @@ export const SCENARIOS = [
   ["expired-session", "a", expiredSession],
   ["device-limit", "b", deviceLimit],
   ["not-found", "a", notFound],
+  ["layout", "a", layout],
 ];
 
 async function run(engine, name, n, steps) {

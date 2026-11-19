@@ -15,7 +15,7 @@
 # the scenario x engine table. After a full run with both engines and every scenario passing,
 # target/e2e-browser.pass holds scripts/e2e-stamp.sh's hash of the UI files.
 #
-# Screenshots (light and dark; webkit at 390x844, chromium at 1280x800) land in
+# Screenshots (light and dark; webkit at 390x844, chromium at 1400x900) land in
 # target/e2e-screens/<theme>/: "default" (no theme) and the theme directory
 # IKEPASS_E2E_THEME_DIR (examples/theme by default) named IKEPASS_E2E_THEME_NAME ("sample"),
 # with IKEPASS_E2E_PRODUCT_NAME as [ui] product_name. IKEPASS_E2E_LOCALE picks the language,

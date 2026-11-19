@@ -24,31 +24,14 @@
 {% if rows.is_empty() %}
 <p>{{ t.get("admin-no-results") }}</p>
 {% else %}
-<div class="table-wrap wide-only"><table class="admin audit">
-<thead><tr><th>#</th><th>{{ t.get("admin-col-time") }}</th><th>{{ t.get("admin-col-action") }}</th><th>{{ t.get("admin-col-result") }}</th><th>{{ t.get("admin-col-actor") }}</th><th>{{ t.get("admin-col-target") }}</th><th>{{ t.get("admin-col-ip") }}</th><th>{{ t.get("admin-col-details") }}</th></tr></thead>
-<tbody>
-{% for r in rows %}
-<tr>
-<td>{{ r.seq }}</td>
-<td class="nowrap">{{ r.ts }}</td>
-<td class="action">{% if let Some(l) = r.action_label %}{{ l }}<br>{% endif %}<code class="muted">{{ r.action }}</code></td>
-<td><span class="badge badge-{{ r.tone }}">{{ r.result_label }}</span>{% if let Some(rep) = r.repeated %}<br><span class="repeated">{{ rep }}</span>{% endif %}</td>
-<td class="id">{{ r.actor }}</td>
-<td class="id"><code>{{ r.target }}</code></td>
-<td>{{ r.ip }}</td>
-<td><code class="details">{{ r.details }}</code></td>
-</tr>
-{% endfor %}
-</tbody>
-</table></div>
-<ol class="rowcards narrow-only">
+<ol class="rowcards audit">
 {% for r in rows %}
 <li class="card rowcard">
 <div class="rowcard-head"><span class="when">{{ r.ts }}</span> <span class="badge badge-{{ r.tone }}">{{ r.result_label }}</span></div>
 <p class="what">{% if let Some(l) = r.action_label %}{{ l }} {% endif %}<code>{{ r.action }}</code></p>
 {% if let Some(rep) = r.repeated %}<p class="repeated">{{ rep }}</p>{% endif %}
 <dl class="facts">
-{% for (label, value, mono) in r.facts %}<dt>{{ label }}</dt><dd>{% if *mono %}<code>{{ value }}</code>{% else %}{{ value }}{% endif %}</dd>
+{% for (label, value, mono) in r.facts %}<div><dt>{{ label }}</dt><dd>{% if *mono %}<code>{{ value }}</code>{% else %}{{ value }}{% endif %}</dd></div>
 {% endfor %}</dl>
 <details class="raw"><summary>{{ t.get("audit-raw") }} <span class="muted">#{{ r.seq }}</span></summary><pre>{{ r.details_pretty }}</pre></details>
 </li>

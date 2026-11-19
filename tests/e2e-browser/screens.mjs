@@ -2,7 +2,7 @@
 //
 //   node screens.mjs <out-dir> <engine> <user>
 //
-// webkit is shot at an iPhone viewport (390x844), chromium at a desktop one (1280x800).
+// webkit is shot at an iPhone viewport (390x844), chromium at a desktop one (1400x900).
 // Env: E2E_BASE_URL, E2E_IDP_ORIGIN, E2E_LOCALE (en by default), E2E_INTERNAL_URL and
 // E2E_RADIUS_TOKEN (the rlm_rest listener, to fill the sessions and the audit log).
 import { mkdirSync } from "node:fs";
@@ -24,7 +24,7 @@ const contexts = {
     hasTouch: true,
     userAgent: devices["iPhone 15"].userAgent,
   },
-  chromium: { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 },
+  chromium: { viewport: { width: 1400, height: 900 }, deviceScaleFactor: 1 },
 };
 const size = name === "webkit" ? "iphone" : "desktop";
 
@@ -133,7 +133,7 @@ try {
     await page.goto(`${BASE}/admin/audit?action=dae.send&result=fail`);
     await signInIfAsked(page);
     await page.waitForURL(/\/admin\/audit/);
-    return page.locator("table.audit tbody tr").count();
+    return page.locator("ol.rowcards.audit > li").count();
   };
   const failsBefore = INTERNAL ? await daeFails() : 0;
   await page.goto(`${BASE}/devices`);

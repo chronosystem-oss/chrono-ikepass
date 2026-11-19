@@ -30,6 +30,7 @@ scenario runs in a fresh browser in Japanese and checks what the page shows (err
 | expired-session | a | a POST after the session ended: 401, nothing changed; a page goes through the sign-in |
 | device-limit | b | at two devices: 409 `E_DEVICE_LIMIT` |
 | not-found | a | an unknown path: 404 `E_NOT_FOUND`; an unknown device: 404 `E_DEVICE_NOT_FOUND` |
+| layout | a | at 1400 px every signed-in page has the admin pages' column (same x and width as the top bar), the device cards sit side by side, the audit log is cards with no squeezed fact, a bounded height and full-width JSON; at 390 px one column, no sideways scroll, folded filters; filters and the CSV link work at both |
 
 Config a is the defaults; config b adds `require_admin_approval`, `max_devices_per_user = 2` and
 `windows_embed_secret = false`. Each scenario plays its own client address: it sends
@@ -62,7 +63,7 @@ skips the form unless `prompt=login`.
 Afterwards `screens.mjs` captures each user page (landing, device list, add device, pickup for
 iOS / Windows / Android, device detail, the sign-in-again page with the notice on return, a rename
 notice, error) and the admin pages (devices, sessions, audit log,
-policy) in light and dark: WebKit at an iPhone viewport (390x844) and Chromium at 1280x800, once
+policy) in light and dark: WebKit at an iPhone viewport (390x844) and Chromium at 1400x900, once
 without a theme and once with `examples/theme/`. Before the admin pages it sends RADIUS accepts,
 accounting starts and refusals to the internal listener, so the tables have sessions and every
 kind of audit row (cancelling an approval leaves a failed `dae.send`, about 11 s later).

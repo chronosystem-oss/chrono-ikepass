@@ -890,7 +890,7 @@ threat-model.md も直した: §4.2 に 3 行 (ヘッダー・管理者の権限
 | tests/theme.rs | /theme/ の型・ヘッダー・SVG の CSP・ETag と 304・経路の操作 / symlink / 下位のディレクトリ / 他の拡張子が 404・画面の link の順序と名前・テーマ無し・`config check` (無いディレクトリ・相対パス・大きすぎるファイル・名前の制御文字・未知のキー)・一覧からの承認と取り消しの戻り先 |
 | theme.rs の単体 | 名前の規則・スキャン・大きさと UTF-8 |
 | m4 | Android の欄の順序 (表から番号付きの一覧に変えた) |
-| scripts/e2e-browser.sh | 機能の試験の後に スクリーンショット (webkit 390x844・chromium 1280x800・明暗・テーマ無しとサンプル) を target/e2e-screens/ へ。撮るたびに ikepass を起動し直す (IP ごとのログインの制限) |
+| scripts/e2e-browser.sh | 機能の試験の後に スクリーンショット (webkit 390x844・chromium 1400x900・明暗・テーマ無しとサンプル) を target/e2e-screens/ へ。撮るたびに ikepass を起動し直す (IP ごとのログインの制限) |
 
 - 撮影は `reducedMotion: "reduce"`。色の切り替えのトランジションの途中が写っていた
 

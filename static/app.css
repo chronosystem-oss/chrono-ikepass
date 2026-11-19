@@ -82,7 +82,8 @@ code { font-family: var(--font-mono); font-size: 0.875em; overflow-wrap: anywher
 
 /* Layout */
 .container { width: 100%; max-width: 44rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
-main:has(nav.admin) { max-width: 76rem; }
+/* Signed-in pages take the width of the top bar, so header and content line up on every page (UI-5). */
+.container-app { max-width: 76rem; }
 .topbar { background: var(--background); border-bottom: 1px solid var(--border); }
 .topbar-inner { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
   max-width: 76rem; margin: 0 auto; padding: 0.5rem 1rem; min-height: 3.5rem; }
@@ -335,3 +336,40 @@ p.filter-csv { margin: 0 0 1rem; }
   .device-foot .device-open { width: 100%; justify-content: center; }
 }
 
+
+/* Wide signed-in pages (UI-5): cards side by side instead of stretched lines. */
+@media (min-width: 48rem) {
+  .device-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+  .device-list > .device { display: flex; flex-direction: column; margin: 0; }
+  .device-list .device-foot { margin-top: auto; }
+  .container-app .field input { max-width: 32rem; }
+  .container-app .field-row .field { flex: 0 1 32rem; }
+  .container-app .btn-block.btn-lg { display: inline-flex; width: auto; min-width: 20rem; }
+}
+@media (min-width: 64rem) {
+  .sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; margin-bottom: 1rem; }
+  .sections > .card { margin: 0; }
+  .sections > :only-child { grid-column: 1 / -1; }
+  .container-app .choices { grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); }
+}
+
+/* The audit log is cards at every width (UI-6); a table squeezed the JSON into a sliver. On wide
+   screens the facts sit in columns and the raw JSON opens full width under them. */
+.facts > div { display: contents; }
+@media (min-width: 48rem) {
+  .rowcards.audit .rowcard { padding: 0.875rem 1.25rem; }
+  .rowcards.audit .rowcard-head { justify-content: flex-start; gap: 0.75rem; }
+  .rowcards.audit .facts { grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 0.25rem 1.5rem; }
+  .rowcards.audit .facts > div { display: flex; gap: 0.75rem; min-width: 0; }
+  .rowcards.audit .facts dt { flex: none; width: 7rem; }
+  .rowcards.audit .facts dd { flex: 1; }
+}
+@media (min-width: 64rem) {
+  .rowcards.audit .rowcard { display: grid; grid-template-columns: 16rem minmax(0, 1fr); column-gap: 1.5rem; }
+  .rowcards.audit .rowcard > * { grid-column: 1; }
+  .rowcards.audit .rowcard > .facts { grid-column: 2; grid-row: 1 / span 3; align-self: start; }
+  .rowcards.audit .rowcard > details.raw { grid-column: 1 / -1; margin-top: 0.5rem; padding-top: 0.25rem; }
+  .rowcards.audit .rowcard-head { flex-wrap: wrap; row-gap: 0.25rem; }
+  .rowcards.audit .what { margin-bottom: 0.25rem; }
+  .rowcards.audit p.repeated { margin: 0; }
+}

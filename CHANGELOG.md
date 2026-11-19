@@ -8,6 +8,14 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- On a desktop the signed-in user pages (device list, device, add a device, pickup) use the same
+  column as the admin pages, so the header and content line up when switching between them; the
+  device cards sit side by side and the device page puts its sections in two columns. Phones are
+  unchanged
+- The admin audit log is cards at every width: on a desktop the table squeezed the details JSON
+  into a column a few characters wide. Wide cards show the facts in columns and the JSON in a
+  full-width block under them
+
 - A device that keeps retrying after its approval ended (iOS reconnects every few seconds) no
   longer fills the audit log with identical `radius.reject` rows: rejects with the same login
   name, reason and NAS within `[radius] reject_audit_window_secs` (default 60, 0 writes every

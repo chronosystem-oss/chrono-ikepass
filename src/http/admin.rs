@@ -500,13 +500,10 @@ pub(super) struct AuditView {
     result_label: String,
     /// Badge style: `ok`, `fail` or `wait` (reject).
     tone: &'static str,
-    actor: String,
-    target: String,
-    ip: String,
-    details: String,
-    /// Indented details for the collapsed block on the phone cards.
+    /// Indented details for the collapsed block under each card.
     details_pretty: String,
-    /// Label, value, monospace: the details worth reading without opening the JSON.
+    /// Label, value, monospace: the details worth reading without opening the JSON
+    /// (actor, device and IP included).
     facts: Vec<(String, String, bool)>,
     /// `同じ拒否 ×12（20:05:13〜20:06:10）` for a row that stands for merged rejects.
     repeated: Option<String>,
@@ -522,7 +519,7 @@ fn repeated_label(t: &Ui, zone: &DisplayZone, d: &Value) -> Option<String> {
     ))
 }
 
-/// Details shown as label / value on the phone cards, in this order.
+/// Details shown as label / value on the cards, in this order.
 const AUDIT_FACTS: [(&str, &str, bool); 6] = [
     ("login_name", "col-login", true),
     ("reason", "audit-reason", true),
@@ -555,13 +552,13 @@ impl AuditView {
         if !target.is_empty() {
             facts.insert(
                 1.min(facts.len()),
-                (t.get("audit-device").to_owned(), target.clone(), true),
+                (t.get("audit-device").to_owned(), target, true),
             );
         }
         if !ip.is_empty() {
-            facts.push((t.get("admin-col-ip").to_owned(), ip.clone(), false));
+            facts.push((t.get("admin-col-ip").to_owned(), ip, false));
         }
-        facts.push((t.get("admin-col-actor").to_owned(), actor.clone(), false));
+        facts.push((t.get("admin-col-actor").to_owned(), actor, false));
         let repeated = repeated_label(t, zone, &parsed);
         let label_id = format!("audit-action-{}", r.action.replace('.', "-"));
         let result_id = format!("audit-result-{}", r.result);
@@ -580,11 +577,7 @@ impl AuditView {
                 _ => "fail",
             },
             action: r.action,
-            actor,
-            target,
-            ip,
-            details_pretty: serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| r.details.clone()),
-            details: r.details,
+            details_pretty: serde_json::to_string_pretty(&parsed).unwrap_or(r.details),
             facts,
             repeated,
         }

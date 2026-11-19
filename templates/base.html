@@ -26,7 +26,7 @@
 </div>
 </div>
 </header>
-<main id="main" class="container">
+<main id="main" class="container{% if signed_in %} container-app{% endif %}">
 {% block content %}{% endblock %}
 </main>
 </body>
