@@ -48,6 +48,12 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- iOS / macOS 26 profiles add a hybrid ML-KEM-768 key exchange (RFC 9370, transform 36) to the
+  IKE and Child SAs, so traffic recorded today cannot be decrypted later with a quantum computer.
+  The contrib gateway accepts it on its first proposals with `ke1_mlkem768-ke1_none`; older Apple
+  systems, Windows and Android keep negotiating as before. Gateways must run strongSwan 6.0 or
+  later with an ML-KEM provider (OpenSSL 3.5 or the `ml` plugin).
+
 - `[policy] reauth = "acr_values"`: issuing and approving ask the IdP only for `acr_values`
   (no `prompt=login`), so an IdP step-up such as a Keycloak Level of Authentication condition
   with Max Age 0 asks for the second factor alone instead of the whole sign-in. The ID token must
