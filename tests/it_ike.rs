@@ -490,6 +490,7 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
     let win = s.ready("frank", "w1nd", "w1nd-secret-value-0001").await;
     let droid = s.ready("grace", "andr", "andr-secret-value-0001").await;
     let apple = s.ready("heidi", "appl", "appl-secret-value-0001").await;
+    let apple_pq = s.ready("ivan", "appq", "appq-secret-value-0001").await;
     write_ike_files(
         &dir,
         &[
@@ -516,6 +517,12 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
                 &apple,
                 None,
                 Some((P::STRONGSWAN_APPLE_IKE, P::STRONGSWAN_APPLE_ESP)),
+            ),
+            (
+                "d-apple-pq",
+                &apple_pq,
+                None,
+                Some((P::STRONGSWAN_APPLE_PQ_IKE, P::STRONGSWAN_APPLE_PQ_ESP)),
             ),
         ],
     );
@@ -579,6 +586,11 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
             "AES_CBC-256/HMAC_SHA2_256_128/PRF_HMAC_SHA2_256/MODP_2048",
         ),
         ("d-apple", "Apple", "AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384"),
+        (
+            "d-apple-pq",
+            "Apple 26",
+            "AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384/KE1_ML_KEM_768",
+        ),
     ] {
         let (ok, out) = initiate(conn);
         let sa = sas(conn);
@@ -587,6 +599,7 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
             case: match os {
                 "Windows ps1" => "proposals of the Windows ps1 only",
                 "Android" => "proposals of Android only",
+                "Apple 26" => "proposals of the mobileconfig with ML-KEM-768 only",
                 _ => "proposals of the mobileconfig only",
             },
             expect: format!("IKE {want_ike}, ESP AES_GCM_16-256"),

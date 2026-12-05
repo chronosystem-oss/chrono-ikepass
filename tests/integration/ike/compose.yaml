@@ -11,7 +11,7 @@ name: ikepass-it-ike
 services:
   gw:
     build: strongswan
-    image: ikepass-it-strongswan:6.0.1
+    image: ikepass-it-strongswan:6.0.6
     cap_add: [NET_ADMIN]
     volumes:
       - ${IKEPASS_IT_WORK:?}/gw/strongswan.conf:/etc/strongswan.conf:ro
@@ -37,7 +37,7 @@ services:
     depends_on: [gw]
 
   client:
-    image: ikepass-it-strongswan:6.0.1
+    image: ikepass-it-strongswan:6.0.6
     cap_add: [NET_ADMIN]
     volumes:
       - ${IKEPASS_IT_WORK:?}/client/strongswan.conf:/etc/strongswan.conf:ro
