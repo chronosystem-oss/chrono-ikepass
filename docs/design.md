@@ -505,7 +505,7 @@ connections {
         version = 2
         local_addrs = %any
         pools = pool-staff
-        proposals = aes256gcm16-prfsha384-ecp384, aes256gcm16-prfsha256-ecp256, aes256-sha256-ecp256, aes256-sha256-modp2048
+        proposals = aes256gcm16-prfsha384-ecp384-ke1_mlkem768-ke1_none, aes256gcm16-prfsha256-ecp256, aes256-sha256-ecp256, aes256-sha256-modp2048
         unique = replace
         over_time = 30s
         send_certreq = no
@@ -523,7 +523,7 @@ connections {
         children {
             rw-staff {
                 local_ts = 0.0.0.0/0
-                esp_proposals = aes256gcm16-ecp256, aes256gcm16, aes256-sha256-modp2048, aes256-sha256
+                esp_proposals = aes256gcm16-ecp256-ke1_mlkem768-ke1_none, aes256gcm16, aes256-sha256-modp2048, aes256-sha256
                 rekey_time = 1h
                 dpd_action = clear
             }
@@ -1146,6 +1146,7 @@ volumes:
 | ESP | AES-256-GCM | AES-256-CBC + SHA2-256 | |
 | PFS | ECP-256 (19) | MODP-2048 (14) | |
 | 寿命 | IKE 8h / Child 1h | | |
+| 追加の鍵交換 (RFC 9370 ADDKE1) | ML-KEM-768 (36) | なし (`ke1_none`) | iOS / macOS 26 から。古い OS・Windows・Android は従来の鍵交換だけで一致する |
 
 - strongSwan の proposals は 3.6 に全候補を並べて どの OS の組でも一致するようにする
 - 3DES・SHA1・MODP-1024 は入れない (Windows の既定はこれらなので 7.3 で上書き必須)
@@ -1154,7 +1155,8 @@ OS ごとに一致する組 (M4。`profile::proposals` と単体試験・IKE 結
 
 | OS | IKE (strongSwan の書き方) | ESP | 根拠 |
 |---|---|---|---|
-| iOS / macOS | aes256gcm16-prfsha384-ecp384 | aes256gcm16-ecp256 | §7.2 のプロファイル |
+| iOS / macOS 26 以降 | aes256gcm16-prfsha384-ecp384-ke1_mlkem768 | aes256gcm16-ecp256-ke1_mlkem768 | §7.2 のプロファイルの `PostQuantumKeyExchangeMethods` = [36]・`AllowPostQuantumKeyExchangeFallback` = 1 |
+| iOS / macOS 25 以前 | aes256gcm16-prfsha384-ecp384 | aes256gcm16-ecp256 | 同じプロファイル。PQ のキーは読み飛ばされる |
 | Windows | aes256-sha256-modp2048 | aes256gcm16-ecp256 | §7.3 のスクリプト |
 | Android | aes256-sha256-modp2048 | aes256gcm16 (最初の CHILD_SA は DH なし) | Android の提案は固定。IKE の DH は MODP 2048〜4096 と Curve25519 だけで ECP が無い (AOSP VpnIkev2Utils)。GCM の IKE は 3.6 に一致する組が無い |
 

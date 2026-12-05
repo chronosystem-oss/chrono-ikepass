@@ -26,6 +26,15 @@ pub mod proposals {
     pub const CHILD_LIFETIME_MINUTES: i64 = 60;
     pub const STRONGSWAN_APPLE_IKE: &str = "aes256gcm16-prfsha384-ecp384";
     pub const STRONGSWAN_APPLE_ESP: &str = "aes256gcm16-ecp256";
+    // iOS / macOS 26 and later add a hybrid ML-KEM-768 exchange (RFC 9370 ADDKE1, IKEv2
+    // transform ID 36) to the IKE and Child SAs. Older systems ignore the key and offer the
+    // classical proposals above, which the gateway still accepts through `ke1_none`.
+    pub const APPLE_PQ_KE_METHODS: &[i64] = &[36];
+    // A gateway without ML-KEM still connects; the exchange is authenticated, so an attacker
+    // cannot strip ADDKE1 from an offer the gateway would accept.
+    pub const APPLE_ALLOW_PQ_FALLBACK: i64 = 1;
+    pub const STRONGSWAN_APPLE_PQ_IKE: &str = "aes256gcm16-prfsha384-ecp384-ke1_mlkem768";
+    pub const STRONGSWAN_APPLE_PQ_ESP: &str = "aes256gcm16-ecp256-ke1_mlkem768";
 
     // Windows (Set-VpnConnectionIPsecConfiguration). IKE uses CBC + SHA-256 + MODP-2048 for
     // compatibility (GCM in Windows IKE: to be tested on devices, design §7.3).
@@ -174,6 +183,41 @@ mod tests {
         assert_eq!(Format::for_os("other"), None);
     }
 
+    /// Whether a gateway proposal accepts a client proposal: the same core algorithms, and
+    /// the client's additional key exchanges (`ke1_...`) all offered, `ke1_none` standing in
+    /// for a client that offers none.
+    fn accepts(gateway: &str, client: &str) -> bool {
+        let split = |p: &str| -> (Vec<String>, Vec<String>) {
+            let (ke, core): (Vec<&str>, Vec<&str>) = p.split('-').partition(|t| t.starts_with("ke1_"));
+            (
+                core.iter().map(|t| t.to_string()).collect(),
+                ke.iter().map(|t| t.to_string()).collect(),
+            )
+        };
+        let (gc, gk) = split(gateway);
+        let (cc, ck) = split(client);
+        if gc != cc {
+            return false;
+        }
+        if ck.is_empty() {
+            gk.is_empty() || gk.iter().any(|k| k == "ke1_none")
+        } else {
+            ck.iter().all(|k| gk.contains(k))
+        }
+    }
+
+    #[test]
+    fn accepts_matches_additional_key_exchanges() {
+        let pq = "aes256gcm16-ecp256-ke1_mlkem768";
+        let classic = "aes256gcm16-ecp256";
+        assert!(accepts("aes256gcm16-ecp256-ke1_mlkem768-ke1_none", pq));
+        assert!(accepts("aes256gcm16-ecp256-ke1_mlkem768-ke1_none", classic));
+        assert!(accepts(classic, classic));
+        assert!(!accepts(classic, pq));
+        assert!(!accepts("aes256gcm16-ecp256-ke1_mlkem768", classic));
+        assert!(!accepts("aes256gcm16-ecp384-ke1_mlkem768-ke1_none", pq));
+    }
+
     /// Every client's proposal is offered by every connection of the contrib gateway config.
     #[test]
     fn contrib_strongswan_accepts_client_proposals() {
@@ -192,13 +236,15 @@ mod tests {
         for (name, want, lists) in [
             ("apple ike", proposals::STRONGSWAN_APPLE_IKE, &ike),
             ("apple esp", proposals::STRONGSWAN_APPLE_ESP, &esp),
+            ("apple pq ike", proposals::STRONGSWAN_APPLE_PQ_IKE, &ike),
+            ("apple pq esp", proposals::STRONGSWAN_APPLE_PQ_ESP, &esp),
             ("windows ike", proposals::STRONGSWAN_WINDOWS_IKE, &ike),
             ("windows esp", proposals::STRONGSWAN_WINDOWS_ESP, &esp),
             ("android ike", proposals::STRONGSWAN_ANDROID_IKE, &ike),
             ("android esp", proposals::STRONGSWAN_ANDROID_ESP, &esp),
         ] {
             for l in lists {
-                assert!(l.iter().any(|p| p == want), "{name}: {want} not in {l:?}");
+                assert!(l.iter().any(|p| accepts(p, want)), "{name}: {want} not in {l:?}");
             }
         }
     }

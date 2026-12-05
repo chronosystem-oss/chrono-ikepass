@@ -36,6 +36,10 @@ fn sa_params(enc: &str, integ: &str, dh: i64, minutes: i64) -> Value {
         ("EncryptionAlgorithm", s(enc)),
         ("IntegrityAlgorithm", s(integ)),
         ("DiffieHellmanGroup", i(dh)),
+        (
+            "PostQuantumKeyExchangeMethods",
+            Value::Array(p::APPLE_PQ_KE_METHODS.iter().map(|&m| i(m)).collect()),
+        ),
         ("LifeTimeInMinutes", i(minutes)),
     ])
 }
@@ -57,6 +61,10 @@ pub(super) fn render(input: &Input<'_>) -> Result<Rendered, ProfileError> {
         ("DeadPeerDetectionRate", s("Medium")),
         ("DisableMOBIKE", i(0)),
         ("EnableCertificateRevocationCheck", i(0)),
+        (
+            "AllowPostQuantumKeyExchangeFallback",
+            i(p::APPLE_ALLOW_PQ_FALLBACK),
+        ),
         (
             "IKESecurityAssociationParameters",
             sa_params(
