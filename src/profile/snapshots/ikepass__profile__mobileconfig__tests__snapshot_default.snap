@@ -1,5 +1,6 @@
 ---
 source: src/profile/mobileconfig.rs
+assertion_line: 192
 expression: "String::from_utf8(r.body.to_vec()).unwrap()"
 ---
 <?xml version="1.0" encoding="UTF-8"?>
@@ -61,6 +62,8 @@ expression: "String::from_utf8(r.body.to_vec()).unwrap()"
         <integer>0</integer>
         <key>EnableCertificateRevocationCheck</key>
         <integer>0</integer>
+        <key>AllowPostQuantumKeyExchangeFallback</key>
+        <integer>1</integer>
         <key>IKESecurityAssociationParameters</key>
         <dict>
           <key>EncryptionAlgorithm</key>
@@ -69,6 +72,10 @@ expression: "String::from_utf8(r.body.to_vec()).unwrap()"
           <string>SHA2-384</string>
           <key>DiffieHellmanGroup</key>
           <integer>20</integer>
+          <key>PostQuantumKeyExchangeMethods</key>
+          <array>
+            <integer>36</integer>
+          </array>
           <key>LifeTimeInMinutes</key>
           <integer>480</integer>
         </dict>
@@ -80,6 +87,10 @@ expression: "String::from_utf8(r.body.to_vec()).unwrap()"
           <string>SHA2-256</string>
           <key>DiffieHellmanGroup</key>
           <integer>19</integer>
+          <key>PostQuantumKeyExchangeMethods</key>
+          <array>
+            <integer>36</integer>
+          </array>
           <key>LifeTimeInMinutes</key>
           <integer>60</integer>
         </dict>
