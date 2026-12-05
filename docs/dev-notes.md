@@ -432,9 +432,9 @@ IKEPASS_E2E_KEEP=1 scripts/e2e-browser.sh # nginx・IdP・ikepass を残す
 flowchart LR
   T[cargo test --ignored<br/>ikepass を同じプロセスで起動<br/>DB に端末を直接入れる]
   subgraph docker compose
-    C[client<br/>strongSwan 6.0.1<br/>eap-mschapv2]
+    C[client<br/>strongSwan 6.0.6<br/>eap-mschapv2]
     subgraph gw の名前空間
-      G[gw<br/>strongSwan 6.0.1<br/>eap-radius・DAE・プール]
+      G[gw<br/>strongSwan 6.0.6<br/>eap-radius・DAE・プール]
       F[FreeRADIUS 3.2.10<br/>contrib/freeradius]
     end
   end
@@ -446,7 +446,7 @@ flowchart LR
 
 - gw は contrib/strongswan の eap-radius.conf と swanctl.conf をそのまま使い 秘密と DAE の listen (0.0.0.0) だけを試験の値に変える。FreeRADIUS は gw のネットワーク名前空間を共有し clients.conf の 127.0.0.1 のまま (同じホストの形)
 - IPsec はカーネル (XFRM・kernel-netlink)。Docker Desktop (macOS・LinuxKit 7.0.14) で CHILD_SA まで張れた。kernel-libipsec は不要だった。コンテナには NET_ADMIN を付ける
-- 使うイメージ: `debian:trixie-slim` (101 MB)。作るイメージ: `ikepass-it-strongswan:6.0.1` (118 MB・Debian の strongswan 6.0.1-6+deb13u7 を版で固定。Debian が更新すると古い版は取れなくなるので Dockerfile の `STRONGSWAN_DEB` を上げる)・`ikepass-it-freeradius:3.2.10` (271 MB・RADIUS の試験と共用)
+- 使うイメージ: `almalinux:10`。作るイメージ: `ikepass-it-strongswan:6.0.6` (EPEL の strongswan 6.0.6-1.el10_3 を版で固定。EPEL が更新すると古い版は取れなくなるので Dockerfile の `STRONGSWAN_RPM` を上げる)。2026-12-05 に Debian trixie の 6.0.1 から替えた。6.0.1 は ML-KEM を持たず Apple 26 の提案 (`ke1_mlkem768`) を試せないため・`ikepass-it-freeradius:3.2.10` (271 MB・RADIUS の試験と共用)
 - ログは target/it-ike/ (gw.log・client.log・freeradius.log・接続ごとの initiate-*.log・radclient の照合)
 
 | ケース | 期待 | 結果 |
@@ -829,7 +829,7 @@ threat-model.md も直した: §4.2 に 3 行 (ヘッダー・管理者の権限
 |---|---|
 | OIDC ログインと再認証・端末の発行 / 承認 / 失効 / 更新・3 種の配布形式 | 実装・試験済み (実機は未) |
 | ログインの制限 (メールのドメイン・必須のクレーム。S-7) | 実装・試験済み (実際の Google / Entra ID では未確認) |
-| rlm_rest 連携・Session-Timeout・DAE・Class 別プール | 実装・FreeRADIUS 3.2.10 と strongSwan 6.0.1 で結合試験済み |
+| rlm_rest 連携・Session-Timeout・DAE・Class 別プール | 実装・FreeRADIUS 3.2.10 と strongSwan 6.0.1 で結合試験済み (2026-12-05 から 6.0.6 で ML-KEM-768 の組も) |
 | 通知・管理画面と API・監査・GeoIP・メトリクス | 実装・試験済み |
 | パッケージ (静的バイナリ・コンテナ・deb・rpm)・systemd・CI・release | 作成・手元で確認 (GitHub Actions は未実行) |
 | 文書 (導入・運用・利用者・実機試験) | 作成 |
