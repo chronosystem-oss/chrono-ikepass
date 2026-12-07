@@ -1477,6 +1477,25 @@ Remove-Variable secret
 - 静的バイナリは cargo-zigbuild で作る (M6。CI と Docker のどちらでも)。release の profile は `lto = "fat"`・`codegen-units = 1`・`strip = "symbols"`・`panic = "unwind"` (1 つの要求の panic はその task だけを終わらせ 他の接続を止めない)
 - 試験だけ: proptest (rlm_rest の本文と DAE のパケットの性質の試験。M6)
 
+### 9.1 ID トークンの ML-DSA-65 署名
+
+IdP が ID トークンの署名を ML-DSA-65 (FIPS 204) に移しつつある。JOSE の形は RFC 9964 (JWK `kty` = `AKP`・`alg` = `ML-DSA-65`・公開鍵は `pub` の base64url。JWS の `alg` = `ML-DSA-65`・署名は JWS の署名入力に対する生の ML-DSA-65 署名で context は空)。
+
+crate の選定 (2026-12 時点の crates.io)
+
+| 観点 | aws-lc-rs 1.19 (採用) | RustCrypto ml-dsa 0.1.2 |
+|---|---|---|
+| 成熟度 | AWS-LC の ML-DSA は FIPS 140-3 の検証範囲。rustls の既定のプロバイダ | 1.0 前・独立した監査なし。2025-12 に分解処理の timing の脆弱性 (RUSTSEC-2025-0144) |
+| 相互運用 | 署名側 (GinAI の id.chronosystem.app / id.chrocore.com) と同じ実装 | 別実装 |
+| ビルド | aws-lc-sys が C をビルドする。cc と C コンパイラで足り cmake・Go・Perl は要らない (非 FIPS)。macOS では cc で通ることを確認 (2026-12-07)。alpine の Docker と cargo-zigbuild の musl は ring と同じく通る想定で未確認。ビルド時間と静的バイナリが増える | 純 Rust で影響が小さい |
+| ライセンス | ISC AND (Apache-2.0 OR ISC) と aws-lc-sys の MIT・BSD-3-Clause 等。deny.toml の許可の内 | Apache-2.0 OR MIT |
+
+- 検証だけに使う。既存の RS*/PS*/ES*/EdDSA は ring のまま。aws-lc-rs は ML-DSA-65 の検証にだけ使う
+- 規則: `kty` が `AKP` の鍵は `alg` = `ML-DSA-65` を必ず持つ (無い・違う鍵は使わない)。`pub` は 1952 byte・署名は 3309 byte。どれか外れたら拒否
+- `ML-DSA-65` の見出しは AKP の鍵だけで検証する。RSA・EC・OKP の鍵とは組まない。逆も同じ
+- `ML-DSA-44` / `ML-DSA-87` など他の `alg` は従来どおり `AlgNotAllowed`。`none` と `HS*` は引き続き拒否
+- 受け入れる alg の一覧を設定で変える仕組みは今のコードに無いので足さない。鍵の選択は従来どおり `kid` (無ければ合う鍵が 1 つのときだけ)
+
 ## 10. 範囲・工程・試験
 
 ### 10.1 範囲

@@ -2,6 +2,7 @@
 //!
 //! Only asymmetric algorithms are accepted; `none` and HMAC (`HS*`) never are,
 //! because the client secret is not a signing key we want to trust (RFC 8725 §3.1).
+//! ML-DSA-65 (RFC 9964) is verified with aws-lc-rs; ring has no ML-DSA (design §9.1).
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -19,6 +20,7 @@ pub enum Alg {
     Es256,
     Es384,
     EdDsa,
+    MlDsa65,
 }
 
 impl Alg {
@@ -33,6 +35,7 @@ impl Alg {
             "ES256" => Alg::Es256,
             "ES384" => Alg::Es384,
             "EdDSA" => Alg::EdDsa,
+            "ML-DSA-65" => Alg::MlDsa65,
             _ => return None,
         })
     }
@@ -48,6 +51,7 @@ impl Alg {
             Alg::Es256 => "ES256",
             Alg::Es384 => "ES384",
             Alg::EdDsa => "EdDSA",
+            Alg::MlDsa65 => "ML-DSA-65",
         }
     }
 
@@ -56,6 +60,7 @@ impl Alg {
             Alg::Rs256 | Alg::Rs384 | Alg::Rs512 | Alg::Ps256 | Alg::Ps384 | Alg::Ps512 => "RSA",
             Alg::Es256 | Alg::Es384 => "EC",
             Alg::EdDsa => "OKP",
+            Alg::MlDsa65 => "AKP",
         }
     }
 }
@@ -162,6 +167,9 @@ pub struct Jwk {
     pub x: Option<String>,
     #[serde(default)]
     pub y: Option<String>,
+    /// AKP public key (RFC 9964).
+    #[serde(default, rename = "pub")]
+    pub pub_: Option<String>,
 }
 
 impl Jwk {
@@ -180,6 +188,8 @@ impl Jwk {
             Alg::Es256 => self.crv.as_deref() == Some("P-256"),
             Alg::Es384 => self.crv.as_deref() == Some("P-384"),
             Alg::EdDsa => self.crv.as_deref() == Some("Ed25519"),
+            // RFC 9964: an AKP key always names its algorithm.
+            Alg::MlDsa65 => self.alg.is_some(),
             _ => true,
         }
     }
@@ -215,6 +225,9 @@ fn b64(field: &Option<String>) -> Result<Vec<u8>, JwtError> {
         .and_then(|v| URL_SAFE_NO_PAD.decode(v).ok())
         .ok_or(JwtError::BadKey)
 }
+
+const ML_DSA_65_PUB_LEN: usize = 1952;
+const ML_DSA_65_SIG_LEN: usize = 3309;
 
 fn verify_signature(alg: Alg, key: &Jwk, msg: &[u8], sig: &[u8]) -> Result<(), JwtError> {
     if !key.fits(alg) {
@@ -254,6 +267,19 @@ fn verify_signature(alg: Alg, key: &Jwk, msg: &[u8], sig: &[u8]) -> Result<(), J
         Alg::EdDsa => {
             let x = b64(&key.x)?;
             UnparsedPublicKey::new(&signature::ED25519, x).verify(msg, sig)
+        }
+        Alg::MlDsa65 => {
+            let pk = b64(&key.pub_)?;
+            if pk.len() != ML_DSA_65_PUB_LEN {
+                return Err(JwtError::BadKey);
+            }
+            if sig.len() != ML_DSA_65_SIG_LEN {
+                return Err(JwtError::BadSignature);
+            }
+            // Empty context, as RFC 9964 requires.
+            aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ML_DSA_65, pk)
+                .verify(msg, sig)
+                .map_err(|_| ring::error::Unspecified)
         }
     };
     result.map_err(|_| JwtError::BadSignature)
@@ -295,6 +321,7 @@ pub(crate) mod test_keys {
                 crv: Some("P-256".into()),
                 x: Some(URL_SAFE_NO_PAD.encode(&pk[1..33])),
                 y: Some(URL_SAFE_NO_PAD.encode(&pk[33..65])),
+                pub_: None,
             }
         }
 
@@ -313,11 +340,53 @@ pub(crate) mod test_keys {
             )
         }
     }
+
+    pub struct MlDsaKey {
+        pub kid: String,
+        pair: aws_lc_rs::signature::PqdsaKeyPair,
+    }
+
+    impl MlDsaKey {
+        pub fn generate(kid: &str) -> Self {
+            Self {
+                kid: kid.into(),
+                pair: aws_lc_rs::signature::PqdsaKeyPair::generate(&aws_lc_rs::signature::ML_DSA_65_SIGNING)
+                    .unwrap(),
+            }
+        }
+
+        pub fn jwk(&self) -> Jwk {
+            use aws_lc_rs::signature::KeyPair as _;
+            Jwk {
+                kty: "AKP".into(),
+                kid: Some(self.kid.clone()),
+                alg: Some("ML-DSA-65".into()),
+                use_: Some("sig".into()),
+                n: None,
+                e: None,
+                crv: None,
+                x: None,
+                y: None,
+                pub_: Some(URL_SAFE_NO_PAD.encode(self.pair.public_key().as_ref())),
+            }
+        }
+
+        pub fn sign(&self, claims: &serde_json::Value) -> String {
+            let h = URL_SAFE_NO_PAD
+                .encode(serde_json::json!({ "alg": "ML-DSA-65", "kid": self.kid, "typ": "JWT" }).to_string());
+            let p = URL_SAFE_NO_PAD.encode(claims.to_string());
+            let input = format!("{h}.{p}");
+            let mut sig = vec![0; ML_DSA_65_SIG_LEN];
+            let n = self.pair.sign(input.as_bytes(), &mut sig).unwrap();
+            assert_eq!(n, ML_DSA_65_SIG_LEN);
+            format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig))
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::test_keys::EsKey;
+    use super::test_keys::{EsKey, MlDsaKey};
     use super::*;
 
     #[test]
@@ -405,5 +474,181 @@ mod tests {
         let mut enc = a.jwk();
         enc.use_ = Some("enc".into());
         assert!(!enc.fits(Alg::Es256));
+    }
+
+    fn replace_sig(token: &str, sig: &[u8]) -> String {
+        let (input, _) = token.rsplit_once('.').unwrap();
+        format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig))
+    }
+
+    #[test]
+    fn ml_dsa_65_round_trip() {
+        let k = MlDsaKey::generate("pq1");
+        let token = k.sign(&serde_json::json!({ "sub": "a" }));
+        let u = Unverified::parse(&token).unwrap();
+        assert_eq!(u.header.alg, Alg::MlDsa65);
+        let set = JwkSet { keys: vec![k.jwk()] };
+        let key = set.find(&u.header).unwrap();
+        assert_eq!(u.verify(key).unwrap(), br#"{"sub":"a"}"#);
+    }
+
+    #[test]
+    fn ml_dsa_65_jwk_from_json() {
+        let k = MlDsaKey::generate("pq1");
+        let jwk = k.jwk();
+        let json = serde_json::json!({ "keys": [{
+            "kty": "AKP", "kid": "pq1", "use": "sig", "alg": "ML-DSA-65", "pub": jwk.pub_,
+        }] });
+        let set: JwkSet = serde_json::from_value(json).unwrap();
+        let token = k.sign(&serde_json::json!({ "sub": "a" }));
+        let u = Unverified::parse(&token).unwrap();
+        let key = set.find(&u.header).unwrap();
+        assert!(u.verify(key).is_ok());
+    }
+
+    #[test]
+    fn ml_dsa_65_rejects_wrong_key_and_tampering() {
+        let k = MlDsaKey::generate("pq1");
+        let other = MlDsaKey::generate("pq1");
+        let token = k.sign(&serde_json::json!({ "sub": "a" }));
+        let u = Unverified::parse(&token).unwrap();
+        assert_eq!(u.verify(&other.jwk()), Err(JwtError::BadSignature));
+
+        let mut parts: Vec<&str> = token.split('.').collect();
+        let forged = URL_SAFE_NO_PAD.encode(r#"{"sub":"b"}"#);
+        parts[1] = &forged;
+        let forged_token = parts.join(".");
+        let u = Unverified::parse(&forged_token).unwrap();
+        assert_eq!(u.verify(&k.jwk()), Err(JwtError::BadSignature));
+    }
+
+    #[test]
+    fn ml_dsa_65_akp_key_needs_alg() {
+        let k = MlDsaKey::generate("pq1");
+        let mut jwk = k.jwk();
+        jwk.alg = None;
+        assert!(!jwk.fits(Alg::MlDsa65));
+        let set = JwkSet {
+            keys: vec![jwk.clone()],
+        };
+        let token = k.sign(&serde_json::json!({ "sub": "a" }));
+        let u = Unverified::parse(&token).unwrap();
+        assert!(set.find(&u.header).is_none());
+        assert_eq!(u.verify(&jwk), Err(JwtError::NoKey));
+        // A different AKP algorithm does not fit either.
+        let mut other = k.jwk();
+        other.alg = Some("ML-DSA-44".into());
+        assert!(!other.fits(Alg::MlDsa65));
+    }
+
+    #[test]
+    fn ml_dsa_65_rejects_wrong_pub_length() {
+        let k = MlDsaKey::generate("pq1");
+        let token = k.sign(&serde_json::json!({ "sub": "a" }));
+        let full = URL_SAFE_NO_PAD.decode(k.jwk().pub_.unwrap()).unwrap();
+        assert_eq!(full.len(), ML_DSA_65_PUB_LEN);
+        for len in [0, ML_DSA_65_PUB_LEN - 1, 1312, 2592] {
+            let mut bytes = full.clone();
+            bytes.resize(len, 0);
+            let mut jwk = k.jwk();
+            jwk.pub_ = Some(URL_SAFE_NO_PAD.encode(&bytes));
+            let u = Unverified::parse(&token).unwrap();
+            assert_eq!(u.verify(&jwk), Err(JwtError::BadKey), "{len}");
+        }
+        let mut no_pub = k.jwk();
+        no_pub.pub_ = None;
+        let u = Unverified::parse(&token).unwrap();
+        assert_eq!(u.verify(&no_pub), Err(JwtError::BadKey));
+    }
+
+    #[test]
+    fn ml_dsa_65_rejects_wrong_sig_length() {
+        let k = MlDsaKey::generate("pq1");
+        let token = k.sign(&serde_json::json!({ "sub": "a" }));
+        let sig = URL_SAFE_NO_PAD.decode(token.rsplit_once('.').unwrap().1).unwrap();
+        assert_eq!(sig.len(), ML_DSA_65_SIG_LEN);
+        let mut longer = sig.clone();
+        longer.push(0);
+        for bad in [
+            Vec::new(),
+            sig[..sig.len() - 1].to_vec(),
+            longer,
+            vec![0; 2420],
+            vec![0; 4627],
+        ] {
+            let bad_token = replace_sig(&token, &bad);
+            let u = Unverified::parse(&bad_token).unwrap();
+            assert_eq!(u.verify(&k.jwk()), Err(JwtError::BadSignature), "{}", bad.len());
+        }
+    }
+
+    #[test]
+    fn ml_dsa_65_header_does_not_take_other_key_types() {
+        let k = MlDsaKey::generate("pq1");
+        let token = k.sign(&serde_json::json!({ "sub": "a" }));
+        let rsa = Jwk {
+            kty: "RSA".into(),
+            kid: Some("pq1".into()),
+            alg: None,
+            use_: Some("sig".into()),
+            n: Some(URL_SAFE_NO_PAD.encode([0xc5; 256])),
+            e: Some("AQAB".into()),
+            crv: None,
+            x: None,
+            y: None,
+            pub_: None,
+        };
+        assert!(!rsa.fits(Alg::MlDsa65));
+        let u = Unverified::parse(&token).unwrap();
+        let set = JwkSet {
+            keys: vec![rsa.clone(), EsKey::generate("pq1").jwk()],
+        };
+        assert!(set.find(&u.header).is_none());
+        assert_eq!(u.verify(&rsa), Err(JwtError::NoKey));
+        // An AKP key cannot verify a classic algorithm either.
+        assert!(!k.jwk().fits(Alg::Rs256));
+        assert!(!k.jwk().fits(Alg::EdDsa));
+    }
+
+    #[test]
+    fn ml_dsa_65_key_selection_by_kid() {
+        let a = MlDsaKey::generate("pq-a");
+        let b = MlDsaKey::generate("pq-b");
+        let es = EsKey::generate("es-a");
+        let set = JwkSet {
+            keys: vec![es.jwk(), a.jwk(), b.jwk()],
+        };
+        let token = b.sign(&serde_json::json!({ "sub": "b" }));
+        let u = Unverified::parse(&token).unwrap();
+        let key = set.find(&u.header).unwrap();
+        assert_eq!(key.kid.as_deref(), Some("pq-b"));
+        assert!(u.verify(key).is_ok());
+        let h = |kid: Option<&str>| Header {
+            alg: Alg::MlDsa65,
+            kid: kid.map(String::from),
+        };
+        assert!(set.find(&h(Some("es-a"))).is_none());
+        assert!(set.find(&h(Some("pq-c"))).is_none());
+        // Ambiguous without kid; a single AKP key is taken.
+        assert!(set.find(&h(None)).is_none());
+        let single = JwkSet {
+            keys: vec![es.jwk(), a.jwk()],
+        };
+        assert_eq!(single.find(&h(None)).unwrap().kid.as_deref(), Some("pq-a"));
+    }
+
+    #[test]
+    fn other_ml_dsa_levels_stay_refused() {
+        for alg in ["ML-DSA-44", "ML-DSA-87", "ml-dsa-65"] {
+            let h = URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"{alg}"}}"#));
+            let p = URL_SAFE_NO_PAD.encode(r#"{"sub":"a"}"#);
+            assert!(
+                matches!(
+                    Unverified::parse(&format!("{h}.{p}.AA")),
+                    Err(JwtError::AlgNotAllowed(_))
+                ),
+                "{alg}"
+            );
+        }
     }
 }
