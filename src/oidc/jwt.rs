@@ -506,6 +506,40 @@ mod tests {
         assert!(u.verify(key).is_ok());
     }
 
+    // Tokens signed by another implementation (GinAI identity on aws-lc-rs and Node's node:crypto),
+    // so a mismatch in encoding or context is caught, not only a round trip through one library.
+    #[test]
+    fn ml_dsa_65_verifies_tokens_from_other_signers() {
+        let f: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/ml-dsa-65-interop.json")).unwrap();
+        let set: JwkSet = serde_json::from_value(serde_json::json!({ "keys": [{
+            "kty": "AKP", "kid": "pq-fixture", "alg": "ML-DSA-65", "pub": f["pub"],
+        }] }))
+        .unwrap();
+        for name in ["rustToken", "nodeToken"] {
+            let u = Unverified::parse(f[name].as_str().unwrap()).unwrap();
+            let key = set.find(&u.header).unwrap();
+            assert!(u.verify(key).is_ok(), "{name}");
+        }
+    }
+
+    // A JWKS may carry keys of types this verifier does not know; they are skipped, not fatal.
+    #[test]
+    fn jwks_with_unknown_key_types_still_parses() {
+        let k = MlDsaKey::generate("pq1");
+        let set: JwkSet = serde_json::from_value(serde_json::json!({ "keys": [
+            { "kty": "oct", "kid": "h", "k": "c2VjcmV0" },
+            { "kty": "FUTURE", "kid": "pq1", "alg": "ML-DSA-65", "params": { "a": 1 } },
+            { "kty": "AKP", "kid": "pq1", "alg": "ML-DSA-65", "pub": k.jwk().pub_ },
+        ] }))
+        .unwrap();
+        let token = k.sign(&serde_json::json!({ "sub": "a" }));
+        let u = Unverified::parse(&token).unwrap();
+        let key = set.find(&u.header).unwrap();
+        assert_eq!(key.kty, "AKP");
+        assert!(u.verify(key).is_ok());
+    }
+
     #[test]
     fn ml_dsa_65_rejects_wrong_key_and_tampering() {
         let k = MlDsaKey::generate("pq1");
