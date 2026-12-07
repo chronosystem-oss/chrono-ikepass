@@ -1487,7 +1487,7 @@ crate の選定 (2026-12 時点の crates.io)
 |---|---|---|
 | 成熟度 | AWS-LC の ML-DSA は FIPS 140-3 の検証範囲。rustls の既定のプロバイダ | 1.0 前・独立した監査なし。2025-12 に分解処理の timing の脆弱性 (RUSTSEC-2025-0144) |
 | 相互運用 | 署名側 (GinAI の id.chronosystem.app / id.chrocore.com) と同じ実装 | 別実装 |
-| ビルド | aws-lc-sys が C をビルドする。cc と C コンパイラで足り cmake・Go・Perl は要らない (非 FIPS)。macOS では cc で通ることを確認 (2026-12-07)。alpine の Docker と cargo-zigbuild の musl は ring と同じく通る想定で未確認。ビルド時間と静的バイナリが増える | 純 Rust で影響が小さい |
+| ビルド | aws-lc-sys が C をビルドする。cc と C コンパイラで足り cmake・Go・Perl は要らない (非 FIPS)。macOS では cc で通ることを確認 (2026-12-07)。alpine の Docker (rust:1.99.1-alpine・musl の静的リンク) でも cc で通り distroless の上で動く。alpine の上で ML-DSA を含む jwt の単体試験 16 件も通った (2026-12-07)。cargo-zigbuild の musl は未確認。ビルド時間と静的バイナリが増える | 純 Rust で影響が小さい |
 | ライセンス | ISC AND (Apache-2.0 OR ISC) と aws-lc-sys の MIT・BSD-3-Clause 等。deny.toml の許可の内 | Apache-2.0 OR MIT |
 
 - 検証だけに使う。既存の RS*/PS*/ES*/EdDSA は ring のまま。aws-lc-rs は ML-DSA-65 の検証にだけ使う
