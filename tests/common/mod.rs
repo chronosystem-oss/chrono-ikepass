@@ -56,6 +56,7 @@ pub fn now_secs() -> i64 {
 enum Key {
     Rsa(RsaKeyPair),
     Es(EcdsaKeyPair),
+    MlDsa(aws_lc_rs::signature::PqdsaKeyPair),
 }
 
 struct SigningKey {
@@ -76,6 +77,11 @@ impl SigningKey {
                 json!({ "kty": "EC", "kid": self.kid, "use": "sig", "alg": "ES256", "crv": "P-256",
                         "x": URL_SAFE_NO_PAD.encode(&p[1..33]), "y": URL_SAFE_NO_PAD.encode(&p[33..65]) })
             }
+            Key::MlDsa(k) => {
+                use aws_lc_rs::signature::KeyPair as _;
+                json!({ "kty": "AKP", "kid": self.kid, "use": "sig", "alg": "ML-DSA-65",
+                        "pub": URL_SAFE_NO_PAD.encode(k.public_key().as_ref()) })
+            }
         }
     }
 
@@ -94,6 +100,12 @@ impl SigningKey {
                 sig
             }
             Key::Es(k) => k.sign(&rng, input.as_bytes()).unwrap().as_ref().to_vec(),
+            Key::MlDsa(k) => {
+                let mut sig = vec![0u8; aws_lc_rs::signature::ML_DSA_65_SIGNING.signature_len()];
+                let n = k.sign(input.as_bytes(), &mut sig).unwrap();
+                sig.truncate(n);
+                sig
+            }
         };
         format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig))
     }
@@ -102,6 +114,7 @@ impl SigningKey {
         match self.key {
             Key::Rsa(_) => "RS256",
             Key::Es(_) => "ES256",
+            Key::MlDsa(_) => "ML-DSA-65",
         }
     }
 }
@@ -160,7 +173,7 @@ async fn discovery(State(s): State<Shared>) -> Json<Value> {
         "jwks_uri": format!("{iss}/jwks"),
         "userinfo_endpoint": format!("{iss}/userinfo"),
         "code_challenge_methods_supported": ["S256"],
-        "id_token_signing_alg_values_supported": ["RS256", "ES256"],
+        "id_token_signing_alg_values_supported": ["RS256", "ES256", "ML-DSA-65"],
     }))
 }
 
@@ -319,6 +332,18 @@ impl MockIdp {
         g.keys.push(SigningKey {
             kid: kid.into(),
             key: Key::Es(k),
+        });
+        g.current = g.keys.len() - 1;
+    }
+
+    /// Adds an ML-DSA-65 key (RFC 9964 AKP) and signs with it from now on.
+    pub fn rotate_ml_dsa_key(&self, kid: &str) {
+        let k =
+            aws_lc_rs::signature::PqdsaKeyPair::generate(&aws_lc_rs::signature::ML_DSA_65_SIGNING).unwrap();
+        let mut g = self.inner.lock().unwrap();
+        g.keys.push(SigningKey {
+            kid: kid.into(),
+            key: Key::MlDsa(k),
         });
         g.current = g.keys.len() - 1;
     }

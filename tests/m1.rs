@@ -380,6 +380,19 @@ async fn unknown_kid_refetches_jwks_once() {
 }
 
 #[tokio::test]
+async fn ml_dsa_65_id_token_logs_in() {
+    let (idp, mut app) = setup().await;
+    idp.rotate_ml_dsa_key("pq-1");
+    app.login(&idp, "alice").await;
+    // An ML-DSA-65 header naming the RSA key's kid finds no key.
+    let mut b = app.new_browser();
+    let r = b
+        .login_with(&idp, "/login", "bob", |_, s| *s = Sign::Kid("rsa-1".into()))
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn groups_map_to_class() {
     let (idp, mut app) = setup().await;
     let class_of = |sub: &'static str, pool: sqlx::SqlitePool| async move {
