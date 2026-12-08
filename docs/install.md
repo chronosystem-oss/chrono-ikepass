@@ -151,7 +151,7 @@ Any key can be overridden with `IKEPASS__<SECTION>__<KEY>`, e.g. `IKEPASS__POLIC
 | `[tls]` | `cert_file` / `key_file`, or `mode = "proxy"` with `trusted_proxies` (section 8) |
 | `[storage]` | `url = "sqlite:///var/lib/ikepass/ikepass.db"` (default) |
 | `[crypto]` | `primary` key id and `key_file` (4.3) |
-| `[oidc]` | `issuer`, `client_id`, `client_secret_env`, `groups_claim`, `username_claim`, `admin_groups` (section 5) |
+| `[oidc]` | `issuer`, `client_id`, `client_secret_env`, `groups_claim`, `username_claim`, `admin_groups`, `id_token_algs` (section 5) |
 | `[vpn]` | `domain` (the part after `@` in login names), `server_address` and `remote_identifier` (the IKE FQDN, equal to the certificate name), `display_name` |
 | `[policy]` | `approval_hours` (9), `credential_days` (180), `max_devices_per_user` (5), `require_admin_approval` (false), `default_class` |
 | `[[class_map]]` | IdP group → RADIUS Class; first match wins. The Class selects the strongSwan connection and pool |
@@ -476,6 +476,30 @@ groups_claim = "groups"
 username_claim = "preferred_username"
 admin_groups = ["vpn-admins"]
 ```
+
+### 5.5 An OP that sends a flat `roles` array
+
+Some OPs map directory groups to per-client roles and return them as a flat array under a
+custom scope (here `roles`). Point `groups_claim` at it. When the OP signs ID tokens with
+ML-DSA-65 only, pin the algorithm so a downgrade to a classical signature is refused:
+
+```toml
+[oidc]
+issuer = "https://id.example.com"
+client_id = "ikepass"
+client_secret_env = "IKEPASS_OIDC_CLIENT_SECRET"
+scopes = ["openid", "email", "profile", "roles"]
+groups_claim = "roles"
+username_claim = "preferred_username"
+admin_groups = ["vpn-admin"]
+id_token_algs = ["ML-DSA-65"]
+```
+
+When the OP answers `acr_values` with a fresh second step (for example `mfa-fresh`), set
+`acr_values = ["mfa-fresh"]` and `reauth = "acr_values"` in the re-authentication settings.
+
+`id_token_algs` lists the only algorithms accepted; empty (the default) accepts every supported
+one. A token signed with another algorithm is refused before the key is looked up.
 
 ## 6. Set up FreeRADIUS
 

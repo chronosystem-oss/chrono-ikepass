@@ -393,6 +393,25 @@ async fn ml_dsa_65_id_token_logs_in() {
 }
 
 #[tokio::test]
+async fn id_token_algs_pins_the_signature_algorithm() {
+    let idp = MockIdp::start().await;
+    let mut app = App::start(
+        &idp,
+        Options {
+            oidc_extra: "id_token_algs = [\"ML-DSA-65\"]".into(),
+            ..Options::default()
+        },
+    )
+    .await;
+    // The mock signs with RS256 until it rotates: refused although the key is in the JWKS.
+    let mut b = app.new_browser();
+    let r = b.login_with(&idp, "/login", "erin", |_, _| {}).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    idp.rotate_ml_dsa_key("pq-1");
+    app.login(&idp, "alice").await;
+}
+
+#[tokio::test]
 async fn groups_map_to_class() {
     let (idp, mut app) = setup().await;
     let class_of = |sub: &'static str, pool: sqlx::SqlitePool| async move {
