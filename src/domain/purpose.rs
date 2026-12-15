@@ -48,9 +48,8 @@ mod tests {
 
     #[test]
     fn spellings_match_the_database_check() {
+        use crate::domain::text_enum::{check_values, spellings};
         let sql = include_str!("../../migrations/sqlite/0003_approval_dae.sql");
-        for p in Purpose::ALL {
-            assert!(sql.contains(&format!("'{}'", p.as_str())), "{p}");
-        }
+        assert_eq!(check_values(sql, "purpose"), spellings(Purpose::ALL));
     }
 }

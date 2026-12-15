@@ -78,13 +78,10 @@ mod tests {
 
     #[test]
     fn spellings_match_the_database_check() {
+        use crate::domain::text_enum::{check_values, spellings};
         let sql = include_str!("../../migrations/sqlite/0001_init.sql");
-        for s in DeviceStatus::ALL {
-            assert!(sql.contains(&format!("'{}'", s.as_str())), "{s}");
-        }
-        for o in Os::ALL {
-            assert!(sql.contains(&format!("'{}'", o.as_str())), "{o}");
-        }
+        assert_eq!(check_values(sql, "status"), spellings(DeviceStatus::ALL));
+        assert_eq!(check_values(sql, "os"), spellings(Os::ALL));
     }
 
     #[test]

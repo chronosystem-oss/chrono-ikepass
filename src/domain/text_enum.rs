@@ -69,3 +69,25 @@ macro_rules! text_enum {
 }
 
 pub(crate) use text_enum;
+
+/// The quoted values of the last `CHECK (<column> IN (...))` in a migration, for the spelling tests.
+#[cfg(test)]
+pub(crate) fn check_values(sql: &str, column: &str) -> Vec<String> {
+    let open = format!("CHECK ({column} IN (");
+    let start = sql.rfind(&open).expect("no CHECK for the column") + open.len();
+    let end = start + sql[start..].find(')').expect("unclosed CHECK");
+    let mut values: Vec<String> = sql[start..end]
+        .split(',')
+        .map(|v| v.trim().trim_matches('\'').to_owned())
+        .collect();
+    values.sort();
+    values
+}
+
+/// The spellings of a closed set, sorted like `check_values`.
+#[cfg(test)]
+pub(crate) fn spellings<T: std::fmt::Display>(all: &[T]) -> Vec<String> {
+    let mut values: Vec<String> = all.iter().map(ToString::to_string).collect();
+    values.sort();
+    values
+}

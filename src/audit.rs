@@ -373,6 +373,13 @@ pub async fn verify(pool: &SqlitePool) -> Result<u64, VerifyError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn actor_spellings_match_the_database_check() {
+        use crate::domain::text_enum::{check_values, spellings};
+        let sql = include_str!("../migrations/sqlite/0007_audit_actor_cli.sql");
+        assert_eq!(check_values(sql, "actor_type"), spellings(super::Actor::ALL));
+    }
+
     use super::*;
 
     #[test]
