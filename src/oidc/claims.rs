@@ -1,9 +1,9 @@
-//! ID token claim validation (OpenID Connect Core 1.0 §3.1.3.7) and claim extraction.
+//! ID token claim validation (`OpenID` Connect Core 1.0 §3.1.3.7) and claim extraction.
 
 use serde_json::{Map, Value};
 use subtle::ConstantTimeEq;
 
-/// Clock skew tolerated for exp / iat / nbf / auth_time.
+/// Clock skew tolerated for exp / iat / nbf / `auth_time`.
 pub const LEEWAY_SECS: i64 = 60;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -212,7 +212,7 @@ mod tests {
         })
     }
 
-    fn check(v: Value, e: &Expect<'_>) -> Result<IdClaims, ClaimError> {
+    fn check(v: &Value, e: &Expect<'_>) -> Result<IdClaims, ClaimError> {
         validate(v.to_string().as_bytes(), e)
     }
 
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn accepts_valid() {
-        let c = check(claims(), &expect()).unwrap();
+        let c = check(&claims(), &expect()).unwrap();
         assert_eq!(c.sub, "u1");
         assert_eq!(c.amr, vec!["pwd", "otp"]);
         assert_eq!(c.acr.as_deref(), Some("phr"));
@@ -234,15 +234,15 @@ mod tests {
     fn rejects_bad_core_claims() {
         let e = expect();
         assert_eq!(
-            check(with(claims(), "iss", json!("https://evil.example.net")), &e).err(),
+            check(&with(claims(), "iss", json!("https://evil.example.net")), &e).err(),
             Some(ClaimError::Issuer)
         );
         assert_eq!(
-            check(with(claims(), "aud", json!("other")), &e).err(),
+            check(&with(claims(), "aud", json!("other")), &e).err(),
             Some(ClaimError::Audience)
         );
         assert_eq!(
-            check(with(claims(), "aud", json!(["ikepass", "other"])), &e).err(),
+            check(&with(claims(), "aud", json!(["ikepass", "other"])), &e).err(),
             Some(ClaimError::Azp)
         );
         let multi = with(
@@ -250,36 +250,36 @@ mod tests {
             "azp",
             json!("ikepass"),
         );
-        assert!(check(multi, &e).is_ok());
+        assert!(check(&multi, &e).is_ok());
         assert_eq!(
-            check(with(claims(), "azp", json!("other")), &e).err(),
+            check(&with(claims(), "azp", json!("other")), &e).err(),
             Some(ClaimError::Azp)
         );
         assert_eq!(
-            check(with(claims(), "exp", json!(NOW - LEEWAY_SECS - 1)), &e).err(),
+            check(&with(claims(), "exp", json!(NOW - LEEWAY_SECS - 1)), &e).err(),
             Some(ClaimError::Expired)
         );
         assert!(
-            check(with(claims(), "exp", json!(NOW - 30)), &e).is_ok(),
+            check(&with(claims(), "exp", json!(NOW - 30)), &e).is_ok(),
             "within leeway"
         );
         assert_eq!(
-            check(with(claims(), "iat", json!(NOW + 600)), &e).err(),
+            check(&with(claims(), "iat", json!(NOW + 600)), &e).err(),
             Some(ClaimError::NotYetValid)
         );
         assert_eq!(
-            check(with(claims(), "nbf", json!(NOW + 600)), &e).err(),
+            check(&with(claims(), "nbf", json!(NOW + 600)), &e).err(),
             Some(ClaimError::NotYetValid)
         );
         assert_eq!(
-            check(with(claims(), "nonce", json!("other")), &e).err(),
+            check(&with(claims(), "nonce", json!("other")), &e).err(),
             Some(ClaimError::Nonce)
         );
         let mut no_nonce = claims();
         no_nonce.as_object_mut().unwrap().remove("nonce");
-        assert_eq!(check(no_nonce, &e).err(), Some(ClaimError::Nonce));
+        assert_eq!(check(&no_nonce, &e).err(), Some(ClaimError::Nonce));
         assert_eq!(
-            check(with(claims(), "sub", json!("")), &e).err(),
+            check(&with(claims(), "sub", json!("")), &e).err(),
             Some(ClaimError::Missing("sub"))
         );
         assert_eq!(validate(b"[]", &e).err(), Some(ClaimError::NotObject));
@@ -290,30 +290,30 @@ mod tests {
         let mut e = expect();
         e.max_age_secs = Some(5);
         // auth_time NOW-10, max_age 5, leeway 60: still fresh.
-        assert!(check(claims(), &e).is_ok());
+        assert!(check(&claims(), &e).is_ok());
         assert_eq!(
-            check(with(claims(), "auth_time", json!(NOW - 3600)), &e).err(),
+            check(&with(claims(), "auth_time", json!(NOW - 3600)), &e).err(),
             Some(ClaimError::NotFresh)
         );
         let mut no_at = claims();
         no_at.as_object_mut().unwrap().remove("auth_time");
-        assert_eq!(check(no_at, &e).err(), Some(ClaimError::Missing("auth_time")));
+        assert_eq!(check(&no_at, &e).err(), Some(ClaimError::Missing("auth_time")));
 
         let mut e = expect();
         e.reauth_since_secs = Some(NOW - 20);
-        assert!(check(claims(), &e).is_ok());
+        assert!(check(&claims(), &e).is_ok());
         // IdP ignored prompt=login and reused an old session.
         assert_eq!(
-            check(with(claims(), "auth_time", json!(NOW - 7200)), &e).err(),
+            check(&with(claims(), "auth_time", json!(NOW - 7200)), &e).err(),
             Some(ClaimError::NotFresh)
         );
 
         let acr = vec!["phr".to_owned(), "phrh".to_owned()];
         let mut e = expect();
         e.acr_values = &acr;
-        assert!(check(claims(), &e).is_ok());
+        assert!(check(&claims(), &e).is_ok());
         assert_eq!(
-            check(with(claims(), "acr", json!("pwd")), &e).err(),
+            check(&with(claims(), "acr", json!("pwd")), &e).err(),
             Some(ClaimError::Acr)
         );
     }

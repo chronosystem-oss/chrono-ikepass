@@ -8,11 +8,13 @@ use serde_json::json;
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
-use crate::audit::{self, Entry};
+use crate::audit::{self, AuditResult, Entry};
 use crate::config::{Config, NotifyEvent, PolicyConfig};
 use crate::dae::{self, Cause};
 use crate::devices::Context;
-use crate::http::session::{PURPOSE_APPROVE, PURPOSE_ISSUE, Session};
+use crate::domain::device::DeviceStatus;
+use crate::domain::purpose::Purpose;
+use crate::http::session::Session;
 use crate::outbox;
 use crate::storage::now_ms;
 
@@ -50,8 +52,8 @@ pub fn issuance_covers_approval(p: &PolicyConfig) -> bool {
 /// The session's recent step-up allows approving: one done for approval, or one done for
 /// issuance under a policy at least as strict.
 pub fn session_may_approve(s: &Session, p: &PolicyConfig, now: i64) -> bool {
-    s.is_fresh_for(PURPOSE_APPROVE, now)
-        || (s.is_fresh_for(PURPOSE_ISSUE, now) && issuance_covers_approval(p))
+    s.is_fresh_for(Purpose::Approve, now)
+        || (s.is_fresh_for(Purpose::Issue, now) && issuance_covers_approval(p))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +96,7 @@ pub async fn grant(
     let (actor, actor_id) = ctx.audit_actor();
     audit::append(
         conn,
-        &Entry::new(actor, "approval.create", "ok")
+        &Entry::new(actor, "approval.create", AuditResult::Ok)
             .actor(actor_id)
             .target(device_id.to_string())
             .ip(ctx.ip.clone())
@@ -136,14 +138,14 @@ pub async fn approve_for(
     hours: u32,
 ) -> Result<Created, ApprovalError> {
     let now = now_ms();
-    let row: Option<(String, i64, String)> =
+    let row: Option<(DeviceStatus, i64, String)> =
         sqlx::query_as("SELECT status, expires_at, login_name FROM devices WHERE id = ?1 AND user_id = ?2")
             .bind(device_id)
             .bind(ctx.user.id)
             .fetch_optional(&mut *conn)
             .await?;
     let (status, credential_expires_at, login_name) = row.ok_or(ApprovalError::NotFound)?;
-    if status != "active" || credential_expires_at <= now {
+    if status != DeviceStatus::Active || credential_expires_at <= now {
         return Err(ApprovalError::NotActive);
     }
     let class = ctx.user.vpn_class.clone().ok_or(ApprovalError::NoVpnClass)?;
@@ -196,7 +198,7 @@ pub async fn revoke(
     let (actor, actor_id) = ctx.audit_actor();
     audit::append(
         conn,
-        &Entry::new(actor, "approval.revoke", "ok")
+        &Entry::new(actor, "approval.revoke", AuditResult::Ok)
             .actor(actor_id)
             .target(device_id.to_string())
             .ip(ctx.ip.clone())
@@ -232,7 +234,7 @@ mod tests {
         assert!(!issuance_covers_approval(&policy(600, 0)));
     }
 
-    fn session(purpose: Option<&str>, fresh_until: Option<i64>) -> Session {
+    fn session(purpose: Option<Purpose>, fresh_until: Option<i64>) -> Session {
         Session {
             id: Uuid::nil(),
             user_id: Uuid::nil(),
@@ -241,7 +243,7 @@ mod tests {
             auth_time: Some(1),
             acr: None,
             amr: "[]".into(),
-            fresh_purpose: purpose.map(str::to_owned),
+            fresh_purpose: purpose,
             fresh_until,
             last_seen_at: 0,
             expires_at: 0,
@@ -253,25 +255,29 @@ mod tests {
         let p = policy(0, 0);
         let now = 1_000;
         assert!(session_may_approve(
-            &session(Some("approve"), Some(2_000)),
+            &session(Some(Purpose::Approve), Some(2_000)),
             &p,
             now
         ));
-        assert!(session_may_approve(&session(Some("issue"), Some(2_000)), &p, now));
+        assert!(session_may_approve(
+            &session(Some(Purpose::Issue), Some(2_000)),
+            &p,
+            now
+        ));
         assert!(!session_may_approve(
-            &session(Some("approve"), Some(1_000)),
+            &session(Some(Purpose::Approve), Some(1_000)),
             &p,
             now
         ));
         assert!(!session_may_approve(&session(None, None), &p, now));
         let loose_issue = policy(900, 0);
         assert!(!session_may_approve(
-            &session(Some("issue"), Some(2_000)),
+            &session(Some(Purpose::Issue), Some(2_000)),
             &loose_issue,
             now
         ));
         assert!(session_may_approve(
-            &session(Some("approve"), Some(2_000)),
+            &session(Some(Purpose::Approve), Some(2_000)),
             &loose_issue,
             now
         ));

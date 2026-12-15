@@ -247,7 +247,7 @@ async fn rotation_carries_the_profile_identifier() {
 
     // Rotate twice: every generation keeps the first device's identifier.
     let mut prev = first_id;
-    let mut uuids = vec![uuid1];
+    let mut payload_uuids = vec![uuid1];
     for n in 0..2 {
         let csrf = app.csrf().await;
         let key = format!("k-rotate-m4-{n:04}");
@@ -270,8 +270,8 @@ async fn rotation_carries_the_profile_identifier() {
         let r = app.get(&format!("{pickup}/profile.mobileconfig")).await;
         let (id, uuid) = ident(&r.body);
         assert_eq!(id, id1, "generation {n}");
-        assert!(!uuids.contains(&uuid));
-        uuids.push(uuid);
+        assert!(!payload_uuids.contains(&uuid));
+        payload_uuids.push(uuid);
         prev = new_id;
     }
     // A device issued fresh has its own identity.

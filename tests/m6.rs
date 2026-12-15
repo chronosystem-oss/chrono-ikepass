@@ -182,7 +182,7 @@ async fn security_headers_on_every_public_response() {
     assert_security_headers("used pickup", &r);
 }
 
-/// Every cookie is `__Host-`, Secure, HttpOnly, SameSite=Lax, Path=/ and has no Domain.
+/// Every cookie is `__Host-`, Secure, `HttpOnly`, SameSite=Lax, Path=/ and has no Domain.
 #[tokio::test]
 async fn cookie_attributes() {
     let (idp, mut app) = setup_with("").await;
@@ -293,7 +293,7 @@ async fn keys_rotate_reseals_device_secrets() {
 
     // Opens with k2 alone.
     let only_k2 = Keyring::from_encoded("k2", [("k2", k2.as_str())]).unwrap();
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::type_complexity, reason = "a one-off row tuple for a single query")]
     let rows: Vec<(uuid::Uuid, String, Vec<u8>, Vec<u8>, String)> =
         sqlx::query_as("SELECT id, login_name, nt_hash_ct, nt_hash_nonce, key_id FROM devices")
             .fetch_all(&pool)
@@ -350,7 +350,7 @@ async fn form_posts_work_with_the_origin_a_browser_sends() {
     assert_eq!(r.status, StatusCode::SEE_OTHER, "policy {policy}: {}", r.text());
 }
 
-/// What WebKit and Chromium sent from a `no-referrer` page (tests/e2e-browser): `Origin: null`
+/// What `WebKit` and Chromium sent from a `no-referrer` page (tests/e2e-browser): `Origin: null`
 /// with `Sec-Fetch-Site: same-origin`. Accepted with the token; null without Fetch Metadata or
 /// from another site is still refused.
 #[tokio::test]

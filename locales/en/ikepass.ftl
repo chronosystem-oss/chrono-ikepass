@@ -80,7 +80,6 @@ status-active = Active
 status-pending_admin = Awaiting administrator
 status-revoked = Revoked
 status-expired = Expired
-status-unknown = Unknown
 
 os-ios = iPhone (iOS)
 os-ipados = iPad (iPadOS)

@@ -1,6 +1,6 @@
 //! IKE integration test (design §10.3 "結合 (IKE)" and "障害"): a strongSwan client doing
-//! IKEv2 + EAP-MSCHAPv2 against a strongSwan gateway (eap-radius, DAE, pools by Class),
-//! FreeRADIUS with contrib/freeradius, and ikepass on the host.
+//! `IKEv2` + EAP-MSCHAPv2 against a strongSwan gateway (eap-radius, DAE, pools by Class),
+//! `FreeRADIUS` with contrib/freeradius, and ikepass on the host.
 //!
 //! Needs Docker. Run `scripts/it-ike.sh`; plain `cargo test` skips it (`#[ignore]`).
 
@@ -23,6 +23,7 @@ use rcgen::{
     KeyUsagePurpose, SanType,
 };
 use seed::{DeviceSpec, HOUR_MS, Seeded, Seeder};
+use std::fmt::Write as _;
 use tokio::sync::oneshot;
 
 const RADIUS_SECRET: &str = "it-radius-secret-0123456789abcdef";
@@ -37,9 +38,7 @@ fn root() -> PathBuf {
 }
 
 fn work_dir() -> PathBuf {
-    std::env::var_os("IKEPASS_IT_WORK")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root().join("target/it-ike"))
+    std::env::var_os("IKEPASS_IT_WORK").map_or_else(|| root().join("target/it-ike"), PathBuf::from)
 }
 
 fn token() -> String {
@@ -124,7 +123,7 @@ fn write(path: &Path, body: &str) {
     std::fs::write(path, body).unwrap();
 }
 
-/// Internal-API TLS for FreeRADIUS (CA mounted into the FreeRADIUS container).
+/// Internal-API TLS for `FreeRADIUS` (CA mounted into the `FreeRADIUS` container).
 fn write_internal_certs(dir: &Path) -> (PathBuf, PathBuf) {
     let internal_ca = ca("ikepass integration test CA");
     let (cert, key) = leaf(HOST_NAME, &internal_ca);
@@ -137,7 +136,7 @@ fn write_internal_certs(dir: &Path) -> (PathBuf, PathBuf) {
 
 /// The gateway certificate and the strongSwan files built from contrib/strongswan with
 /// test values; one client connection per device.
-/// (connection, device, client over_time, client (IKE, ESP) proposals)
+/// (connection, device, client `over_time`, client (IKE, ESP) proposals)
 type ClientConn<'a> = (&'a str, &'a Seeded, Option<&'a str>, Option<(&'a str, &'a str)>);
 
 fn write_ike_files(dir: &Path, devices: &[ClientConn<'_>]) {
@@ -175,30 +174,30 @@ fn write_ike_files(dir: &Path, devices: &[ClientConn<'_>]) {
     for (name, d, over_time, props) in devices {
         // over_time: how long before the received AUTH_LIFETIME the client reauthenticates
         // (strongSwan's default is 10 % of rekey_time = 24 min).
-        let over = over_time
-            .map(|o| format!("over_time = {o}\n"))
-            .unwrap_or_default();
+        let over = over_time.map_or_default(|o| format!("over_time = {o}\n"));
         // Pinned proposals: the client offers exactly what one OS's profile offers.
-        let (ike, esp) = props
-            .map(|(i, e)| {
-                (
-                    format!("proposals = {i}\n    "),
-                    format!("esp_proposals = {e}\n        "),
-                )
-            })
-            .unwrap_or_default();
-        conns.push_str(&format!(
+        let (ike, esp) = props.map_or_default(|(i, e)| {
+            (
+                format!("proposals = {i}\n    "),
+                format!("esp_proposals = {e}\n        "),
+            )
+        });
+        write!(
+            conns,
             "  {name} {{\n    version = 2\n    remote_addrs = gw\n    vips = 0.0.0.0\n    {over}{ike}\
              local {{\n      auth = eap-mschapv2\n      id = {login}\n      eap_id = {login}\n    }}\n    \
              remote {{\n      auth = pubkey\n      id = vpn.example.com\n    }}\n    \
              children {{\n      {name} {{\n        {esp}remote_ts = 10.64.0.0/16\n      }}\n    }}\n  }}\n",
             login = d.login,
-        ));
-        secrets.push_str(&format!(
+        )
+        .unwrap();
+        write!(
+            secrets,
             "  eap-{name} {{\n    id = {login}\n    secret = \"{secret}\"\n  }}\n",
             login = d.login,
             secret = d.secret,
-        ));
+        )
+        .unwrap();
     }
     conns.push_str("}\n");
     secrets.push_str("}\n");
@@ -317,7 +316,7 @@ fn initiate(conn: &str) -> (bool, String) {
     (o.status.success() && t.contains("successfully"), t)
 }
 
-/// The client's IKE_SAs for `conn` (empty when none).
+/// The client's `IKE_SAs` for `conn` (empty when none).
 fn sas(conn: &str) -> String {
     text(&exec("client", &["swanctl", "--list-sas", "--ike", conn]))
 }
@@ -383,7 +382,7 @@ struct Row {
     pass: bool,
 }
 
-/// radclient (FreeRADIUS 3.2.10) sends a Disconnect-Request to a socket of this test:
+/// radclient (`FreeRADIUS` 3.2.10) sends a Disconnect-Request to a socket of this test:
 /// the bytes must equal ikepass's own encoding and radclient must accept ikepass's ACK.
 fn radclient_crosscheck() -> Row {
     let sock = UdpSocket::bind(("0.0.0.0", CROSSCHECK_PORT)).unwrap();
@@ -625,7 +624,7 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
             auth_time: None,
             acr: None,
             amr: Vec::new(),
-            geo: Default::default(),
+            geo: ikepass::radius::geo::GeoInfo::default(),
             operator: None,
         };
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
@@ -667,7 +666,7 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
             &state.config,
             &user,
             staff.device_id,
-            "user",
+            ikepass::domain::device::RevokeReason::User,
             Revoker::User(user.id),
             None,
         )

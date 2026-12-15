@@ -1,6 +1,6 @@
-//! Test harness: an in-process OIDC IdP over TLS and a cookie-keeping client for the public router.
+//! Test harness: an in-process OIDC `IdP` over TLS and a cookie-keeping client for the public router.
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "shared by several test binaries; each uses a subset")]
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -154,7 +154,7 @@ pub struct MockIdp {
     pub token_hits: Arc<AtomicUsize>,
     pub issuer: String,
     pub ca_file: PathBuf,
-    _dir: Arc<tempfile::TempDir>,
+    dir_guard: Arc<tempfile::TempDir>,
 }
 
 #[derive(Clone)]
@@ -184,11 +184,11 @@ async fn jwks(State(s): State<Shared>) -> Json<Value> {
 }
 
 async fn token(
-    State(s): State<Shared>,
+    State(shared): State<Shared>,
     headers: HeaderMap,
-    Form(f): Form<HashMap<String, String>>,
+    Form(form): Form<HashMap<String, String>>,
 ) -> axum::response::Response {
-    s.token_hits.fetch_add(1, Ordering::SeqCst);
+    shared.token_hits.fetch_add(1, Ordering::SeqCst);
     let expected = format!(
         "Basic {}",
         base64::engine::general_purpose::STANDARD.encode(format!("{CLIENT_ID}:{CLIENT_SECRET}"))
@@ -196,16 +196,16 @@ async fn token(
     if headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"error": "invalid_client"}))).into_response();
     }
-    if f.get("grant_type").map(String::as_str) != Some("authorization_code")
-        || f.get("redirect_uri").map(String::as_str) != Some("https://vpn.example.com/oidc/callback")
+    if form.get("grant_type").map(String::as_str) != Some("authorization_code")
+        || form.get("redirect_uri").map(String::as_str) != Some("https://vpn.example.com/oidc/callback")
     {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_request"}))).into_response();
     }
-    let mut g = s.idp.lock().unwrap();
-    let Some(p) = f.get("code").and_then(|c| g.codes.remove(c)) else {
+    let mut g = shared.idp.lock().unwrap();
+    let Some(p) = form.get("code").and_then(|c| g.codes.remove(c)) else {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_grant"}))).into_response();
     };
-    let verifier = f.get("code_verifier").cloned().unwrap_or_default();
+    let verifier = form.get("code_verifier").cloned().unwrap_or_default();
     if URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) != p.challenge {
         return (
             StatusCode::BAD_REQUEST,
@@ -268,6 +268,11 @@ async fn userinfo(State(s): State<Shared>, headers: HeaderMap) -> axum::response
 }
 
 impl MockIdp {
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "async like the other harness constructors; every test awaits it"
+    )]
     pub async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -319,11 +324,11 @@ impl MockIdp {
             token_hits: shared.token_hits,
             issuer,
             ca_file: cert,
-            _dir: Arc::new(dir),
+            dir_guard: Arc::new(dir),
         }
     }
 
-    /// Adds an ES256 key and signs with it from now on (key rotation at the IdP).
+    /// Adds an ES256 key and signs with it from now on (key rotation at the `IdP`).
     pub fn rotate_key(&self, kid: &str) {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
@@ -352,7 +357,7 @@ impl MockIdp {
         self.inner.lock().unwrap().groups_in_userinfo = groups;
     }
 
-    /// More claims for the UserInfo response (an object).
+    /// More claims for the `UserInfo` response (an object).
     pub fn set_userinfo_extra(&self, extra: Option<Value>) {
         self.inner.lock().unwrap().userinfo_extra = extra;
     }
@@ -377,7 +382,7 @@ impl MockIdp {
         })
     }
 
-    /// Plays the IdP side of the authorization request in `location` and returns the
+    /// Plays the `IdP` side of the authorization request in `location` and returns the
     /// callback path. `edit` may change the claims or the signing mode.
     pub fn authorize(&self, location: &str, sub: &str, edit: impl FnOnce(&mut Value, &mut Sign)) -> String {
         let url = Url::parse(location).unwrap();
@@ -416,8 +421,7 @@ impl Resp {
     pub fn location(&self) -> String {
         self.headers
             .get(header::LOCATION)
-            .map(|v| v.to_str().unwrap().to_owned())
-            .unwrap_or_default()
+            .map_or_default(|v| v.to_str().unwrap().to_owned())
     }
     /// The `value` of the first `<input name="{name}" value="...">`.
     pub fn input(&self, name: &str) -> String {
@@ -441,7 +445,7 @@ pub struct App {
     pub origin: Option<String>,
     /// `Sec-Fetch-Site` sent with form posts (browsers since 2023; absent by default).
     pub fetch_site: Option<String>,
-    _dir: Arc<tempfile::TempDir>,
+    dir_guard: Arc<tempfile::TempDir>,
 }
 
 pub struct Options {
@@ -574,7 +578,7 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
             ip: "203.0.113.10:50000".parse().unwrap(),
             origin: Some(PUBLIC_URL.into()),
             fetch_site: None,
-            _dir: Arc::new(dir),
+            dir_guard: Arc::new(dir),
         }
     }
 
@@ -587,7 +591,7 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
             ip: self.ip,
             origin: self.origin.clone(),
             fetch_site: self.fetch_site.clone(),
-            _dir: self._dir.clone(),
+            dir_guard: self.dir_guard.clone(),
         }
     }
 
@@ -733,7 +737,7 @@ dae_secret_env = "IKEPASS_DAE_SECRET_GW1"
 
     /// The config file the server was started with (CLI tests).
     pub fn config_path(&self) -> std::path::PathBuf {
-        self._dir.path().join("config.toml")
+        self.dir_guard.path().join("config.toml")
     }
 
     pub async fn csrf(&mut self) -> String {
@@ -760,8 +764,7 @@ pub fn reauth_link(r: &Resp) -> String {
     let t = r.text();
     let start = t
         .find(r#"id="reauth-login" class="btn btn-primary" href=""#)
-        .map(|i| i + 48)
-        .unwrap_or_else(|| panic!("no sign-in link in {t}"));
+        .map_or_else(|| panic!("no sign-in link in {t}"), |i| i + 48);
     let end = t[start..].find('"').unwrap();
     t[start..start + end]
         .replace("&amp;", "&")
@@ -775,8 +778,7 @@ pub fn html_code(r: &Resp) -> String {
     let t = r.text();
     let start = t
         .find("<code>E_")
-        .map(|i| i + 6)
-        .unwrap_or_else(|| panic!("no code in {t}"));
+        .map_or_else(|| panic!("no code in {t}"), |i| i + 6);
     let end = t[start..].find('<').unwrap();
     t[start..start + end].to_owned()
 }

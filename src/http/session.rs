@@ -18,6 +18,7 @@ use super::AppState;
 use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
 use crate::config::SessionConfig;
+use crate::domain::purpose::Purpose;
 use crate::storage::now_ms;
 use crate::users::{self, User};
 
@@ -27,10 +28,6 @@ pub const FLOW_COOKIE: &str = "__Host-ikepass-flow";
 pub const FRESH_WINDOW_MS: i64 = 10 * 60 * 1000;
 pub const FLOW_TTL_SECS: i64 = 600;
 const TOUCH_AFTER_MS: i64 = 60 * 1000;
-
-pub const PURPOSE_ISSUE: &str = "issue";
-/// Step-up before approving a device (design §2.5).
-pub const PURPOSE_APPROVE: &str = "approve";
 
 /// 32 random bytes, base64url.
 pub fn random_token() -> Result<String, AppError> {
@@ -75,7 +72,7 @@ pub struct Session {
     pub auth_time: Option<i64>,
     pub acr: Option<String>,
     pub amr: String,
-    pub fresh_purpose: Option<String>,
+    pub fresh_purpose: Option<Purpose>,
     pub fresh_until: Option<i64>,
     pub last_seen_at: i64,
     pub expires_at: i64,
@@ -94,8 +91,8 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
-    pub fn is_fresh_for(&self, purpose: &str, now: i64) -> bool {
-        self.fresh_purpose.as_deref() == Some(purpose) && self.fresh_until.is_some_and(|t| t > now)
+    pub fn is_fresh_for(&self, purpose: Purpose, now: i64) -> bool {
+        self.fresh_purpose == Some(purpose) && self.fresh_until.is_some_and(|t| t > now)
     }
 
     pub fn amr_list(&self) -> Vec<String> {
@@ -109,7 +106,7 @@ pub struct NewSession<'a> {
     pub auth_time: Option<i64>,
     pub acr: Option<&'a str>,
     pub amr: &'a [String],
-    pub fresh_purpose: Option<&'a str>,
+    pub fresh_purpose: Option<Purpose>,
     pub ip: Option<String>,
     pub user_agent: Option<&'a str>,
 }
@@ -293,7 +290,7 @@ pub fn verify_csrf(
     let origin = headers.get(header::ORIGIN);
     let site = headers.get("sec-fetch-site");
     let refuse = |check: &str| {
-        let shown = |v: Option<&HeaderValue>| v.map(loggable).unwrap_or_else(|| "-".into());
+        let shown = |v: Option<&HeaderValue>| v.map_or_else(|| "-".into(), loggable);
         AppError::new(Code::Csrf).with_detail(format!(
             "{check} origin={:?} sec_fetch_site={:?}",
             shown(origin),
@@ -408,7 +405,7 @@ mod tests {
         r.unwrap_err().detail.unwrap_or_default()
     }
 
-    /// What WebKit and Chromium send for a form post from a `no-referrer` page (e2e-browser).
+    /// What `WebKit` and `Chromium` send for a form post from a `no-referrer` page (e2e-browser).
     #[test]
     fn csrf_null_origin_from_the_same_origin() {
         let url: Url = "https://vpn.example.com".parse().unwrap();

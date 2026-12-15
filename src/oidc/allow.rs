@@ -42,7 +42,7 @@ impl Denied {
     }
 }
 
-/// `email_verified` as a boolean. Some IdPs send the string `"true"`; anything else, or no
+/// `email_verified` as a boolean. Some `IdPs` send the string `"true"`; anything else, or no
 /// claim, is false.
 pub fn is_verified(v: Option<&Value>) -> bool {
     match v {
@@ -87,14 +87,14 @@ fn claim_matches(v: Option<&Value>, allowed: &[String]) -> bool {
     }
 }
 
-/// The email and its `email_verified` from the same source (ID token, else UserInfo).
+/// The email and its `email_verified` from the same source (ID token, else `UserInfo`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Email<'a> {
     pub address: Option<&'a str>,
     pub verified: bool,
 }
 
-/// Applies `[oidc]`'s restrictions. `claim` looks a claim up in the ID token, then UserInfo.
+/// Applies `[oidc]`'s restrictions. `claim` looks a claim up in the ID token, then `UserInfo`.
 pub fn check<'a>(
     cfg: &OidcConfig,
     email: Email<'_>,
@@ -136,9 +136,9 @@ mod tests {
             admin_groups: vec![],
             id_token_algs: vec![],
             ca_file: None,
-            allowed_email_domains: domains.iter().map(|d| d.to_string()).collect(),
+            allowed_email_domains: domains.iter().map(ToString::to_string).collect(),
             allow_unverified_email: unverified,
-            required_claims: Default::default(),
+            required_claims: std::collections::BTreeMap::new(),
         }
     }
 

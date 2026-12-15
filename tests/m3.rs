@@ -126,7 +126,7 @@ async fn approve_needs_a_fresh_sign_in() {
     // links to the sign-in instead.
     let r = other.post(&path, &[("csrf", &csrf)]).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    assert!(r.location().is_empty());
+    assert_eq!(r.location(), "");
     let link = reauth_link(&r);
     assert_eq!(
         link,
@@ -205,7 +205,7 @@ async fn rotate_without_a_fresh_sign_in_goes_through_a_sign_in_page() {
     let form = [("csrf", csrf.as_str()), ("idempotency_key", "k-rotate-stale-1")];
     let r = other.post(&path, &form).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    assert!(r.location().is_empty());
+    assert_eq!(r.location(), "");
     let link = reauth_link(&r);
     assert_eq!(
         link,
@@ -314,7 +314,7 @@ async fn approval_policy_max_age_and_acr() {
 }
 
 /// `reauth = "acr_values"`: the step-up asks only for the level (no prompt=login), and the ID
-/// token must carry that level and an auth_time from after the request.
+/// token must carry that level and an `auth_time` from after the request.
 #[tokio::test]
 async fn approval_step_up_by_acr_values() {
     let idp = MockIdp::start().await;
@@ -329,7 +329,7 @@ async fn approval_step_up_by_acr_values() {
     // Issuance uses the same step-up.
     let r = app
         .login_with(&idp, "/login?purpose=issue", "alice", |c, _| {
-            c["acr"] = json!("mfa-fresh")
+            c["acr"] = json!("mfa-fresh");
         })
         .await;
     assert_eq!(r.location(), "/devices/new", "{}", r.text());
@@ -573,7 +573,7 @@ async fn device_revoke_and_revoke_all_queue_dae() {
     assert_eq!(revoke[1]["dae_queued"], 1);
 }
 
-/// (acct_session_id, next_attempt_at - created_at) of the unfinished requests.
+/// (`acct_session_id`, `next_attempt_at` - `created_at`) of the unfinished requests.
 async fn dae_holds(pool: &SqlitePool) -> Vec<(String, i64)> {
     sqlx::query_as(
         "SELECT acct_session_id, next_attempt_at - created_at FROM dae_requests WHERE done_at IS NULL \
@@ -804,10 +804,10 @@ async fn dae_worker_sends_and_records_ack_nak_and_timeout() {
     let app = App::start(&idp, Options::default()).await;
     let pool = app.state.pool.clone();
     let cfg = app.state.config.clone();
-    let s = seeder(&app);
+    let seeder = seeder(&app);
 
     // ACK.
-    let d = s.ready("carol", "c4r0", "carol-secret").await;
+    let d = seeder.ready("carol", "c4r0", "carol-secret").await;
     open_session(&pool, d.device_id, "acct-ack", 1000).await;
     let mut tx = pool.begin().await.unwrap();
     assert_eq!(
@@ -849,7 +849,7 @@ async fn dae_worker_sends_and_records_ack_nak_and_timeout() {
     assert!(!a[0].to_string().contains(DAE_SECRET));
 
     // NAK Session-Context-Not-Found closes the session row.
-    let e = s.ready("erin", "e1e1", "erin-secret").await;
+    let e = seeder.ready("erin", "e1e1", "erin-secret").await;
     let sess = open_session(&pool, e.device_id, "acct-gone", 1000).await;
     let mut tx = pool.begin().await.unwrap();
     dae::enqueue_device(&mut tx, e.device_id, dae::Cause::ApprovalRevoked)
@@ -879,7 +879,7 @@ async fn dae_worker_sends_and_records_ack_nak_and_timeout() {
     assert_eq!(cause.as_deref(), Some("NAS-Session-Not-Found"));
 
     // No answer: 4 packets, recorded as timeout, admin notified.
-    let f = s.ready("frank", "f4f4", "frank-secret").await;
+    let f = seeder.ready("frank", "f4f4", "frank-secret").await;
     open_session(&pool, f.device_id, "acct-silent", 1000).await;
     let mut tx = pool.begin().await.unwrap();
     dae::enqueue_device(&mut tx, f.device_id, dae::Cause::DeviceRevoked)

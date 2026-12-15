@@ -25,7 +25,7 @@ pub enum LoginError {
 pub struct LoginBase(String);
 
 impl LoginBase {
-    /// Derives a base from an IdP claim (`preferred_username` or an email).
+    /// Derives a base from an `IdP` claim (`preferred_username` or an email).
     ///
     /// Takes the local part of an email, drops a `+tag`, lowercases ASCII,
     /// removes characters outside `[a-z0-9._-]`, trims separators at both ends

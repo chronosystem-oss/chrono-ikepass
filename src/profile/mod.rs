@@ -10,6 +10,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::config::VpnConfig;
+use crate::domain::device::Os;
 use crate::i18n::Ui;
 
 /// Proposals per client (design §7.1). The `STRONGSWAN_*` strings are the same proposals in
@@ -65,11 +66,11 @@ pub enum Format {
 
 impl Format {
     /// The profile format offered for a device OS, if any.
-    pub fn for_os(os: &str) -> Option<Self> {
+    pub fn for_os(os: Os) -> Option<Self> {
         match os {
-            "ios" | "ipados" | "macos" => Some(Format::MobileConfig),
-            "windows" => Some(Format::PowerShell),
-            _ => None,
+            Os::Ios | Os::Ipados | Os::Macos => Some(Format::MobileConfig),
+            Os::Windows => Some(Format::PowerShell),
+            Os::Android | Os::Other => None,
         }
     }
 
@@ -177,10 +178,10 @@ mod tests {
         assert_eq!(stable_uuid(id, "a"), stable_uuid(id, "a"));
         assert_ne!(stable_uuid(id, "a"), stable_uuid(id, "b"));
         assert_eq!(stable_uuid(id, "a").get_version_num(), 8);
-        assert_eq!(Format::for_os("ios"), Some(Format::MobileConfig));
-        assert_eq!(Format::for_os("windows"), Some(Format::PowerShell));
-        assert_eq!(Format::for_os("android"), None);
-        assert_eq!(Format::for_os("other"), None);
+        assert_eq!(Format::for_os(Os::Ios), Some(Format::MobileConfig));
+        assert_eq!(Format::for_os(Os::Windows), Some(Format::PowerShell));
+        assert_eq!(Format::for_os(Os::Android), None);
+        assert_eq!(Format::for_os(Os::Other), None);
     }
 
     /// Whether a gateway proposal accepts a client proposal: the same core algorithms, and
@@ -190,8 +191,8 @@ mod tests {
         let split = |p: &str| -> (Vec<String>, Vec<String>) {
             let (ke, core): (Vec<&str>, Vec<&str>) = p.split('-').partition(|t| t.starts_with("ke1_"));
             (
-                core.iter().map(|t| t.to_string()).collect(),
-                ke.iter().map(|t| t.to_string()).collect(),
+                core.iter().map(ToString::to_string).collect(),
+                ke.iter().map(ToString::to_string).collect(),
             )
         };
         let (gc, gk) = split(gateway);

@@ -1,5 +1,5 @@
-//! M2: the rlm_rest internal API (authorize, post-auth, post-auth-reject, accounting),
-//! driven through the internal router with bodies shaped like FreeRADIUS 3.2 sends them.
+//! M2: the `rlm_rest` internal API (authorize, post-auth, post-auth-reject, accounting),
+//! driven through the internal router with bodies shaped like `FreeRADIUS` 3.2 sends them.
 
 #[path = "support/mmdb.rs"]
 mod mmdb;
@@ -127,7 +127,7 @@ fn basic(user: &str, pass: &str) -> String {
     )
 }
 
-/// rlm_rest `body = 'json'` attribute object.
+/// `rlm_rest` `body = 'json'` attribute object.
 fn attrs(pairs: &[(&str, &str, Value)]) -> Value {
     let mut m = serde_json::Map::new();
     for (name, ty, v) in pairs {

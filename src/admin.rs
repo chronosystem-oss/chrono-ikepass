@@ -16,10 +16,12 @@ use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
-use crate::audit::{self, Actor, Entry};
+use crate::audit::{self, Actor, AuditResult, Entry};
 use crate::config::{Config, NotifyEvent};
 use crate::dae::{self, Cause};
 use crate::devices::{self, DeviceError, Revoker};
+use crate::domain::device::{DeviceStatus, Os, RevokeReason};
+use crate::domain::text_enum::text_enum;
 use crate::outbox;
 use crate::storage::now_ms;
 use crate::users;
@@ -62,7 +64,7 @@ impl By {
             By::Api { .. } => "api",
         }
     }
-    fn entry(&self, action: &'static str, result: &'static str) -> Entry {
+    fn entry(&self, action: &'static str, result: AuditResult) -> Entry {
         let (actor, id) = self.actor();
         let mut e = Entry::new(actor, action, result).actor(id).ip(self.ip());
         if let By::Api { name, .. } = self {
@@ -86,8 +88,8 @@ pub struct DeviceRow {
     pub email: Option<String>,
     pub login_name: String,
     pub label: String,
-    pub os: String,
-    pub status: String,
+    pub os: Os,
+    pub status: DeviceStatus,
     pub created_at: i64,
     pub expires_at: i64,
     pub revoked_at: Option<i64>,
@@ -102,8 +104,8 @@ pub struct DeviceRow {
 pub struct DeviceFilter {
     /// Substring of the login name, label, user or email (case-insensitive).
     pub q: String,
-    /// Exact status, or empty for any.
-    pub status: String,
+    /// Exact status, or `None` for any.
+    pub status: Option<DeviceStatus>,
     pub limit: i64,
     pub offset: i64,
 }
@@ -129,16 +131,17 @@ pub async fn list_devices(pool: &SqlitePool, f: &DeviceFilter) -> Result<Vec<Dev
            AND a.expires_at > ?3) AS approval_until, \
          (SELECT COUNT(*) FROM sessions s WHERE s.device_id = d.id AND s.stopped_at IS NULL) AS open_sessions \
          FROM devices d JOIN users u ON u.id = d.user_id \
-         WHERE (?1 = '' OR d.status = ?1) AND (?2 = '%%' OR lower(d.login_name) LIKE ?2 ESCAPE '\\' \
+         WHERE (?1 IS NULL OR d.status = ?1) AND (?2 = '%%' OR lower(d.login_name) LIKE ?2 ESCAPE '\\' \
            OR lower(d.label) LIKE ?2 ESCAPE '\\' OR lower(u.login_base) LIKE ?2 ESCAPE '\\' \
            OR lower(COALESCE(u.email, '')) LIKE ?2 ESCAPE '\\') \
-         ORDER BY CASE d.status WHEN 'pending_admin' THEN 0 ELSE 1 END, d.created_at DESC LIMIT ?4 OFFSET ?5",
+         ORDER BY CASE d.status WHEN ?6 THEN 0 ELSE 1 END, d.created_at DESC LIMIT ?4 OFFSET ?5",
     )
-    .bind(&f.status)
+    .bind(f.status)
     .bind(like_pattern(f.q.trim()))
     .bind(now_ms())
     .bind(f.limit.clamp(1, 1000))
     .bind(f.offset.max(0))
+    .bind(DeviceStatus::PendingAdmin)
     .fetch_all(pool)
     .await
 }
@@ -170,8 +173,8 @@ impl From<DeviceError> for AdminError {
 async fn owner(
     conn: &mut SqliteConnection,
     id: Uuid,
-) -> Result<(users::User, String, String, String), AdminError> {
-    let row: Option<(Uuid, String, String, String)> =
+) -> Result<(users::User, DeviceStatus, String, String), AdminError> {
+    let row: Option<(Uuid, DeviceStatus, String, String)> =
         sqlx::query_as("SELECT user_id, status, login_name, label FROM devices WHERE id = ?1")
             .bind(id)
             .fetch_optional(&mut *conn)
@@ -185,17 +188,19 @@ async fn owner(
 /// sign-in; allowing grants no approval. Idempotent: `false` when already active.
 pub async fn allow(conn: &mut SqliteConnection, cfg: &Config, by: &By, id: Uuid) -> Result<bool, AdminError> {
     let (user, status, login, label) = owner(conn, id).await?;
-    match status.as_str() {
-        "pending_admin" => {}
-        "active" => return Ok(false),
-        _ => return Err(AdminError::NotPending),
+    match status {
+        DeviceStatus::PendingAdmin => {}
+        DeviceStatus::Active => return Ok(false),
+        DeviceStatus::Revoked | DeviceStatus::Expired => return Err(AdminError::NotPending),
     }
     let now = now_ms();
-    sqlx::query("UPDATE devices SET status = 'active' WHERE id = ?1 AND status = 'pending_admin'")
+    sqlx::query("UPDATE devices SET status = ?2 WHERE id = ?1 AND status = ?3")
         .bind(id)
+        .bind(DeviceStatus::Active)
+        .bind(DeviceStatus::PendingAdmin)
         .execute(&mut *conn)
         .await?;
-    let mut e = by.entry("device.allow", "ok").target(id.to_string());
+    let mut e = by.entry("device.allow", AuditResult::Ok).target(id.to_string());
     e.details["device_id"] = json!(id.to_string());
     e.details["login_name"] = json!(login);
     audit::append(conn, &e).await?;
@@ -225,12 +230,21 @@ pub async fn reject(
     id: Uuid,
 ) -> Result<bool, AdminError> {
     let (user, status, ..) = owner(conn, id).await?;
-    match status.as_str() {
-        "pending_admin" => {}
-        "revoked" => return Ok(false),
-        _ => return Err(AdminError::NotPending),
+    match status {
+        DeviceStatus::PendingAdmin => {}
+        DeviceStatus::Revoked => return Ok(false),
+        DeviceStatus::Active | DeviceStatus::Expired => return Err(AdminError::NotPending),
     }
-    Ok(devices::revoke_as(conn, cfg, &user, id, "admin_reject", by.revoker(), by.ip()).await?)
+    Ok(devices::revoke_as(
+        conn,
+        cfg,
+        &user,
+        id,
+        RevokeReason::AdminReject,
+        by.revoker(),
+        by.ip(),
+    )
+    .await?)
 }
 
 /// Revokes any live device and disconnects it (design §2.8). Idempotent.
@@ -241,7 +255,7 @@ pub async fn revoke(
     id: Uuid,
 ) -> Result<bool, AdminError> {
     let (user, ..) = owner(conn, id).await?;
-    Ok(devices::revoke_as(conn, cfg, &user, id, "admin", by.revoker(), by.ip()).await?)
+    Ok(devices::revoke_as(conn, cfg, &user, id, RevokeReason::Admin, by.revoker(), by.ip()).await?)
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -297,7 +311,9 @@ pub async fn disconnect(conn: &mut SqliteConnection, by: &By, session: Uuid) -> 
     } else {
         dae::enqueue_session(conn, session, Cause::AdminDisconnect).await?
     };
-    let mut e = by.entry("session.disconnect", "ok").target(device.to_string());
+    let mut e = by
+        .entry("session.disconnect", AuditResult::Ok)
+        .target(device.to_string());
     e.details["session_id"] = json!(session.to_string());
     e.details["nas"] = json!(nas);
     e.details["acct_session_id"] = json!(acct);
@@ -308,7 +324,7 @@ pub async fn disconnect(conn: &mut SqliteConnection, by: &By, session: Uuid) -> 
 
 /// Records an audit CSV / API export by an administrator.
 pub async fn record_export(pool: &SqlitePool, by: &By, filter: serde_json::Value, rows: usize) {
-    let mut e = by.entry("admin.audit_export", "ok");
+    let mut e = by.entry("admin.audit_export", AuditResult::Ok);
     e.details["filter"] = filter;
     e.details["rows"] = json!(rows);
     if let Err(err) = audit::record(pool, &e).await {
@@ -319,10 +335,16 @@ pub async fn record_export(pool: &SqlitePool, by: &By, filter: serde_json::Value
 // --- API tokens -------------------------------------------------------------------------
 
 pub const TOKEN_PREFIX: &str = "ikp_";
-pub const SCOPE_DEVICES_READ: &str = "devices:read";
-pub const SCOPE_DEVICES_REVOKE: &str = "devices:revoke";
-pub const SCOPE_AUDIT_READ: &str = "audit:read";
-pub const SCOPES: [&str; 3] = [SCOPE_DEVICES_READ, SCOPE_DEVICES_REVOKE, SCOPE_AUDIT_READ];
+
+text_enum! {
+    /// What an API token may do. The spellings are stored in `admin_tokens.scopes` and given to
+    /// `ikepass admin token create --scope`.
+    pub enum Scope {
+        DevicesRead = "devices:read",
+        DevicesRevoke = "devices:revoke",
+        AuditRead = "audit:read",
+    }
+}
 
 /// A new token, shown once. `Debug` is redacted.
 pub struct NewToken {
@@ -375,15 +397,13 @@ pub async fn create_token(
     if !valid_name(name) {
         return Err(TokenError::BadName);
     }
-    let scopes: Vec<String> = if scopes.is_empty() {
-        SCOPES.iter().map(|s| (*s).to_owned()).collect()
+    let scopes: Vec<Scope> = if scopes.is_empty() {
+        Scope::ALL.to_vec()
     } else {
-        for s in scopes {
-            if !SCOPES.contains(&s.as_str()) {
-                return Err(TokenError::BadScope(s.clone()));
-            }
-        }
-        scopes.to_vec()
+        scopes
+            .iter()
+            .map(|s| s.parse().map_err(|_| TokenError::BadScope(s.clone())))
+            .collect::<Result<_, _>>()?
     };
     let mut raw = zeroize::Zeroizing::new([0u8; 32]);
     getrandom::fill(raw.as_mut()).map_err(|e| TokenError::Random(e.to_string()))?;
@@ -413,7 +433,7 @@ pub async fn create_token(
     .await?;
     audit::append(
         &mut tx,
-        &Entry::new(Actor::System, "admin.token_create", "ok")
+        &Entry::new(Actor::System, "admin.token_create", AuditResult::Ok)
             .actor("cli")
             .target(id.to_string())
             .details(json!({ "name": name, "scopes": scopes, "expires_at": expires })),
@@ -464,7 +484,7 @@ pub async fn revoke_token(pool: &SqlitePool, name_or_id: &str) -> Result<bool, T
         .await?;
     audit::append(
         &mut tx,
-        &Entry::new(Actor::System, "admin.token_revoke", "ok")
+        &Entry::new(Actor::System, "admin.token_revoke", AuditResult::Ok)
             .actor("cli")
             .target(id.to_string())
             .details(json!({ "name": name })),
@@ -479,7 +499,7 @@ pub async fn revoke_token(pool: &SqlitePool, name_or_id: &str) -> Result<bool, T
 pub struct ApiToken {
     pub id: Uuid,
     pub name: String,
-    pub scopes: Vec<String>,
+    pub scopes: Vec<Scope>,
 }
 
 /// Looks the token up by its hash. Unknown, revoked and expired tokens give `None`.
@@ -509,7 +529,11 @@ pub async fn authenticate(pool: &SqlitePool, presented: &str) -> Result<Option<A
     Ok(Some(ApiToken {
         id,
         name,
-        scopes: serde_json::from_str(&scopes).unwrap_or_default(),
+        scopes: serde_json::from_str::<Vec<String>>(&scopes)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| s.parse().ok())
+            .collect(),
     }))
 }
 

@@ -1,7 +1,7 @@
 //! SQLite storage (design §5). PostgreSQL is deferred; SQL is kept portable where practical.
 //!
 //! Conventions (see docs/dev-notes.md):
-//! - ids are UUIDv7 stored as 16-byte BLOBs
+//! - ids are `UUIDv7` stored as 16-byte BLOBs
 //! - timestamps are INTEGER Unix milliseconds, UTC
 
 use std::path::PathBuf;
@@ -14,6 +14,8 @@ use sqlx::sqlite::{
 };
 
 use crate::config::StorageConfig;
+
+mod text_enum;
 
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite");
 
@@ -130,6 +132,7 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::device::{DeviceStatus, Os};
 
     #[test]
     fn sqlite_url_forms() {
@@ -156,14 +159,14 @@ mod tests {
         (dir, pool)
     }
 
-    /// 0007 rebuilds audit_log to allow actor `cli`: rows, seq, hashes and the counter survive.
+    /// 0007 rebuilds `audit_log` to allow actor `cli`: rows, seq, hashes and the counter survive.
     #[tokio::test]
     async fn audit_log_rebuild_keeps_the_chain() {
-        use crate::audit::{self, Actor, Entry};
+        use crate::audit::{self, Actor, AuditResult, Entry};
         let (_d, pool) = pool().await;
         MIGRATOR.run_to(6, &pool).await.unwrap();
         for action in ["a.one", "a.two", "a.three"] {
-            audit::record(&pool, &Entry::new(Actor::System, action, "ok"))
+            audit::record(&pool, &Entry::new(Actor::System, action, AuditResult::Ok))
                 .await
                 .unwrap();
         }
@@ -177,7 +180,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            audit::record(&pool, &Entry::new(Actor::Cli, "x", "ok"))
+            audit::record(&pool, &Entry::new(Actor::Cli, "x", AuditResult::Ok))
                 .await
                 .is_err(),
             "0006 refuses cli"
@@ -188,9 +191,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(before, after);
-        audit::record(&pool, &Entry::new(Actor::Cli, "a.four", "ok").actor("op"))
-            .await
-            .unwrap();
+        audit::record(
+            &pool,
+            &Entry::new(Actor::Cli, "a.four", AuditResult::Ok).actor("op"),
+        )
+        .await
+        .unwrap();
         let seq: i64 = sqlx::query_scalar("SELECT seq FROM audit_log WHERE action = 'a.four'")
             .fetch_one(&pool)
             .await
@@ -282,13 +288,15 @@ mod tests {
         let insert_device = |id: uuid::Uuid, owner: uuid::Uuid, suffix: &'static str, login: &'static str| {
             sqlx::query(
                 "INSERT INTO devices (id, user_id, login_name, suffix, label, os, status, created_at, expires_at) \
-                 VALUES (?1, ?2, ?3, ?4, 'phone', 'ios', 'active', ?5, ?5)",
+                 VALUES (?1, ?2, ?3, ?4, 'phone', ?6, ?7, ?5, ?5)",
             )
             .bind(id)
             .bind(owner)
             .bind(login)
             .bind(suffix)
             .bind(now)
+            .bind(Os::Ios)
+            .bind(DeviceStatus::Active)
         };
         insert_device(uuid::Uuid::now_v7(), user, "k7mq", "alice+k7mq@vpn.example.com")
             .execute(&pool)

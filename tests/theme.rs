@@ -79,7 +79,10 @@ async fn serves_only_the_listed_files_with_their_types() {
         assert_eq!(r.headers["cross-origin-resource-policy"], "same-origin", "{path}");
         common_headers(&path, &r);
         let csp = r.headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
-        if name.ends_with(".svg") {
+        if std::path::Path::new(&name)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+        {
             // Scripts never run in the SVG; its own <style> applies.
             assert!(
                 csp.starts_with("default-src 'none'") && csp.contains("sandbox"),
@@ -129,7 +132,7 @@ async fn serves_only_the_listed_files_with_their_types() {
         )
         .await;
     assert_eq!(r.status, StatusCode::NOT_MODIFIED);
-    assert!(r.body.is_empty());
+    assert_eq!(r.body, [] as [u8; 0]);
 
     // The pages link the theme after app.css, with the logo, its dark variant and the icon.
     let html = app.get("/").await.text();

@@ -1,17 +1,17 @@
-//! Internal listener for FreeRADIUS rlm_rest (design §4.2).
+//! Internal listener for `FreeRADIUS` `rlm_rest` (design §4.2).
 //!
 //! Every request needs HTTP Basic with the shared token; while not ready the
-//! listener answers 503 so FreeRADIUS fails closed. Any database or crypto error is a
-//! 500 (rlm_rest `fail`, so Access-Reject). Refusal reasons stay in the audit log.
+//! listener answers 503 so `FreeRADIUS` fails closed. Any database or crypto error is a
+//! 500 (`rlm_rest` `fail`, so Access-Reject). Refusal reasons stay in the audit log.
 //!
-//! | endpoint | accept | refuse | rlm_rest |
+//! | endpoint | accept | refuse | `rlm_rest` |
 //! |---|---|---|---|
 //! | authorize | 200 `control:NT-Password` | 404 unknown user, 401 otherwise | notfound / reject |
 //! | post-auth | 200 Session-Timeout, Class, Acct-Interim-Interval | 401 | invalid (Reject) |
 //! | post-auth-reject | 204 | - | ok |
 //! | accounting | 204 | - | ok |
 //!
-//! A body that is not a JSON object is 400 (rlm_rest `invalid`).
+//! A body that is not a JSON object is 400 (`rlm_rest` `invalid`).
 
 use std::time::Instant;
 
@@ -32,7 +32,7 @@ use crate::radius::attrs::Attrs;
 use crate::radius::{self, Accounted, Authorized, PostAuth, RadiusError, Reason};
 use crate::telemetry::names;
 
-/// rlm_rest bodies are a few hundred bytes; EAP-Message adds at most a few KiB.
+/// `rlm_rest` bodies are a few hundred bytes; EAP-Message adds at most a few KiB.
 const BODY_LIMIT: usize = 64 * 1024;
 
 pub(super) fn router(state: AppState) -> Router {

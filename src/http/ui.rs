@@ -14,11 +14,13 @@ use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
 use super::i18n::{self, Lang, Ui};
 use super::notice::{self, Notice};
-use super::session::{self, Authed, PURPOSE_APPROVE, PURPOSE_ISSUE};
+use super::session::{self, Authed};
 use super::{AppState, hold_own_tunnel};
 use crate::approvals::{self, ApprovalError};
 use crate::config::Locale;
 use crate::devices::{self, Device, DeviceError, IssueRequest, PickupError, PickupStep};
+use crate::domain::device::{DeviceStatus, Os, RevokeReason};
+use crate::domain::purpose::Purpose;
 use crate::profile::{self, Format, android};
 use crate::storage::now_ms;
 use crate::timezone::DisplayZone;
@@ -56,7 +58,7 @@ struct ReauthPage<'a> {
 /// A POST that needs a recent sign-in (`purpose`) without one (design §4.3).
 ///
 /// Not a redirect: CSP `form-action 'self'` also covers the redirects that follow a form
-/// submission, so a 303 to `/login` and on to the IdP's origin is blocked by Safari and
+/// submission, so a 303 to `/login` and on to the `IdP`'s origin is blocked by Safari and
 /// Chrome without a word. This page links to `/login` instead (a GET navigation, which
 /// form-action does not cover). The sign-in returns to `back` with the `reauth-<action>`
 /// notice; the action itself is not replayed, the user presses its button again.
@@ -65,7 +67,7 @@ fn fresh_auth_needed(
     auth: &Authed,
     headers: &HeaderMap,
     locale: Locale,
-    purpose: &str,
+    purpose: Purpose,
     action: &str,
     back: &str,
 ) -> Result<Response, AppError> {
@@ -135,28 +137,22 @@ pub(super) struct DeviceView {
 
 impl DeviceView {
     fn new(t: &'static Ui, zone: &DisplayZone, d: Device, now: i64) -> Self {
-        let live = d.status == "active" || d.status == "pending_admin";
-        let can_approve = d.status == "active" && d.expires_at > now;
+        let live = d.status.is_live();
+        let can_approve = d.status == DeviceStatus::Active && d.expires_at > now;
         let until = d.approval_until.filter(|u| can_approve && *u > now);
         Self {
             approval_left: until.map(|u| t.fmt("remaining", &[("time", &t.duration(u - now))])),
             approved: until.is_some(),
             can_approve,
             id: d.id,
-            os_name: t.os_name(&d.os),
-            status: t.status(&d.status),
+            os_name: t.os_name(d.os),
+            status: t.status(d.status),
             created: zone.format_ms(d.created_at),
             expires: zone.format_ms(d.expires_at),
-            approval: until
-                .map(|u| zone.format_ms(u))
-                .unwrap_or_else(|| t.get("none").into()),
+            approval: until.map_or_else(|| t.get("none").into(), |u| zone.format_ms(u)),
             label: d.label,
             login_name: d.login_name,
-            tone: match d.status.as_str() {
-                "active" => "ok",
-                "pending_admin" => "wait",
-                _ => "off",
-            },
+            tone: status_tone(d.status),
             live,
             replaces: d.replaces_device_id,
         }
@@ -165,6 +161,10 @@ impl DeviceView {
 
 #[derive(Template)]
 #[template(path = "devices.html")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "template context; each flag is read by the template"
+)]
 struct DevicesPage<'a> {
     t: &'a Ui,
     brand: &'a crate::theme::Brand,
@@ -202,10 +202,7 @@ pub(super) async fn list(
     let mut conn = state.pool.acquire().await?;
     let rows = devices::list(&mut conn, auth.user.id).await?;
     let now = now_ms();
-    let live = rows
-        .iter()
-        .filter(|d| d.status == "active" || d.status == "pending_admin")
-        .count();
+    let live = rows.iter().filter(|d| d.status.is_live()).count();
     render(
         DevicesPage {
             t,
@@ -242,23 +239,32 @@ struct NewDevicePage<'a> {
 }
 
 /// Best guess from the User-Agent; the user can change it.
-fn suggest_os(headers: &HeaderMap) -> &'static str {
+/// Badge style of a status: `ok`, `wait` or `off`.
+pub(super) fn status_tone(s: DeviceStatus) -> &'static str {
+    match s {
+        DeviceStatus::Active => "ok",
+        DeviceStatus::PendingAdmin => "wait",
+        DeviceStatus::Revoked | DeviceStatus::Expired => "off",
+    }
+}
+
+fn suggest_os(headers: &HeaderMap) -> Os {
     let ua = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
     if ua.contains("iPhone") || ua.contains("iPod") {
-        "ios"
+        Os::Ios
     } else if ua.contains("iPad") {
-        "ipados"
+        Os::Ipados
     } else if ua.contains("Android") {
-        "android"
+        Os::Android
     } else if ua.contains("Macintosh") {
-        "macos"
+        Os::Macos
     } else if ua.contains("Windows") {
-        "windows"
+        Os::Windows
     } else {
-        "other"
+        Os::Other
     }
 }
 
@@ -283,7 +289,7 @@ pub(super) async fn new_form(
     {
         return Err(Code::DeviceLimit.into());
     }
-    if !auth.session.is_fresh_for(PURPOSE_ISSUE, now_ms()) {
+    if !auth.session.is_fresh_for(Purpose::Issue, now_ms()) {
         return Ok(issue_login());
     }
     render(
@@ -296,9 +302,9 @@ pub(super) async fn new_form(
             idempotency_key: Uuid::now_v7().to_string(),
             os_options: {
                 let suggested = suggest_os(&headers);
-                devices::OS_VALUES
+                Os::ALL
                     .iter()
-                    .map(|o| (*o, t.os_name(o), *o == suggested))
+                    .map(|o| (o.as_str(), t.os_name(*o), *o == suggested))
                     .collect()
             },
             notices: n.notices(t),
@@ -335,7 +341,7 @@ async fn issue_common(
     key: &str,
 ) -> Result<Response, AppError> {
     let now = now_ms();
-    if !auth.session.is_fresh_for(PURPOSE_ISSUE, now) {
+    if !auth.session.is_fresh_for(Purpose::Issue, now) {
         return Err(AppError::new(Code::FreshAuthRequired).with_action("/login?purpose=issue"));
     }
     state
@@ -363,21 +369,22 @@ pub(super) async fn issue(
     Form(f): Form<IssueForm>,
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
-    if !auth.session.is_fresh_for(PURPOSE_ISSUE, now_ms()) {
+    if !auth.session.is_fresh_for(Purpose::Issue, now_ms()) {
         return fresh_auth_needed(
             &state,
             &auth,
             &headers,
             locale,
-            PURPOSE_ISSUE,
+            Purpose::Issue,
             "issue",
             "/devices/new",
         );
     }
     let key = idem_key(&headers, &f.idempotency_key).to_owned();
+    let os = devices::check_os(&f.os).map_err(device_error)?;
     let req = IssueRequest {
         label: f.label,
-        os: f.os,
+        os,
         replaces: None,
     };
     issue_common(&state, &auth, req, &key).await
@@ -505,9 +512,16 @@ pub(super) async fn revoke(
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let since = now_ms();
-    let changed = devices::revoke(&mut tx, &state.config, &auth.user, id, "user", auth.ip.clone())
-        .await
-        .map_err(device_error)?;
+    let changed = devices::revoke(
+        &mut tx,
+        &state.config,
+        &auth.user,
+        id,
+        RevokeReason::User,
+        auth.ip.clone(),
+    )
+    .await
+    .map_err(device_error)?;
     let held = changed && hold_own_tunnel(&state, &mut tx, auth.ip.as_deref(), since).await?;
     tx.commit().await?;
     if changed {
@@ -557,9 +571,9 @@ pub(super) async fn rotate(
 ) -> Result<Response, AppError> {
     session::verify_csrf(&headers, &state.config.server.public_url, &auth.session, &f.csrf)?;
     let old = owned(&state, &auth, id).await?;
-    if !auth.session.is_fresh_for(PURPOSE_ISSUE, now_ms()) {
+    if !auth.session.is_fresh_for(Purpose::Issue, now_ms()) {
         let back = format!("/devices/{id}");
-        return fresh_auth_needed(&state, &auth, &headers, locale, PURPOSE_ISSUE, "rotate", &back);
+        return fresh_auth_needed(&state, &auth, &headers, locale, Purpose::Issue, "rotate", &back);
     }
     let key = idem_key(&headers, &f.idempotency_key).to_owned();
     let req = IssueRequest {
@@ -583,7 +597,7 @@ fn approval_error(e: ApprovalError) -> AppError {
 fn geo_of(state: &AppState, ip: Option<&str>) -> crate::radius::geo::GeoInfo {
     match (state.radius.geo(), ip.and_then(|i| i.parse().ok())) {
         (Some(g), Some(ip)) if state.config.geo.enabled => g.lookup(ip),
-        _ => Default::default(),
+        _ => crate::radius::geo::GeoInfo::default(),
     }
 }
 
@@ -635,7 +649,15 @@ pub(super) async fn approve(
         // The device must exist and be the caller's before sending them to the IdP.
         owned(&state, &auth, id).await?;
         let back = f.back(id);
-        return fresh_auth_needed(&state, &auth, &headers, locale, PURPOSE_APPROVE, "approve", &back);
+        return fresh_auth_needed(
+            &state,
+            &auth,
+            &headers,
+            locale,
+            Purpose::Approve,
+            "approve",
+            &back,
+        );
     }
     state
         .limits
@@ -684,13 +706,13 @@ pub(super) enum PickupKind {
 }
 
 impl PickupKind {
-    fn for_os(os: &str) -> Self {
+    fn for_os(os: Os) -> Self {
         match os {
-            "ios" | "ipados" => PickupKind::Ios,
-            "macos" => PickupKind::MacOs,
-            "windows" => PickupKind::Windows,
-            "android" => PickupKind::Android,
-            _ => PickupKind::Other,
+            Os::Ios | Os::Ipados => PickupKind::Ios,
+            Os::Macos => PickupKind::MacOs,
+            Os::Windows => PickupKind::Windows,
+            Os::Android => PickupKind::Android,
+            Os::Other => PickupKind::Other,
         }
     }
 }
@@ -771,7 +793,7 @@ async fn release(
     token: &str,
     step: PickupStep,
 ) -> Result<(Authed, devices::Released), AppError> {
-    let ip = ip.map(|c| c.0.0.to_string()).unwrap_or_else(|| "unknown".into());
+    let ip = ip.map_or_else(|| "unknown".into(), |c| c.0.0.to_string());
     state.limits.pickup.check(&ip).map_err(AppError::rate_limited)?;
     // Bound to the browser session that issued it (design §2.4).
     let auth = auth.ok_or(Code::AuthRequired)?;
@@ -813,8 +835,8 @@ pub(super) async fn pickup_page(
     let vpn = &state.config.vpn;
     let device = &released.device;
     let secret = released.secret.expose_secret();
-    let kind = PickupKind::for_os(&device.os);
-    let format = Format::for_os(&device.os);
+    let kind = PickupKind::for_os(device.os);
+    let format = Format::for_os(device.os);
     let file = match format {
         Some(Format::PowerShell) => profile::windows::filename(&device.login_name),
         _ => String::new(),
@@ -886,7 +908,7 @@ async fn pickup_profile(
     expected: Format,
 ) -> Result<Response, AppError> {
     let (_, released) = release(&state, ip, auth, &token, PickupStep::Profile).await?;
-    let format = Format::for_os(&released.device.os).ok_or(Code::TokenExpired)?;
+    let format = Format::for_os(released.device.os).ok_or(Code::TokenExpired)?;
     // The payload is gone after this download, so a wrong path (e.g. install.ps1 for an
     // iPhone) still serves the device's own format rather than an error that wastes it.
     if format != expected {

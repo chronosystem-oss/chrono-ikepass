@@ -13,6 +13,7 @@ use fluent_bundle::{FluentArgs, FluentResource, FluentValue};
 use fluent_syntax::ast;
 
 use crate::config::Locale;
+use crate::domain::device::{DeviceStatus, Os};
 
 pub const LOCALES: [Locale; 2] = [Locale::Ja, Locale::En];
 
@@ -105,12 +106,11 @@ impl Ui {
     /// A message without variables. An unknown id returns the id itself (and is caught by
     /// the completeness tests).
     pub fn get<'a>(&'a self, id: &'a str) -> &'a str {
-        match self.plain.get(id) {
-            Some(s) => s,
-            None => {
-                tracing::warn!(locale = self.lang(), id, "missing message");
-                id
-            }
+        if let Some(s) = self.plain.get(id) {
+            s
+        } else {
+            tracing::warn!(locale = self.lang(), id, "missing message");
+            id
         }
     }
 
@@ -144,25 +144,24 @@ impl Ui {
         )
     }
 
-    pub fn status(&self, s: &str) -> &str {
-        match s {
-            "active" => self.get("status-active"),
-            "pending_admin" => self.get("status-pending_admin"),
-            "revoked" => self.get("status-revoked"),
-            "expired" => self.get("status-expired"),
-            _ => self.get("status-unknown"),
-        }
+    pub fn status(&self, s: DeviceStatus) -> &str {
+        self.get(match s {
+            DeviceStatus::Active => "status-active",
+            DeviceStatus::PendingAdmin => "status-pending_admin",
+            DeviceStatus::Revoked => "status-revoked",
+            DeviceStatus::Expired => "status-expired",
+        })
     }
 
-    pub fn os_name(&self, s: &str) -> &str {
-        match s {
-            "ios" => self.get("os-ios"),
-            "ipados" => self.get("os-ipados"),
-            "macos" => self.get("os-macos"),
-            "windows" => self.get("os-windows"),
-            "android" => self.get("os-android"),
-            _ => self.get("os-other"),
-        }
+    pub fn os_name(&self, s: Os) -> &str {
+        self.get(match s {
+            Os::Ios => "os-ios",
+            Os::Ipados => "os-ipados",
+            Os::Macos => "os-macos",
+            Os::Windows => "os-windows",
+            Os::Android => "os-android",
+            Os::Other => "os-other",
+        })
     }
 
     /// Remaining time, rounded down to minutes: `8h 12m` / `8 時間 12 分`.
@@ -376,11 +375,11 @@ mod tests {
                     "{code:?}"
                 );
             }
-            for s in ["active", "pending_admin", "revoked", "expired", "x"] {
-                assert!(!t.status(s).starts_with("status-"));
+            for s in DeviceStatus::ALL {
+                assert!(!t.status(*s).starts_with("status-"));
             }
-            for o in crate::devices::OS_VALUES {
-                assert!(!t.os_name(o).starts_with("os-"));
+            for o in Os::ALL {
+                assert!(!t.os_name(*o).starts_with("os-"));
             }
         }
     }

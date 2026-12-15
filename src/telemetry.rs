@@ -10,6 +10,8 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
 use crate::config::{LogConfig, LogFormat};
+use crate::domain::channel::Channel;
+use crate::domain::device::DeviceStatus;
 
 /// Installs the global subscriber. Later calls are ignored (tests, CLI re-entry).
 pub fn init_logging(cfg: &LogConfig) {
@@ -34,6 +36,7 @@ pub fn init_logging(cfg: &LogConfig) {
 }
 
 /// Process-wide Prometheus recorder. Shared by every server started in this process.
+#[expect(clippy::expect_used, reason = "the bucket list is a non-empty constant")]
 pub fn metrics_handle() -> PrometheusHandle {
     static HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
     HANDLE
@@ -116,7 +119,13 @@ pub mod names {
 
 fn describe_metrics() {
     use metrics::{Unit, describe_counter, describe_gauge, describe_histogram};
-    use names::*;
+    use names::{
+        ADMIN_ACTIONS_TOTAL, API_REQUESTS_TOTAL, APPROVALS_ACTIVE, AUDIT_EXPORT_TOTAL, BUILD_INFO, DAE_TOTAL,
+        DEVICES, FLAGS_TOTAL, GEO_LOADED, HTTP_REQUEST_SECONDS, HTTP_REQUESTS_TOTAL, LOGIN_DENIED_TOTAL,
+        NOTIFY_DROPPED_TOTAL, NOTIFY_FAILURES_TOTAL, NOTIFY_SENT_TOTAL, RADIUS_ACCOUNTING_TOTAL,
+        RADIUS_AUTHORIZE_TOTAL, RADIUS_POSTAUTH_TOTAL, RADIUS_REJECTS_TOTAL, RADIUS_REQUEST_SECONDS, READY,
+        SCHEDULER_ACTIONS_TOTAL, SCHEDULER_RUNS_TOTAL, SESSIONS_ACTIVE,
+    };
     describe_gauge!(BUILD_INFO, "Build information (always 1)");
     describe_gauge!(READY, "1 when all readiness checks pass");
     describe_counter!(HTTP_REQUESTS_TOTAL, "HTTP requests by listener, route and status");
@@ -179,7 +188,12 @@ fn describe_metrics() {
 /// Registers the known label values at zero so every metric of design §8.1 is scraped
 /// from the start (a counter that never fired would otherwise be missing).
 fn init_series() {
-    use names::*;
+    use names::{
+        ADMIN_ACTIONS_TOTAL, API_REQUESTS_TOTAL, APPROVALS_ACTIVE, AUDIT_EXPORT_TOTAL, DAE_TOTAL, DEVICES,
+        FLAGS_TOTAL, GEO_LOADED, LOGIN_DENIED_TOTAL, NOTIFY_DROPPED_TOTAL, NOTIFY_FAILURES_TOTAL,
+        NOTIFY_SENT_TOTAL, RADIUS_ACCOUNTING_TOTAL, RADIUS_AUTHORIZE_TOTAL, RADIUS_POSTAUTH_TOTAL,
+        RADIUS_REJECTS_TOTAL, SCHEDULER_ACTIONS_TOTAL, SCHEDULER_RUNS_TOTAL,
+    };
     for result in ["ok", "no_approval", "revoked", "expired", "unknown"] {
         metrics::counter!(RADIUS_AUTHORIZE_TOTAL, "result" => result).absolute(0);
         metrics::counter!(RADIUS_POSTAUTH_TOTAL, "result" => result).absolute(0);
@@ -190,10 +204,10 @@ fn init_series() {
     for kind in ["country_change", "asn_change"] {
         metrics::counter!(FLAGS_TOTAL, "kind" => kind).absolute(0);
     }
-    for channel in ["email", "webhook"] {
-        metrics::counter!(NOTIFY_FAILURES_TOTAL, "channel" => channel).absolute(0);
-        metrics::counter!(NOTIFY_SENT_TOTAL, "channel" => channel).absolute(0);
-        metrics::counter!(NOTIFY_DROPPED_TOTAL, "channel" => channel).absolute(0);
+    for channel in Channel::ALL {
+        metrics::counter!(NOTIFY_FAILURES_TOTAL, "channel" => channel.as_str()).absolute(0);
+        metrics::counter!(NOTIFY_SENT_TOTAL, "channel" => channel.as_str()).absolute(0);
+        metrics::counter!(NOTIFY_DROPPED_TOTAL, "channel" => channel.as_str()).absolute(0);
     }
     for result in ["ok", "error"] {
         metrics::counter!(SCHEDULER_RUNS_TOTAL, "result" => result).absolute(0);
@@ -209,8 +223,8 @@ fn init_series() {
     ] {
         metrics::counter!(SCHEDULER_ACTIONS_TOTAL, "action" => action).absolute(0);
     }
-    for status in ["pending_admin", "active", "revoked", "expired"] {
-        metrics::gauge!(DEVICES, "status" => status).set(0.0);
+    for status in DeviceStatus::ALL {
+        metrics::gauge!(DEVICES, "status" => status.as_str()).set(0.0);
     }
     metrics::gauge!(APPROVALS_ACTIVE).set(0.0);
     metrics::gauge!(GEO_LOADED).set(0.0);

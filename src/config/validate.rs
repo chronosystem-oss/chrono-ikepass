@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 
-use super::schema::*;
+use super::schema::{
+    Config, CryptoConfig, GeoConfig, NasConfig, NotifyConfig, NotifyEvent, OidcConfig, PolicyConfig,
+    RadiusConfig, Reauth, RetentionConfig, StorageConfig, TlsMode, UiConfig, VpnConfig,
+};
 use crate::crypto::is_valid_key_id;
 use crate::domain::login::is_valid_domain;
 
@@ -236,7 +239,7 @@ fn sign_in_restrictions(o: &OidcConfig, p: &PolicyConfig, r: &mut Report) {
         if name.trim().is_empty() {
             r.error("oidc.required_claims must not contain an empty claim name");
         }
-        if values.is_empty() || values.iter().any(|v| v.is_empty()) {
+        if values.is_empty() || values.iter().any(std::string::String::is_empty) {
             r.error(format!(
                 "oidc.required_claims.{name} must list at least one non-empty value"
             ));
@@ -282,7 +285,7 @@ fn vpn(v: &VpnConfig, r: &mut Report) {
     }
     if v.display_name.trim().is_empty() {
         r.error("vpn.display_name must not be empty");
-    } else if v.display_name.chars().count() > 64 || v.display_name.chars().any(|c| c.is_control()) {
+    } else if v.display_name.chars().count() > 64 || v.display_name.chars().any(char::is_control) {
         r.error("vpn.display_name must be at most 64 characters without control characters");
     }
     for route in &v.windows_split_routes {

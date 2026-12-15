@@ -1,6 +1,6 @@
 //! M5: admin UI and API (authorization, actions, audit view and CSV, policy), notification
 //! delivery (SMTP STARTTLS / SMTPS, signed webhooks, backoff, reminders, language), the audit
-//! CLI, GeoIP flags from an MMDB file, the JSON Lines export and the metrics.
+//! CLI, `GeoIP` flags from an `MMDB` file, the JSON Lines export and the metrics.
 
 mod common;
 #[path = "support/hook.rs"]
@@ -25,6 +25,7 @@ use secrecy::ExposeSecret as _;
 use seed::{DAY_MS, HOUR_MS, Seeder, now_ms};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
+use std::fmt::Write as _;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -75,7 +76,7 @@ async fn latest_device(pool: &SqlitePool) -> Uuid {
 // --- admin UI ---------------------------------------------------------------------------
 
 /// Every admin route: anonymous browsers are sent to sign in (GET) or get 401 (POST); a
-/// signed-in user outside admin_groups gets 403 everywhere, even with a valid CSRF token.
+/// signed-in user outside `admin_groups` gets 403 everywhere, even with a valid CSRF token.
 #[tokio::test]
 async fn admin_routes_are_for_admins_only() {
     let idp = MockIdp::start().await;
@@ -358,6 +359,9 @@ from = "ikepass@example.com"
     assert!(found.contains("laptop") && found.contains("tablet"));
     let found = adm.get("/admin/devices?status=active").await.text();
     assert!(!found.contains("laptop"));
+    // An unknown status is ignored, as before.
+    let found = adm.get("/admin/devices?status=nonsense").await.text();
+    assert!(found.contains("laptop") && found.contains("tablet"));
 }
 
 #[tokio::test]
@@ -381,9 +385,13 @@ async fn audit_view_csv_and_policy() {
     ] {
         ikepass::audit::record(
             &pool,
-            &ikepass::audit::Entry::new(ikepass::audit::Actor::System, "test.csv", "ok")
-                .actor(actor)
-                .target(target),
+            &ikepass::audit::Entry::new(
+                ikepass::audit::Actor::System,
+                "test.csv",
+                ikepass::audit::AuditResult::Ok,
+            )
+            .actor(actor)
+            .target(target),
         )
         .await
         .unwrap();
@@ -637,6 +645,19 @@ async fn admin_api_tokens_scopes_and_idempotent_revoke() {
     )
     .await;
     assert!(json_of(&r)["devices"].as_array().unwrap().is_empty());
+    // A name that is not a status matches nothing; an empty one filters nothing.
+    for (query, want) in [("status=nonsense", 0), ("status=", 1)] {
+        let r = api(
+            &mut app,
+            "GET",
+            &format!("/api/v1/devices?{query}"),
+            Some(&full),
+            None,
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert_eq!(json_of(&r)["devices"].as_array().unwrap().len(), want, "{query}");
+    }
 
     // Scopes.
     let path = format!("/api/v1/devices/{}/revoke", d.device_id);
@@ -710,7 +731,7 @@ async fn admin_api_tokens_scopes_and_idempotent_revoke() {
     let rest = json_of(&r)["entries"].as_array().unwrap().clone();
     assert!(rest.iter().all(|e| e["seq"].as_i64().unwrap() > next));
     assert!(rest.iter().any(|e| e["action"] == "device.revoke"));
-    assert!(rest[0]["hash"].as_str().unwrap().len() == 64);
+    assert_eq!(rest[0]["hash"].as_str().unwrap().len(), 64);
 
     // A revoked or expired token stops working.
     assert!(admin::revoke_token(&pool, "dash").await.unwrap());
@@ -904,10 +925,12 @@ timeout_secs = 5
         port = smtp.port,
     );
     if let Some(h) = hook {
-        s.push_str(&format!(
+        write!(
+            s,
             "\n[[notify.webhook]]\nurl = \"{}\"\nsecret_env = \"IKEPASS_WEBHOOK_SECRET\"\nevents = [\"device_issued\", \"device_revoked\"]\n",
             h.url
-        ));
+        )
+        .unwrap();
     }
     s
 }
@@ -1398,7 +1421,7 @@ async fn mmdb_geo_flags_country_changes() {
 
     // SIGHUP rereads the database; a broken file keeps the previous one.
     std::fs::write(&path, b"not a database").unwrap();
-    ikepass::server::reload(&app.state, &Default::default()).await;
+    ikepass::server::reload(&app.state, &ikepass::server::TlsReloader::default()).await;
     let reload = audit(&pool, "system.reload").await;
     assert_eq!(reload.last().unwrap().2["errors"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -1555,10 +1578,7 @@ async fn metrics_are_complete_and_anonymous() {
             continue;
         };
         for kv in labels.split("\",") {
-            let v = kv
-                .split_once("=\"")
-                .map(|(_, v)| v.trim_end_matches('"'))
-                .unwrap_or_default();
+            let v = kv.split_once("=\"").map_or("", |(_, v)| v.trim_end_matches('"'));
             assert!(!v.contains('@') && !v.contains("alice"), "{line}");
             assert!(!ip(v), "{line}");
         }

@@ -1,4 +1,4 @@
-//! Decisions behind the rlm_rest internal API (design §2.6, §4.2, §8.4).
+//! Decisions behind the `rlm_rest` internal API (design §2.6, §4.2, §8.4).
 //!
 //! - authorize: read only. Returns the NT hash for an active device with a live approval.
 //! - post-auth: re-checks, computes Session-Timeout / Class, records the accept and
@@ -22,10 +22,11 @@ use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::audit::{self, Actor, Entry};
+use crate::audit::{self, Actor, AuditResult, Entry};
 use crate::config::{Config, NotifyEvent};
 use crate::crypto::{CryptoError, Keyring, Sealed, nonce_from_slice};
 use crate::devices::{self, DeviceError, Revoker};
+use crate::domain::device::{DeviceStatus, RevokeReason};
 use crate::domain::nthash::{NT_HASH_LEN, NtHash};
 use crate::storage::now_ms;
 use crate::telemetry::names;
@@ -166,7 +167,7 @@ struct DeviceRow {
     id: Uuid,
     user_id: Uuid,
     login_name: String,
-    status: String,
+    status: DeviceStatus,
     expires_at: i64,
     nt_hash_ct: Option<Vec<u8>>,
     nt_hash_nonce: Option<Vec<u8>>,
@@ -196,11 +197,11 @@ async fn load(conn: &mut SqliteConnection, login: &str, now: i64) -> Result<Opti
 
 /// Design §2.3: active, within the credential lifetime and with a live approval.
 fn check(row: &DeviceRow, now: i64) -> Result<(), Reason> {
-    match row.status.as_str() {
-        "active" => {}
-        "pending_admin" => return Err(Reason::PendingAdmin),
-        "revoked" => return Err(Reason::Revoked),
-        _ => return Err(Reason::Expired),
+    match row.status {
+        DeviceStatus::Active => {}
+        DeviceStatus::PendingAdmin => return Err(Reason::PendingAdmin),
+        DeviceStatus::Revoked => return Err(Reason::Revoked),
+        DeviceStatus::Expired => return Err(Reason::Expired),
     }
     if row.expires_at <= now {
         return Err(Reason::Expired);
@@ -372,7 +373,7 @@ async fn post_auth_inner(
     .await?;
     audit::append(
         &mut tx,
-        &Entry::new(Actor::Radius, "radius.accept", "ok")
+        &Entry::new(Actor::Radius, "radius.accept", AuditResult::Ok)
             .actor(nas)
             .target(row.id.to_string())
             .details(json!({
@@ -411,7 +412,17 @@ async fn retire_replaced(
     let owner = users::get(conn, row.user_id)
         .await?
         .ok_or(RadiusError::Inconsistent("device without an owner"))?;
-    match devices::revoke_as(conn, cfg, &owner, old, "rotated", Revoker::System, None).await {
+    match devices::revoke_as(
+        conn,
+        cfg,
+        &owner,
+        old,
+        RevokeReason::Rotated,
+        Revoker::System,
+        None,
+    )
+    .await
+    {
         Ok(true) => Ok(Some(old)),
         Ok(false) | Err(DeviceError::NotFound) => Ok(None),
         Err(e) => Err(e.into()),
@@ -490,7 +501,7 @@ async fn write_reject(
         obj.insert("first_at".into(), r.first_at.into());
         obj.insert("last_at".into(), r.last_at.into());
     }
-    let mut entry = Entry::new(Actor::Radius, "radius.reject", "reject").details(details);
+    let mut entry = Entry::new(Actor::Radius, "radius.reject", AuditResult::Reject).details(details);
     if let Some(n) = &key.nas {
         entry = entry.actor(n.clone());
     }
@@ -535,7 +546,7 @@ pub enum AcctStatus {
 }
 
 impl AcctStatus {
-    /// Names (rlm_rest default) or numbers (`raw_value = yes`), RFC 2866 §5.1.
+    /// Names (`rlm_rest` default) or numbers (`raw_value = yes`), RFC 2866 §5.1.
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "Start" | "1" => AcctStatus::Start,
@@ -632,7 +643,7 @@ async fn accounting_inner(
         if closed > 0 {
             audit::append(
                 &mut tx,
-                &Entry::new(Actor::Radius, "session.stop", "ok")
+                &Entry::new(Actor::Radius, "session.stop", AuditResult::Ok)
                     .actor(nas)
                     .details(json!({ "nas": nas, "reason": status.as_str(), "closed": closed })),
             )
@@ -679,17 +690,28 @@ async fn accounting_inner(
     }
 
     let outcome = match (status, existing) {
-        (AcctStatus::Start, Some(_)) => Accounted::Duplicate,
+        (AcctStatus::Start, Some(_)) | (AcctStatus::Interim | AcctStatus::Stop, Some((_, Some(_)))) => {
+            Accounted::Duplicate
+        }
         (AcctStatus::Start, None) => {
             let flags =
                 mismatch_flags(&mut tx, cfg, state, device_id, req.calling_station.as_deref()).await?;
             insert_session(
-                &mut tx, device_id, nas, &acct_id, &framed_ip, req, at, None, None, &flags,
+                &mut tx,
+                device_id,
+                nas,
+                &acct_id,
+                framed_ip.as_deref(),
+                req,
+                at,
+                None,
+                None,
+                &flags,
             )
             .await?;
             audit::append(
                 &mut tx,
-                &Entry::new(Actor::Radius, "session.start", "ok")
+                &Entry::new(Actor::Radius, "session.start", AuditResult::Ok)
                     .actor(nas)
                     .target(device_id.to_string())
                     .details(json!({
@@ -703,9 +725,6 @@ async fn accounting_inner(
                 raise_flags(&mut tx, cfg, device_id, user_id, nas, &acct_id, req, &flags).await?;
             }
             Accounted::Recorded
-        }
-        (AcctStatus::Interim, Some((_, Some(_)))) | (AcctStatus::Stop, Some((_, Some(_)))) => {
-            Accounted::Duplicate
         }
         (AcctStatus::Interim, Some((_, None))) => {
             sqlx::query(
@@ -732,7 +751,7 @@ async fn accounting_inner(
             .bind(&framed_ip)
             .execute(&mut *tx)
             .await?;
-            audit_stop(&mut tx, nas, device_id, &acct_id, &framed_ip, a, false).await?;
+            audit_stop(&mut tx, nas, device_id, &acct_id, framed_ip.as_deref(), a, false).await?;
             Accounted::Recorded
         }
         (AcctStatus::Interim | AcctStatus::Stop, None) => {
@@ -745,7 +764,7 @@ async fn accounting_inner(
                 device_id,
                 nas,
                 &acct_id,
-                &framed_ip,
+                framed_ip.as_deref(),
                 req,
                 started,
                 interim,
@@ -762,11 +781,11 @@ async fn accounting_inner(
                 .bind(a.str("Acct-Terminate-Cause"))
                 .execute(&mut *tx)
                 .await?;
-                audit_stop(&mut tx, nas, device_id, &acct_id, &framed_ip, a, true).await?;
+                audit_stop(&mut tx, nas, device_id, &acct_id, framed_ip.as_deref(), a, true).await?;
             } else {
                 audit::append(
                     &mut tx,
-                    &Entry::new(Actor::Radius, "session.start", "ok")
+                    &Entry::new(Actor::Radius, "session.start", AuditResult::Ok)
                         .actor(nas)
                         .target(device_id.to_string())
                         .details(json!({
@@ -795,13 +814,13 @@ async fn accounting_inner(
     Ok(outcome)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "one value per sessions column")]
 async fn insert_session(
     conn: &mut SqliteConnection,
     device_id: Uuid,
     nas: &str,
     acct_id: &str,
-    framed_ip: &Option<String>,
+    framed_ip: Option<&str>,
     req: &Request,
     started: i64,
     interim: Option<i64>,
@@ -832,13 +851,13 @@ async fn audit_stop(
     nas: &str,
     device_id: Uuid,
     acct_id: &str,
-    framed_ip: &Option<String>,
+    framed_ip: Option<&str>,
     a: &Attrs,
     missed_start: bool,
 ) -> Result<(), sqlx::Error> {
     audit::append(
         conn,
-        &Entry::new(Actor::Radius, "session.stop", "ok")
+        &Entry::new(Actor::Radius, "session.stop", AuditResult::Ok)
             .actor(nas)
             .target(device_id.to_string())
             .details(json!({
@@ -886,7 +905,7 @@ async fn mismatch_flags(
     Ok(geo::mismatches(&approved, &geo.lookup(ip)))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "plain values for the flag audit row")]
 async fn raise_flags(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -911,7 +930,7 @@ async fn raise_flags(
     });
     audit::append(
         conn,
-        &Entry::new(Actor::Radius, "flag.raise", "ok")
+        &Entry::new(Actor::Radius, "flag.raise", AuditResult::Ok)
             .actor(nas)
             .target(device_id.to_string())
             .details(details.clone()),
@@ -924,7 +943,7 @@ async fn raise_flags(
         conn,
         cfg,
         NotifyEvent::FlagRaised,
-        user.as_ref().map(outbox::UserTo::from).unwrap_or_default(),
+        user.as_ref().map_or_default(outbox::UserTo::from),
         &note,
     )
     .await?;
@@ -954,12 +973,12 @@ pub async fn refresh_session_gauge(pool: &SqlitePool, cfg: &Config) {
 mod tests {
     use super::*;
 
-    fn row(status: &str, expires_in: i64, approval: bool) -> DeviceRow {
+    fn row(status: DeviceStatus, expires_in: i64, approval: bool) -> DeviceRow {
         DeviceRow {
             id: Uuid::nil(),
             user_id: Uuid::nil(),
             login_name: "a+abcd@vpn.example.com".into(),
-            status: status.into(),
+            status,
             expires_at: 1_000 + expires_in,
             nt_hash_ct: None,
             nt_hash_nonce: None,
@@ -974,15 +993,27 @@ mod tests {
 
     #[test]
     fn device_checks() {
-        assert_eq!(check(&row("active", 10, true), 1_000), Ok(()));
-        assert_eq!(check(&row("active", 0, true), 1_000), Err(Reason::Expired));
-        assert_eq!(check(&row("expired", 10, true), 1_000), Err(Reason::Expired));
-        assert_eq!(check(&row("revoked", 10, true), 1_000), Err(Reason::Revoked));
+        assert_eq!(check(&row(DeviceStatus::Active, 10, true), 1_000), Ok(()));
         assert_eq!(
-            check(&row("pending_admin", 10, true), 1_000),
+            check(&row(DeviceStatus::Active, 0, true), 1_000),
+            Err(Reason::Expired)
+        );
+        assert_eq!(
+            check(&row(DeviceStatus::Expired, 10, true), 1_000),
+            Err(Reason::Expired)
+        );
+        assert_eq!(
+            check(&row(DeviceStatus::Revoked, 10, true), 1_000),
+            Err(Reason::Revoked)
+        );
+        assert_eq!(
+            check(&row(DeviceStatus::PendingAdmin, 10, true), 1_000),
             Err(Reason::PendingAdmin)
         );
-        assert_eq!(check(&row("active", 10, false), 1_000), Err(Reason::NoApproval));
+        assert_eq!(
+            check(&row(DeviceStatus::Active, 10, false), 1_000),
+            Err(Reason::NoApproval)
+        );
         assert_eq!(Reason::NoApproval.as_str(), "no_approval");
     }
 

@@ -1,5 +1,5 @@
-//! RADIUS integration test (design §10.3): FreeRADIUS 3.2 with contrib/freeradius,
-//! eapol_test doing EAP-MSCHAPv2 as strongSwan relays it, and ikepass on the host.
+//! RADIUS integration test (design §10.3): `FreeRADIUS` 3.2 with contrib/freeradius,
+//! `eapol_test` doing EAP-MSCHAPv2 as strongSwan relays it, and ikepass on the host.
 //!
 //! Needs Docker. Run `scripts/it-radius.sh`; plain `cargo test` skips it (`#[ignore]`).
 
@@ -20,6 +20,8 @@ use rcgen::{
 use seed::{DeviceSpec, HOUR_MS, Seeded, Seeder};
 use tokio::sync::oneshot;
 
+type SessionRow = (Option<i64>, Option<i64>, Option<String>, Option<String>);
+
 const RADIUS_SECRET: &str = "it-radius-secret-0123456789abcdef";
 const HOST_NAME: &str = "host.docker.internal";
 const INTERNAL_PORT: u16 = 18443;
@@ -29,9 +31,7 @@ fn root() -> PathBuf {
 }
 
 fn work_dir() -> PathBuf {
-    std::env::var_os("IKEPASS_IT_WORK")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root().join("target/it-radius"))
+    std::env::var_os("IKEPASS_IT_WORK").map_or_else(|| root().join("target/it-radius"), PathBuf::from)
 }
 
 fn token() -> String {
@@ -179,7 +179,7 @@ struct Eap {
     log: String,
 }
 
-/// Value printed by eapol_test after `Attribute <n> (<name>)`.
+/// Value printed by `eapol_test` after `Attribute <n> (<name>)`.
 fn attribute(log: &str, n: u8) -> Option<String> {
     let marker = format!("Attribute {n} (");
     let mut lines = log.lines().skip_while(|l| !l.contains(&marker));
@@ -491,7 +491,6 @@ async fn freeradius_eap_mschapv2_end_to_end() {
         "Stop",
         "Acct-Session-Time = 600\nAcct-Terminate-Cause = User-Request\n",
     ));
-    type SessionRow = (Option<i64>, Option<i64>, Option<String>, Option<String>);
     let row: Option<SessionRow> = sqlx::query_as(
         "SELECT last_interim_at, stopped_at, terminate_cause, framed_ip FROM sessions WHERE acct_session_id = 'it-1'",
     )

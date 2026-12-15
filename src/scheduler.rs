@@ -21,10 +21,11 @@ use serde_json::json;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::audit::{self, Actor, Entry};
+use crate::audit::{self, Actor, AuditResult, Entry};
 use crate::config::Config;
 use crate::dae::{self, Cause, Dae};
 use crate::devices::{self, DeviceError, Revoker};
+use crate::domain::device::{DeviceStatus, RevokeReason};
 use crate::radius::RadiusState;
 use crate::storage::{self, now_ms};
 use crate::telemetry::names;
@@ -126,19 +127,22 @@ pub async fn run(pool: SqlitePool, cfg: Arc<Config>, dae: Arc<Dae>, radius: Arc<
 async fn expire_devices(pool: &SqlitePool, now: i64) -> Result<u64, sqlx::Error> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, login_name FROM devices WHERE status IN ('active', 'pending_admin') AND expires_at <= ?1 \
+        "SELECT id, login_name FROM devices WHERE status IN (?3, ?4) AND expires_at <= ?1 \
          ORDER BY expires_at LIMIT ?2",
     )
     .bind(now)
     .bind(BATCH)
+    .bind(DeviceStatus::Active)
+    .bind(DeviceStatus::PendingAdmin)
     .fetch_all(&mut *tx)
     .await?;
     for (id, login_name) in &rows {
         sqlx::query(
-            "UPDATE devices SET status = 'expired', nt_hash_ct = NULL, nt_hash_nonce = NULL, key_id = NULL \
+            "UPDATE devices SET status = ?2, nt_hash_ct = NULL, nt_hash_nonce = NULL, key_id = NULL \
              WHERE id = ?1",
         )
         .bind(id)
+        .bind(DeviceStatus::Expired)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -149,7 +153,7 @@ async fn expire_devices(pool: &SqlitePool, now: i64) -> Result<u64, sqlx::Error>
         .await?;
         audit::append(
             &mut tx,
-            &Entry::new(Actor::System, "device.expire", "ok")
+            &Entry::new(Actor::System, "device.expire", AuditResult::Ok)
                 .target(id.to_string())
                 .details(json!({ "device_id": id.to_string(), "login_name": login_name })),
         )
@@ -166,12 +170,14 @@ async fn retire_rotations(pool: &SqlitePool, cfg: &Config, now: i64) -> Result<u
     let grace = i64::from(cfg.policy.rotation_grace_days) * DAY_MS;
     let pairs: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT o.id, o.user_id FROM devices n JOIN devices o ON o.id = n.replaces_device_id \
-         WHERE n.status IN ('active', 'pending_admin') AND o.status IN ('active', 'pending_admin') \
+         WHERE n.status IN (?4, ?5) AND o.status IN (?4, ?5) \
          AND n.created_at + ?1 <= ?2 LIMIT ?3",
     )
     .bind(grace)
     .bind(now)
     .bind(BATCH)
+    .bind(DeviceStatus::Active)
+    .bind(DeviceStatus::PendingAdmin)
     .fetch_all(pool)
     .await?;
     let mut n = 0;
@@ -180,7 +186,17 @@ async fn retire_rotations(pool: &SqlitePool, cfg: &Config, now: i64) -> Result<u
         let Some(user) = users::get(&mut tx, owner).await? else {
             continue;
         };
-        match devices::revoke_as(&mut tx, cfg, &user, old, "rotation_grace", Revoker::System, None).await {
+        match devices::revoke_as(
+            &mut tx,
+            cfg,
+            &user,
+            old,
+            RevokeReason::RotationGrace,
+            Revoker::System,
+            None,
+        )
+        .await
+        {
             Ok(true) => n += 1,
             Ok(false) | Err(DeviceError::NotFound) => {}
             Err(DeviceError::Db(e)) => return Err(e),
@@ -198,7 +214,7 @@ async fn retire_rotations(pool: &SqlitePool, cfg: &Config, now: i64) -> Result<u
 struct OpenSession {
     id: Uuid,
     started_at: i64,
-    status: String,
+    status: DeviceStatus,
     credential_until: i64,
     revoked_at: Option<i64>,
     approval_until: Option<i64>,
@@ -207,10 +223,12 @@ struct OpenSession {
 
 /// When and why `s` lost the right to stay connected, or `None` if it still has it.
 fn ended(s: &OpenSession, now: i64) -> Option<(i64, Cause)> {
-    match s.status.as_str() {
-        "revoked" => return Some((s.revoked_at.unwrap_or(s.started_at), Cause::DeviceRevoked)),
-        "active" => {}
-        _ => return Some((s.credential_until.min(now), Cause::CredentialExpired)),
+    match s.status {
+        DeviceStatus::Revoked => return Some((s.revoked_at.unwrap_or(s.started_at), Cause::DeviceRevoked)),
+        DeviceStatus::Active => {}
+        DeviceStatus::PendingAdmin | DeviceStatus::Expired => {
+            return Some((s.credential_until.min(now), Cause::CredentialExpired));
+        }
     }
     if s.credential_until <= now {
         return Some((s.credential_until, Cause::CredentialExpired));
@@ -286,7 +304,7 @@ async fn close_stale_sessions(pool: &SqlitePool, cfg: &Config, now: i64) -> Resu
         .await?;
         audit::append(
             &mut tx,
-            &Entry::new(Actor::System, "session.stop", "ok")
+            &Entry::new(Actor::System, "session.stop", AuditResult::Ok)
                 .actor(nas.clone())
                 .target(device.to_string())
                 .details(json!({
@@ -331,11 +349,13 @@ async fn retention(pool: &SqlitePool, cfg: &Config, now: i64, r: &mut Report) ->
         .rows_affected();
 
     let old: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM devices WHERE status IN ('revoked', 'expired') AND COALESCE(revoked_at, expires_at) <= ?1 \
+        "SELECT id FROM devices WHERE status IN (?3, ?4) AND COALESCE(revoked_at, expires_at) <= ?1 \
          LIMIT ?2",
     )
     .bind(devices_cut)
     .bind(BATCH)
+    .bind(DeviceStatus::Revoked)
+    .bind(DeviceStatus::Expired)
     .fetch_all(&mut *tx)
     .await?;
     for id in &old {
@@ -379,23 +399,25 @@ async fn remind_expiring(pool: &SqlitePool, cfg: &Config, now: i64) -> Result<u6
         let select = match column {
             "remind3_at" => {
                 "SELECT d.id, d.user_id, d.login_name, d.label, d.expires_at FROM devices d \
-                 WHERE d.status = 'active' AND d.remind3_at IS NULL AND d.expires_at > ?1 \
+                 WHERE d.status = ?4 AND d.remind3_at IS NULL AND d.expires_at > ?1 \
                  AND d.expires_at - ?2 <= ?1 AND d.expires_at - d.created_at > ?2 \
                  AND NOT EXISTS (SELECT 1 FROM devices n WHERE n.replaces_device_id = d.id \
-                   AND n.status IN ('active', 'pending_admin')) LIMIT ?3"
+                   AND n.status IN (?4, ?5)) LIMIT ?3"
             }
             _ => {
                 "SELECT d.id, d.user_id, d.login_name, d.label, d.expires_at FROM devices d \
-                 WHERE d.status = 'active' AND d.remind14_at IS NULL AND d.remind3_at IS NULL \
+                 WHERE d.status = ?4 AND d.remind14_at IS NULL AND d.remind3_at IS NULL \
                  AND d.expires_at > ?1 AND d.expires_at - ?2 <= ?1 AND d.expires_at - d.created_at > ?2 \
                  AND NOT EXISTS (SELECT 1 FROM devices n WHERE n.replaces_device_id = d.id \
-                   AND n.status IN ('active', 'pending_admin')) LIMIT ?3"
+                   AND n.status IN (?4, ?5)) LIMIT ?3"
             }
         };
         let rows: Vec<(Uuid, Uuid, String, String, i64)> = sqlx::query_as(select)
             .bind(now)
             .bind(window)
             .bind(BATCH)
+            .bind(DeviceStatus::Active)
+            .bind(DeviceStatus::PendingAdmin)
             .fetch_all(pool)
             .await?;
         if rows.is_empty() {
@@ -437,19 +459,20 @@ async fn remind_expiring(pool: &SqlitePool, cfg: &Config, now: i64) -> Result<u6
 }
 
 async fn gauges(pool: &SqlitePool, now: i64) -> Result<(), sqlx::Error> {
-    let by_status: Vec<(String, i64)> =
+    let by_status: Vec<(DeviceStatus, i64)> =
         sqlx::query_as("SELECT status, COUNT(*) FROM devices GROUP BY status")
             .fetch_all(pool)
             .await?;
-    for status in ["pending_admin", "active", "revoked", "expired"] {
+    for status in DeviceStatus::ALL {
         let n = by_status.iter().find(|(s, _)| s == status).map_or(0, |(_, n)| *n);
-        metrics::gauge!(names::DEVICES, "status" => status).set(n as f64);
+        metrics::gauge!(names::DEVICES, "status" => status.as_str()).set(n as f64);
     }
     let approvals: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT a.device_id) FROM approvals a JOIN devices d ON d.id = a.device_id \
-         WHERE a.revoked_at IS NULL AND a.expires_at > ?1 AND d.status = 'active'",
+         WHERE a.revoked_at IS NULL AND a.expires_at > ?1 AND d.status = ?2",
     )
     .bind(now)
+    .bind(DeviceStatus::Active)
     .fetch_one(pool)
     .await?;
     metrics::gauge!(names::APPROVALS_ACTIVE).set(approvals as f64);
@@ -460,13 +483,13 @@ async fn gauges(pool: &SqlitePool, now: i64) -> Result<(), sqlx::Error> {
 mod tests {
     use super::*;
 
-    fn s(status: &str, cred: i64, approval: Option<i64>, revoked: Option<i64>) -> OpenSession {
+    fn s(status: DeviceStatus, cred: i64, approval: Option<i64>, revoked: Option<i64>) -> OpenSession {
         OpenSession {
             id: Uuid::nil(),
             started_at: 100,
-            status: status.into(),
+            status,
             credential_until: cred,
-            revoked_at: (status == "revoked").then_some(500),
+            revoked_at: (status == DeviceStatus::Revoked).then_some(500),
             approval_until: approval,
             approval_revoked_at: revoked,
         }
@@ -475,34 +498,37 @@ mod tests {
     #[test]
     fn when_a_session_lost_its_right() {
         let now = 1_000;
-        assert_eq!(ended(&s("active", 5_000, Some(2_000), None), now), None);
         assert_eq!(
-            ended(&s("active", 5_000, Some(900), None), now),
+            ended(&s(DeviceStatus::Active, 5_000, Some(2_000), None), now),
+            None
+        );
+        assert_eq!(
+            ended(&s(DeviceStatus::Active, 5_000, Some(900), None), now),
             Some((900, Cause::ApprovalExpired))
         );
         assert_eq!(
-            ended(&s("active", 5_000, None, Some(800)), now),
+            ended(&s(DeviceStatus::Active, 5_000, None, Some(800)), now),
             Some((800, Cause::ApprovalRevoked))
         );
         // A revoked approval after an older one that expired.
         assert_eq!(
-            ended(&s("active", 5_000, Some(700), Some(800)), now),
+            ended(&s(DeviceStatus::Active, 5_000, Some(700), Some(800)), now),
             Some((800, Cause::ApprovalRevoked))
         );
         assert_eq!(
-            ended(&s("active", 950, Some(2_000), None), now),
+            ended(&s(DeviceStatus::Active, 950, Some(2_000), None), now),
             Some((950, Cause::CredentialExpired))
         );
         assert_eq!(
-            ended(&s("revoked", 5_000, Some(2_000), None), now),
+            ended(&s(DeviceStatus::Revoked, 5_000, Some(2_000), None), now),
             Some((500, Cause::DeviceRevoked))
         );
         assert_eq!(
-            ended(&s("expired", 900, None, None), now),
+            ended(&s(DeviceStatus::Expired, 900, None, None), now),
             Some((900, Cause::CredentialExpired))
         );
         assert_eq!(
-            ended(&s("active", 5_000, None, None), now),
+            ended(&s(DeviceStatus::Active, 5_000, None, None), now),
             Some((100, Cause::ApprovalExpired))
         );
     }

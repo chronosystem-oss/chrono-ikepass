@@ -2,7 +2,7 @@
 //! self-signed certificate for `localhost`, optional AUTH PLAIN / LOGIN, and canned
 //! failures. It records every message it accepts.
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "shared by several test binaries; each uses a subset")]
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -152,14 +152,13 @@ async fn session(
             tls = true;
             continue;
         } else if upper.starts_with("AUTH PLAIN") {
-            let arg = match cmd.split_whitespace().nth(2) {
-                Some(a) => a.to_owned(),
-                None => {
-                    io.get_mut().write_all(b"334 \r\n").await?;
-                    let mut l = String::new();
-                    io.read_line(&mut l).await?;
-                    l.trim().to_owned()
-                }
+            let arg = if let Some(a) = cmd.split_whitespace().nth(2) {
+                a.to_owned()
+            } else {
+                io.get_mut().write_all(b"334 \r\n").await?;
+                let mut l = String::new();
+                io.read_line(&mut l).await?;
+                l.trim().to_owned()
             };
             let raw = STANDARD.decode(arg).unwrap_or_default();
             let parts: Vec<String> = raw

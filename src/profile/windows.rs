@@ -1,4 +1,4 @@
-//! Windows PowerShell script that creates a per-user IKEv2 connection (design §7.3).
+//! Windows PowerShell script that creates a per-user `IKEv2` connection (design §7.3).
 //!
 //! - Run without administrator rights: `Add-VpnConnection` without `-AllUserConnection`
 //!   creates the connection in the current user's phonebook.

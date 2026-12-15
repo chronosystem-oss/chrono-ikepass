@@ -167,7 +167,7 @@ impl Coalescer {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.open.lock().map(|m| m.len()).unwrap_or(0)
+        self.open.lock().map_or(0, |m| m.len())
     }
 }
 

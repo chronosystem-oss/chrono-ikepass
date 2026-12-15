@@ -8,7 +8,7 @@
 //! `MD5(Code | Identifier | Length | 16 zero octets | Attributes | Secret)`.
 //! Message-Authenticator (RFC 3579 §3.2, RFC 5176 §3.2): HMAC-MD5 keyed with the secret
 //! over the packet with the authenticator field zeroed and the attribute value zeroed,
-//! computed before the Request Authenticator (as FreeRADIUS and strongSwan do).
+//! computed before the Request Authenticator (as `FreeRADIUS` and strongSwan do).
 
 use hmac::{Hmac, KeyInit, Mac};
 use md5::{Digest, Md5};
@@ -74,6 +74,7 @@ fn push_attr(out: &mut Vec<u8>, kind: u8, value: &[u8]) -> Result<(), PacketErro
     Ok(())
 }
 
+#[expect(clippy::expect_used, reason = "HMAC accepts a key of any length")]
 fn hmac_md5(secret: &[u8], data: &[u8]) -> [u8; 16] {
     let mut mac = <Hmac<Md5> as KeyInit>::new_from_slice(secret).expect("HMAC takes any key length");
     mac.update(data);
@@ -278,7 +279,7 @@ mod tests {
         "50128f7db4b44848560e31a917e80636a769",
     );
 
-    /// The same request sent by FreeRADIUS 3.2.10 `radclient -i 42 ... disconnect` with the
+    /// The same request sent by `FreeRADIUS` 3.2.10 `radclient -i 42 ... disconnect` with the
     /// secret `it-dae-secret-0123456789` (captured in the M3 IKE integration test).
     const RADCLIENT_HEX: &str = concat!(
         "282a005b",

@@ -21,19 +21,19 @@ pub enum TlsError {
 
 // rustls 0.23.48 deprecates the ring provider (no post-quantum key exchange). It stays on
 // purpose: ring is the project's single TLS backend; moving to aws-lc-rs is a separate decision.
-#[allow(deprecated)]
+#[allow(deprecated, reason = "ring stays the single TLS backend; see the note above")]
 pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
 /// Installs ring as the process default so HTTP clients (reqwest is built without a
 /// bundled provider) never fall back to anything else. Idempotent.
-#[allow(deprecated)]
+#[allow(deprecated, reason = "ring stays the single TLS backend; see the note above")]
 pub fn install_default_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-fn file_err(path: &Path, msg: impl ToString) -> TlsError {
+fn file_err(path: &Path, msg: impl std::fmt::Display) -> TlsError {
     TlsError::File {
         path: path.display().to_string(),
         msg: msg.to_string(),

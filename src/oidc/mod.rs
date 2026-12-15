@@ -1,4 +1,4 @@
-//! OpenID Connect relying party: discovery, JWKS, authorization code + PKCE, ID token validation.
+//! `OpenID` Connect relying party: discovery, JWKS, authorization code + PKCE, ID token validation.
 //!
 //! Hand-rolled on reqwest (rustls) and ring instead of the `openidconnect` crate; see
 //! docs/dev-notes.md (M1) for the reasons.
@@ -53,7 +53,7 @@ pub enum OidcError {
 }
 
 impl OidcError {
-    /// True for errors that mean the user must authenticate again (as opposed to IdP outages).
+    /// True for errors that mean the user must authenticate again (as opposed to `IdP` outages).
     pub fn is_freshness(&self) -> bool {
         matches!(
             self,
@@ -391,26 +391,24 @@ impl OidcClient {
             return Err(jwt::JwtError::AlgNotAllowed(alg.to_owned()).into());
         }
         let (set, fetched) = self.jwk_set().ok_or(OidcError::NotReady)?;
-        let key = match set.find(&unverified.header) {
-            Some(k) => k.clone(),
-            None => {
-                let cooldown = Duration::from_millis(self.refetch_cooldown_ms.load(Ordering::Relaxed));
-                if fetched.elapsed() < cooldown {
-                    return Err(jwt::JwtError::NoKey.into());
-                }
-                let _guard = self.fetch_lock.lock().await;
-                // Another request may have refreshed while we waited.
-                let (set, _) = self.jwk_set().ok_or(OidcError::NotReady)?;
-                match set.find(&unverified.header) {
-                    Some(k) => k.clone(),
-                    None => {
-                        tracing::info!("ID token kid not in cached JWKS; refetching once");
-                        let fresh = self.fetch_jwks(&meta.jwks_uri).await?;
-                        let key = fresh.find(&unverified.header).cloned();
-                        self.store_jwks(fresh);
-                        key.ok_or(jwt::JwtError::NoKey)?
-                    }
-                }
+        let key = if let Some(k) = set.find(&unverified.header) {
+            k.clone()
+        } else {
+            let cooldown = Duration::from_millis(self.refetch_cooldown_ms.load(Ordering::Relaxed));
+            if fetched.elapsed() < cooldown {
+                return Err(jwt::JwtError::NoKey.into());
+            }
+            let _guard = self.fetch_lock.lock().await;
+            // Another request may have refreshed while we waited.
+            let (set, _) = self.jwk_set().ok_or(OidcError::NotReady)?;
+            if let Some(k) = set.find(&unverified.header) {
+                k.clone()
+            } else {
+                tracing::info!("ID token kid not in cached JWKS; refetching once");
+                let fresh = self.fetch_jwks(&meta.jwks_uri).await?;
+                let key = fresh.find(&unverified.header).cloned();
+                self.store_jwks(fresh);
+                key.ok_or(jwt::JwtError::NoKey)?
             }
         };
         let payload = unverified.verify(&key)?;
@@ -421,7 +419,7 @@ impl OidcClient {
         Ok(claims::validate(&payload, &expect)?)
     }
 
-    /// Fetches UserInfo (used when the groups claim is not in the ID token). `sub` must match.
+    /// Fetches `UserInfo` (used when the groups claim is not in the ID token). `sub` must match.
     pub async fn userinfo(
         &self,
         access_token: &SecretString,
@@ -488,7 +486,7 @@ mod tests {
             ca_file: None,
             allowed_email_domains: vec![],
             allow_unverified_email: false,
-            required_claims: Default::default(),
+            required_claims: std::collections::BTreeMap::new(),
         };
         let c = OidcClient::new(
             &cfg,

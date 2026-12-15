@@ -20,8 +20,9 @@ use super::notice::{self, Notice};
 use super::session::{self, Authed};
 use super::{AppState, hold_own_tunnel};
 use crate::admin::{self, AdminError, By, DeviceFilter};
-use crate::audit::{self, Filter};
+use crate::audit::{self, AuditResult, Filter};
 use crate::config::{Config, Locale};
+use crate::domain::device::DeviceStatus;
 use crate::notify::render::{fmt_ms, rfc3339_ms};
 use crate::timezone::DisplayZone;
 
@@ -135,8 +136,6 @@ struct DevicesPage<'a> {
     notices: Vec<Notice>,
 }
 
-const STATUSES: [&str; 4] = ["pending_admin", "active", "revoked", "expired"];
-
 pub(super) async fn devices(
     State(state): State<AppState>,
     admin: AdminAuthed,
@@ -145,17 +144,13 @@ pub(super) async fn devices(
 ) -> Result<Response, AppError> {
     let t = i18n::ui(locale);
     let zone = &state.config.ui.time_zone;
-    let status = if STATUSES.contains(&q.status.as_str()) {
-        q.status.clone()
-    } else {
-        String::new()
-    };
+    let status: Option<DeviceStatus> = q.status.parse().ok();
     let search: String = q.q.chars().take(100).collect();
     let rows = admin::list_devices(
         &state.pool,
         &DeviceFilter {
             q: search.clone(),
-            status: status.clone(),
+            status,
             limit: PAGE + 1,
             offset: i64::from(q.page) * PAGE,
         },
@@ -166,14 +161,10 @@ pub(super) async fn devices(
         .into_iter()
         .take(PAGE as usize)
         .map(|d| DeviceView {
-            pending: d.status == "pending_admin",
-            tone: match d.status.as_str() {
-                "active" => "ok",
-                "pending_admin" => "wait",
-                _ => "off",
-            },
-            live: d.status == "active" || d.status == "pending_admin",
-            status: t.status(&d.status).to_owned(),
+            pending: d.status == DeviceStatus::PendingAdmin,
+            tone: super::ui::status_tone(d.status),
+            live: d.status.is_live(),
+            status: t.status(d.status).to_owned(),
             revoked: d.revoked_at.map(|at| {
                 format!(
                     "{} ({}, {})",
@@ -182,11 +173,10 @@ pub(super) async fn devices(
                     d.revoked_by.as_deref().unwrap_or("-")
                 )
             }),
-            os: t.os_name(&d.os).to_owned(),
+            os: t.os_name(d.os).to_owned(),
             approval: d
                 .approval_until
-                .map(|u| fmt_ms(zone, Some(u)))
-                .unwrap_or_else(|| t.get("not-approved").to_owned()),
+                .map_or_else(|| t.get("not-approved").to_owned(), |u| fmt_ms(zone, Some(u))),
             last_connect: fmt_ms(zone, d.last_connect_at),
             expires: fmt_ms(zone, Some(d.expires_at)),
             sessions_label: t.fmt("admin-open-sessions", &[("n", &d.open_sessions.to_string())]),
@@ -207,14 +197,17 @@ pub(super) async fn devices(
             signed_in: true,
             csrf: &admin.0.session.csrf_token,
             section: "devices",
-            statuses: STATUSES.iter().map(|s| (*s, t.status(s), *s == status)).collect(),
+            statuses: DeviceStatus::ALL
+                .iter()
+                .map(|s| (s.as_str(), t.status(*s), Some(*s) == status))
+                .collect(),
             pending_note: t.fmt("admin-pending-note", &[("n", &pending.to_string())]),
             pending,
             next_page: more.then(|| {
                 format!(
                     "/admin/devices?q={}&status={}&page={}",
                     enc(&search),
-                    enc(&status),
+                    enc(status.map_or("", DeviceStatus::as_str)),
                     q.page + 1
                 )
             }),
@@ -444,7 +437,7 @@ impl AuditQuery {
         self.action = short(self.action.trim(), 64);
         self.actor = short(self.actor.trim(), 64);
         self.target = short(self.target.trim(), 64);
-        if !["ok", "fail", "reject"].contains(&self.result.as_str()) {
+        if self.result.parse::<AuditResult>().is_err() {
             self.result.clear();
         }
         if zone.day_start_ms(&self.from).is_none() {
@@ -659,8 +652,7 @@ pub fn audit_csv(rows: &[audit::Row]) -> String {
         let repeated = serde_json::from_str::<Value>(&r.details)
             .ok()
             .and_then(|d| d.get("repeated")?.as_u64())
-            .map(|n| n.to_string())
-            .unwrap_or_default();
+            .map_or_default(|n| n.to_string());
         let cells = [
             r.seq.to_string(),
             rfc3339_ms(r.ts),
@@ -722,24 +714,24 @@ pub fn policy_toml(cfg: &Config) -> String {
         for h in hooks {
             if let Some(url) = h.get("url").and_then(Value::as_str) {
                 let origin = url::Url::parse(url)
-                    .map(|u| format!("{}/…", u.origin().ascii_serialization()))
-                    .unwrap_or_default();
+                    .map_or_default(|u| format!("{}/…", u.origin().ascii_serialization()));
                 h["url"] = json!(origin);
             }
         }
     }
-    fn strip_nulls(v: &mut Value) {
-        match v {
-            Value::Object(m) => {
-                m.retain(|_, x| !x.is_null());
-                m.values_mut().for_each(strip_nulls);
-            }
-            Value::Array(a) => a.iter_mut().for_each(strip_nulls),
-            _ => {}
-        }
-    }
     strip_nulls(&mut v);
     toml::to_string_pretty(&v).unwrap_or_else(|e| format!("# cannot render: {e}"))
+}
+
+fn strip_nulls(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|_, x| !x.is_null());
+            m.values_mut().for_each(strip_nulls);
+        }
+        Value::Array(a) => a.iter_mut().for_each(strip_nulls),
+        _ => {}
+    }
 }
 
 #[derive(Template)]

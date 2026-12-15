@@ -19,8 +19,9 @@ use uuid::Uuid;
 use super::AppState;
 use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
-use crate::admin::{self, AdminError, ApiToken, By, DeviceFilter};
+use crate::admin::{self, AdminError, ApiToken, By, DeviceFilter, Scope};
 use crate::audit::{self, Filter};
+use crate::domain::device::DeviceStatus;
 use crate::telemetry::names;
 
 fn count(result: &'static str) {
@@ -42,8 +43,8 @@ impl ApiAuth {
         }
     }
 
-    fn require(&self, scope: &str) -> Result<(), AppError> {
-        if self.token.scopes.iter().any(|s| s == scope) {
+    fn require(&self, scope: Scope) -> Result<(), AppError> {
+        if self.token.scopes.contains(&scope) {
             Ok(())
         } else {
             count("forbidden");
@@ -111,12 +112,21 @@ pub(super) async fn devices(
     auth: ApiAuth,
     Query(q): Query<DevicesQuery>,
 ) -> Result<Response, AppError> {
-    auth.require(admin::SCOPE_DEVICES_READ)?;
+    auth.require(Scope::DevicesRead)?;
+    // No filter for an empty status; a name that is not a status matches no device.
+    let status = if q.status.is_empty() {
+        None
+    } else if let Ok(s) = q.status.parse() {
+        Some(s)
+    } else {
+        count("ok");
+        return Ok(Json(json!({ "devices": Vec::<()>::new() })).into_response());
+    };
     let rows = admin::list_devices(
         &state.pool,
         &DeviceFilter {
             q: q.q.chars().take(100).collect(),
-            status: q.status,
+            status,
             limit: q.limit.unwrap_or(100).clamp(1, 1000),
             offset: q.offset.unwrap_or(0).max(0),
         },
@@ -138,7 +148,7 @@ pub(super) async fn revoke(
     Path(id): Path<Uuid>,
     body: Option<Json<RevokeBody>>,
 ) -> Result<Response, AppError> {
-    auth.require(admin::SCOPE_DEVICES_REVOKE)?;
+    auth.require(Scope::DevicesRevoke)?;
     let by = auth.by();
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let since = crate::storage::now_ms();
@@ -161,7 +171,7 @@ pub(super) async fn revoke(
             .map(|r| r.chars().filter(|c| !c.is_control()).take(200).collect());
         tracing::info!(device = %id, token = %auth.token.name, ?reason, "device revoked through the API");
     }
-    let status: String = sqlx::query_scalar("SELECT status FROM devices WHERE id = ?1")
+    let status: DeviceStatus = sqlx::query_scalar("SELECT status FROM devices WHERE id = ?1")
         .bind(id)
         .fetch_one(&state.pool)
         .await?;
@@ -182,7 +192,7 @@ pub(super) async fn audit(
     auth: ApiAuth,
     Query(q): Query<AuditQuery>,
 ) -> Result<Response, AppError> {
-    auth.require(admin::SCOPE_AUDIT_READ)?;
+    auth.require(Scope::AuditRead)?;
     let since = q.since.unwrap_or(0).max(0);
     let rows = audit::list(
         &state.pool,

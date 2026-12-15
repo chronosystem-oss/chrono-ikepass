@@ -12,10 +12,11 @@ use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 use crate::approvals;
-use crate::audit::{self, Actor, Entry};
+use crate::audit::{self, Actor, AuditResult, Entry};
 use crate::config::{Config, NotifyEvent};
 use crate::crypto::{CryptoError, Keyring, Sealed, nonce_from_slice};
 use crate::dae::{self, Cause};
+use crate::domain::device::{DeviceStatus, Os, RevokeReason};
 use crate::domain::login::{LoginBase, LoginName};
 use crate::domain::nthash::NtHash;
 use crate::domain::secret::{DeviceSecret, generate_suffix};
@@ -28,7 +29,6 @@ pub const PICKUP_TTL_MS: i64 = 10 * 60 * 1000;
 /// Idempotency keys are kept for 24 hours (design §4.7).
 pub const IDEMPOTENCY_TTL_MS: i64 = 24 * 3600 * 1000;
 pub const MAX_LABEL_CHARS: usize = 64;
-pub const OS_VALUES: [&str; 6] = ["ios", "ipados", "macos", "windows", "android", "other"];
 
 const PURPOSE_DOWNLOAD: &str = "download";
 const PURPOSE_IDEMPOTENCY: &str = "idempotency";
@@ -69,12 +69,9 @@ pub fn clean_label(s: &str) -> Result<String, DeviceError> {
     Ok(t.to_owned())
 }
 
-pub fn check_os(os: &str) -> Result<&'static str, DeviceError> {
-    OS_VALUES
-        .iter()
-        .copied()
-        .find(|o| *o == os)
-        .ok_or(DeviceError::InvalidOs)
+/// Parses the operating system a client sent.
+pub fn check_os(os: &str) -> Result<Os, DeviceError> {
+    os.parse().map_err(|_| DeviceError::InvalidOs)
 }
 
 pub fn valid_idempotency_key(k: &str) -> bool {
@@ -113,7 +110,7 @@ pub struct Context<'a> {
     pub user: &'a User,
     pub session_id: Uuid,
     pub ip: Option<String>,
-    /// ID token auth_time in seconds (recorded on the approval).
+    /// ID token `auth_time` in seconds (recorded on the approval).
     pub auth_time: Option<i64>,
     pub acr: Option<String>,
     pub amr: Vec<String>,
@@ -136,7 +133,7 @@ impl Context<'_> {
 #[derive(Debug, Clone, Serialize)]
 pub struct IssueRequest {
     pub label: String,
-    pub os: String,
+    pub os: Os,
     pub replaces: Option<Uuid>,
 }
 
@@ -162,7 +159,7 @@ fn request_hash(r: &IssueRequest) -> [u8; 32] {
         h.update((part.len() as u32).to_be_bytes());
         h.update(part.as_bytes());
     }
-    h.update(r.replaces.map(|u| *u.as_bytes()).unwrap_or_default());
+    h.update(r.replaces.map_or_default(|u| *u.as_bytes()));
     h.finalize().into()
 }
 
@@ -239,7 +236,10 @@ pub async fn issue(
 
     // Design §2.4: issuance may grant the first approval, but only when its step-up also
     // satisfies the approval policy (otherwise the user approves separately).
-    if status == "active" && policy.issue_grants_approval && approvals::issuance_covers_approval(policy) {
+    if status == DeviceStatus::Active
+        && policy.issue_grants_approval
+        && approvals::issuance_covers_approval(policy)
+    {
         approvals::grant(
             conn,
             ctx,
@@ -314,10 +314,10 @@ pub struct NewDevice {
     pub device_id: Uuid,
     pub login: LoginName,
     pub secret: DeviceSecret,
-    pub status: &'static str,
+    pub status: DeviceStatus,
     pub expires_at: i64,
     pub label: String,
-    pub os: &'static str,
+    pub os: Os,
     pub vpn_class: String,
 }
 
@@ -333,16 +333,18 @@ pub async fn insert(
 ) -> Result<NewDevice, DeviceError> {
     let user = ctx.user;
     let label = clean_label(&req.label)?;
-    let os = check_os(&req.os)?;
+    let os = req.os;
     let vpn_class = user.vpn_class.clone().ok_or(DeviceError::NoVpnClass)?;
     let policy = &cfg.policy;
 
     let live: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM devices WHERE user_id = ?1 AND status IN ('active', 'pending_admin') \
+        "SELECT COUNT(*) FROM devices WHERE user_id = ?1 AND status IN (?3, ?4) \
          AND (?2 IS NULL OR id != ?2)",
     )
     .bind(user.id)
     .bind(req.replaces)
+    .bind(DeviceStatus::Active)
+    .bind(DeviceStatus::PendingAdmin)
     .fetch_one(&mut *conn)
     .await?;
     if live >= i64::from(policy.max_devices_per_user) {
@@ -350,7 +352,7 @@ pub async fn insert(
     }
     let mut profile_id: Option<Uuid> = None;
     if let Some(old) = req.replaces {
-        let row: Option<(String, Uuid)> = sqlx::query_as(
+        let row: Option<(DeviceStatus, Uuid)> = sqlx::query_as(
             "SELECT status, COALESCE(profile_id, id) FROM devices WHERE id = ?1 AND user_id = ?2",
         )
         .bind(old)
@@ -359,7 +361,7 @@ pub async fn insert(
         .await?;
         match row {
             None => return Err(DeviceError::NotFound),
-            Some((status, lineage)) if status == "active" => profile_id = Some(lineage),
+            Some((DeviceStatus::Active, lineage)) => profile_id = Some(lineage),
             Some(_) => return Err(DeviceError::NotActive),
         }
     }
@@ -367,15 +369,15 @@ pub async fn insert(
     let base = LoginBase::parse(&user.login_base).map_err(|e| DeviceError::Internal(e.to_string()))?;
     let mut suffix = None;
     for _ in 0..SUFFIX_ATTEMPTS {
-        let s = generate_suffix().map_err(|e| DeviceError::Internal(e.to_string()))?;
-        let used: Option<i64> =
+        let candidate = generate_suffix().map_err(|e| DeviceError::Internal(e.to_string()))?;
+        let taken: Option<i64> =
             sqlx::query_scalar("SELECT 1 FROM devices WHERE user_id = ?1 AND suffix = ?2")
                 .bind(user.id)
-                .bind(&s)
+                .bind(&candidate)
                 .fetch_optional(&mut *conn)
                 .await?;
-        if used.is_none() {
-            suffix = Some(s);
+        if taken.is_none() {
+            suffix = Some(candidate);
             break;
         }
     }
@@ -388,9 +390,9 @@ pub async fn insert(
     let nt = NtHash::from_password(secret.expose());
     let sealed_nt = keyring.seal(device_id, login.as_str(), nt.as_bytes())?;
     let status = if policy.require_admin_approval {
-        "pending_admin"
+        DeviceStatus::PendingAdmin
     } else {
-        "active"
+        DeviceStatus::Active
     };
     let expires_at = now + i64::from(policy.credential_days) * 86_400_000;
     sqlx::query(
@@ -418,7 +420,7 @@ pub async fn insert(
     let (actor, actor_id) = ctx.audit_actor();
     audit::append(
         conn,
-        &Entry::new(actor, "device.issue", "ok")
+        &Entry::new(actor, "device.issue", AuditResult::Ok)
             .actor(actor_id)
             .target(device_id.to_string())
             .ip(ctx.ip.clone())
@@ -447,7 +449,10 @@ pub async fn insert(
 }
 
 /// Queues the `device_issued` (and `pending_admin`) notifications.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "plain values for one notification payload"
+)]
 pub async fn notify_issued(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -455,8 +460,8 @@ pub async fn notify_issued(
     device_id: Uuid,
     login: &LoginName,
     label: &str,
-    os: &str,
-    status: &str,
+    os: Os,
+    status: DeviceStatus,
     now: i64,
 ) -> Result<(), sqlx::Error> {
     let note = json!({
@@ -471,7 +476,7 @@ pub async fn notify_issued(
         "review_url": cfg.server.public_url.join(&format!("/devices/{device_id}")).map(|u| u.to_string()).ok(),
     });
     outbox::enqueue(conn, cfg, NotifyEvent::DeviceIssued, user.into(), &note).await?;
-    if status == "pending_admin" {
+    if status == DeviceStatus::PendingAdmin {
         outbox::enqueue(conn, cfg, NotifyEvent::PendingAdmin, user.into(), &note).await?;
     }
     Ok(())
@@ -482,8 +487,8 @@ pub struct Device {
     pub id: Uuid,
     pub login_name: String,
     pub label: String,
-    pub os: String,
-    pub status: String,
+    pub os: Os,
+    pub status: DeviceStatus,
     pub created_at: i64,
     pub expires_at: i64,
     pub revoked_at: Option<i64>,
@@ -538,12 +543,12 @@ pub async fn get(
 }
 
 pub async fn count_live(conn: &mut SqliteConnection, user_id: Uuid) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT COUNT(*) FROM devices WHERE user_id = ?1 AND status IN ('active', 'pending_admin')",
-    )
-    .bind(user_id)
-    .fetch_one(&mut *conn)
-    .await
+    sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE user_id = ?1 AND status IN (?2, ?3)")
+        .bind(user_id)
+        .bind(DeviceStatus::Active)
+        .bind(DeviceStatus::PendingAdmin)
+        .fetch_one(&mut *conn)
+        .await
 }
 
 pub async fn rename(
@@ -571,7 +576,7 @@ pub async fn rename(
         .await?;
     audit::append(
         conn,
-        &Entry::new(Actor::User, "device.rename", "ok")
+        &Entry::new(Actor::User, "device.rename", AuditResult::Ok)
             .actor(user.id.to_string())
             .target(id.to_string())
             .ip(ip)
@@ -616,7 +621,7 @@ pub async fn revoke(
     cfg: &Config,
     user: &User,
     id: Uuid,
-    reason: &str,
+    reason: RevokeReason,
     ip: Option<String>,
 ) -> Result<bool, DeviceError> {
     revoke_as(conn, cfg, user, id, reason, Revoker::User(user.id), ip).await
@@ -628,29 +633,30 @@ pub async fn revoke_as(
     cfg: &Config,
     user: &User,
     id: Uuid,
-    reason: &str,
+    reason: RevokeReason,
     by: Revoker,
     ip: Option<String>,
 ) -> Result<bool, DeviceError> {
     let now = now_ms();
-    let row: Option<(String, String, String)> =
+    let row: Option<(DeviceStatus, String, String)> =
         sqlx::query_as("SELECT status, login_name, label FROM devices WHERE id = ?1 AND user_id = ?2")
             .bind(id)
             .bind(user.id)
             .fetch_optional(&mut *conn)
             .await?;
     let (status, login_name, label) = row.ok_or(DeviceError::NotFound)?;
-    if status != "active" && status != "pending_admin" {
+    if !status.is_live() {
         return Ok(false);
     }
     sqlx::query(
-        "UPDATE devices SET status = 'revoked', revoked_at = ?2, revoked_by = ?3, revoke_reason = ?4, \
+        "UPDATE devices SET status = ?5, revoked_at = ?2, revoked_by = ?3, revoke_reason = ?4, \
          nt_hash_ct = NULL, nt_hash_nonce = NULL, key_id = NULL WHERE id = ?1",
     )
     .bind(id)
     .bind(now)
     .bind(by.label())
-    .bind(reason)
+    .bind(reason.as_str())
+    .bind(DeviceStatus::Revoked)
     .execute(&mut *conn)
     .await?;
     sqlx::query("UPDATE approvals SET revoked_at = ?2 WHERE device_id = ?1 AND revoked_at IS NULL")
@@ -664,7 +670,7 @@ pub async fn revoke_as(
     .bind(id)
     .execute(&mut *conn)
     .await?;
-    let cause = if reason.starts_with("rotat") {
+    let cause = if reason.is_rotation() {
         Cause::Rotated
     } else {
         Cause::DeviceRevoked
@@ -685,7 +691,7 @@ pub async fn revoke_as(
                 Revoker::Cli(op) => Some(op.clone()),
                 Revoker::System => None,
             },
-            ..Entry::new(Actor::System, "device.revoke", "ok")
+            ..Entry::new(Actor::System, "device.revoke", AuditResult::Ok)
         }
         .target(id.to_string())
         .ip(ip)
@@ -723,15 +729,16 @@ pub async fn revoke_all(
     user: &User,
     ip: Option<String>,
 ) -> Result<Vec<Uuid>, DeviceError> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM devices WHERE user_id = ?1 AND status IN ('active', 'pending_admin')",
-    )
-    .bind(user.id)
-    .fetch_all(&mut *conn)
-    .await?;
+    let ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM devices WHERE user_id = ?1 AND status IN (?2, ?3)")
+            .bind(user.id)
+            .bind(DeviceStatus::Active)
+            .bind(DeviceStatus::PendingAdmin)
+            .fetch_all(&mut *conn)
+            .await?;
     let mut done = Vec::new();
     for id in ids {
-        if revoke(conn, cfg, user, id, "revoke_all", ip.clone()).await? {
+        if revoke(conn, cfg, user, id, RevokeReason::RevokeAll, ip.clone()).await? {
             done.push(id);
         }
     }
@@ -792,7 +799,6 @@ pub async fn pickup(
     step: PickupStep,
     ip: Option<String>,
 ) -> Result<Released, PickupError> {
-    let now = now_ms();
     type Row = (
         Uuid,
         String,
@@ -802,6 +808,7 @@ pub async fn pickup(
         i64,
         Option<i64>,
     );
+    let now = now_ms();
     let row: Option<Row> = sqlx::query_as(
         "SELECT device_id, session_id, payload_ct, payload_nonce, key_id, expires_at, used_at \
          FROM download_tokens WHERE token_sha256 = ?1",
@@ -827,10 +834,10 @@ pub async fn pickup(
     let device = get(conn, user.id, device_id)
         .await?
         .ok_or(PickupError::Device(DeviceError::NotFound))?;
-    if device.status != "active" && device.status != "pending_admin" {
+    if !device.status.is_live() {
         return Err(PickupError::NotActive);
     }
-    let profile_possible = crate::profile::Format::for_os(&device.os).is_some();
+    let profile_possible = crate::profile::Format::for_os(device.os).is_some();
     if step == PickupStep::Profile && !profile_possible {
         return Err(PickupError::Expired);
     }
@@ -861,7 +868,7 @@ pub async fn pickup(
     .await?;
     audit::append(
         conn,
-        &Entry::new(Actor::User, "device.download", "ok")
+        &Entry::new(Actor::User, "device.download", AuditResult::Ok)
             .actor(user.id.to_string())
             .target(device_id.to_string())
             .ip(ip)
@@ -889,7 +896,7 @@ mod tests {
         assert!(clean_label("a\nb").is_err());
         assert!(clean_label(&"x".repeat(65)).is_err());
         assert!(clean_label(&"携".repeat(64)).is_ok());
-        assert_eq!(check_os("ios").unwrap(), "ios");
+        assert_eq!(check_os("ios").unwrap(), Os::Ios);
         assert!(check_os("IOS").is_err());
         assert!(check_os("beos").is_err());
     }
@@ -903,13 +910,14 @@ mod tests {
 
     #[test]
     fn request_hash_distinguishes_fields() {
-        let r = |l: &str, o: &str| IssueRequest {
+        let r = |l: &str, o: Os| IssueRequest {
             label: l.into(),
-            os: o.into(),
+            os: o,
             replaces: None,
         };
-        assert_ne!(request_hash(&r("ab", "c")), request_hash(&r("a", "bc")));
-        assert_eq!(request_hash(&r("a", "ios")), request_hash(&r("a", "ios")));
+        assert_ne!(request_hash(&r("ab", Os::Ios)), request_hash(&r("a", Os::Ios)));
+        assert_ne!(request_hash(&r("a", Os::Ios)), request_hash(&r("a", Os::Ipados)));
+        assert_eq!(request_hash(&r("a", Os::Ios)), request_hash(&r("a", Os::Ios)));
     }
 
     #[test]

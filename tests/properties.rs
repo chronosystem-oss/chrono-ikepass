@@ -1,4 +1,4 @@
-//! Property tests for the two parsers that read bytes from the network: the rlm_rest JSON
+//! Property tests for the two parsers that read bytes from the network: the `rlm_rest` JSON
 //! body (internal API) and the RFC 5176 DAE replies.
 
 use ikepass::dae::packet::{self, DISCONNECT_ACK, DISCONNECT_NAK, Disconnect, PacketError, Reply};

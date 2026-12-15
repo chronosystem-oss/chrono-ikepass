@@ -1,4 +1,4 @@
-//! ikepass: per-device, time-limited IKEv2 VPN approval via OIDC.
+//! ikepass: per-device, time-limited `IKEv2` VPN approval via OIDC.
 //!
 //! See docs/design.md for the overall design.
 

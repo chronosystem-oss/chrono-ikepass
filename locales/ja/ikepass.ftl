@@ -80,7 +80,6 @@ status-active = 有効
 status-pending_admin = 管理者の許可待ち
 status-revoked = 失効
 status-expired = 期限切れ
-status-unknown = 不明
 
 os-ios = iPhone (iOS)
 os-ipados = iPad (iPadOS)
