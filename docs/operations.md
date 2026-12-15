@@ -1,4 +1,4 @@
-# Operating ikepass
+# Operating Chrono IKEPass
 
 Day-to-day operation after docs/install.md: monitoring, logs, the audit trail, retention,
 secret and key rotation, and incident handling.

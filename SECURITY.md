@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-ikepass is pre-release. Until 1.0, only the latest release receives security fixes.
+Chrono IKEPass (`ikepass`) is pre-release. Until 1.0, only the latest release receives security fixes.
 
 | Version | Supported |
 |---|---|

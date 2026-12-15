@@ -1,7 +1,7 @@
-# ikepass 設計書 (初版)
+# Chrono IKEPass 設計書 (初版)
 
 - 状態: 草案 v0.1
-- 名称: ikepass は仮称 (N-1)
+- 名称: 製品名は Chrono IKEPass。crate・バイナリ・systemd unit・設定の path・パッケージ名は `ikepass` のまま (N-1)
 - ライセンス: MIT OR Apache-2.0 (2026-11-17 決定)。公開は自社で安定してから。それまでリポジトリは非公開
 - 表記: 推測 = 一次資料で裏付けていない判断。要実機試験 = 実機で確かめるまで確定しない項目
 - 例示: ドメインは example.com (RFC 2606)、IP は RFC 5737 (192.0.2.0/24 ほか) と RFC 1918

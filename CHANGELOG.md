@@ -6,6 +6,11 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Naming
+
+- The product is now called Chrono IKEPass and the repository is `chronosystem-oss/chrono-ikepass`.
+  The crate, binary, systemd unit, configuration paths and package names stay `ikepass`
+
 ### Changed
 
 - Minimum supported Rust version (MSRV) raised from 1.95 to 1.100; the toolchain is pinned to 1.100.1
@@ -60,6 +65,9 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- `[oidc] id_token_algs` (optional) lists the only ID token signature algorithms accepted, for
+  example `["ML-DSA-65"]` to refuse a downgrade to a classical signature; empty keeps every
+  supported algorithm
 - iOS / macOS 26 profiles add a hybrid ML-KEM-768 key exchange (RFC 9370, transform 36) to the
   IKE and Child SAs, so traffic recorded today cannot be decrypted later with a quantum computer.
   The contrib gateway accepts it on its first proposals with `ke1_mlkem768-ke1_none`; older Apple

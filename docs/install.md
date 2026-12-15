@@ -1,6 +1,6 @@
-# Installing ikepass
+# Installing Chrono IKEPass
 
-This guide sets up ikepass with FreeRADIUS and strongSwan on one Linux host. All names
+This guide sets up Chrono IKEPass (`ikepass`) with FreeRADIUS and strongSwan on one Linux host. All names
 and addresses are placeholders: `vpn.example.com`, `idp.example.com`, `192.0.2.0/24`,
 `10.64.0.0/16`. Replace them with yours.
 
