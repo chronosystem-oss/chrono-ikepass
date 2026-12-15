@@ -19,8 +19,9 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use crate::audit::{self, Actor, Entry};
+use crate::audit::{self, Actor, AuditResult, Entry};
 use crate::config::{Config, Secrets};
+use crate::domain::channel::Channel;
 use crate::storage::now_ms;
 use crate::telemetry::names;
 use mail::{Failure, Mailer, Outgoing};
@@ -128,8 +129,8 @@ impl Notifier {
     async fn deliver(&self, row: &Row, now: i64) -> Result<(), Failure> {
         let payload: Value = serde_json::from_str(&row.payload)
             .map_err(|_| Failure::Permanent("unreadable payload".into()))?;
-        match row.channel.as_str() {
-            "email" => {
+        match row.channel {
+            Channel::Email => {
                 let mailer = self
                     .mailer
                     .as_ref()
@@ -149,7 +150,7 @@ impl Notifier {
                 };
                 mailer.send(&out).await
             }
-            "webhook" => {
+            Channel::Webhook => {
                 let target = self
                     .webhooks
                     .iter()
@@ -188,7 +189,6 @@ impl Notifier {
                     Err(Failure::Retry(format!("http_{}", status.as_u16())))
                 }
             }
-            other => Err(Failure::Permanent(format!("unknown channel {other}"))),
         }
     }
 
@@ -229,11 +229,7 @@ impl Notifier {
         now: i64,
         pass: &mut Pass,
     ) -> Result<(), sqlx::Error> {
-        let channel = if row.channel == "email" {
-            "email"
-        } else {
-            "webhook"
-        };
+        let channel = row.channel.as_str();
         let attempts = row.attempts + 1;
         let error = match result {
             Ok(()) => {
@@ -272,7 +268,7 @@ impl Notifier {
         }
         tracing::error!(id = %row.id, channel, event = %row.event, error = %msg, attempts, "notification given up");
         metrics::counter!(names::NOTIFY_DROPPED_TOTAL, "channel" => channel).increment(1);
-        let recipient = if channel == "webhook" {
+        let recipient = if row.channel == Channel::Webhook {
             webhook::host_of(&row.recipient)
         } else {
             row.recipient.clone()
@@ -287,7 +283,7 @@ impl Notifier {
             .await?;
         audit::append(
             &mut tx,
-            &Entry::new(Actor::System, "notify.give_up", "fail")
+            &Entry::new(Actor::System, "notify.give_up", AuditResult::Fail)
                 .target(row.id.to_string())
                 .details(json!({
                     "outbox_id": row.id.to_string(),
@@ -309,7 +305,7 @@ impl Notifier {
 #[derive(Debug, sqlx::FromRow)]
 struct Row {
     id: Uuid,
-    channel: String,
+    channel: Channel,
     event: String,
     recipient: String,
     locale: Option<String>,

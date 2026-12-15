@@ -10,6 +10,8 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
 use crate::config::{LogConfig, LogFormat};
+use crate::domain::channel::Channel;
+use crate::domain::device::DeviceStatus;
 
 /// Installs the global subscriber. Later calls are ignored (tests, CLI re-entry).
 pub fn init_logging(cfg: &LogConfig) {
@@ -190,10 +192,10 @@ fn init_series() {
     for kind in ["country_change", "asn_change"] {
         metrics::counter!(FLAGS_TOTAL, "kind" => kind).absolute(0);
     }
-    for channel in ["email", "webhook"] {
-        metrics::counter!(NOTIFY_FAILURES_TOTAL, "channel" => channel).absolute(0);
-        metrics::counter!(NOTIFY_SENT_TOTAL, "channel" => channel).absolute(0);
-        metrics::counter!(NOTIFY_DROPPED_TOTAL, "channel" => channel).absolute(0);
+    for channel in Channel::ALL {
+        metrics::counter!(NOTIFY_FAILURES_TOTAL, "channel" => channel.as_str()).absolute(0);
+        metrics::counter!(NOTIFY_SENT_TOTAL, "channel" => channel.as_str()).absolute(0);
+        metrics::counter!(NOTIFY_DROPPED_TOTAL, "channel" => channel.as_str()).absolute(0);
     }
     for result in ["ok", "error"] {
         metrics::counter!(SCHEDULER_RUNS_TOTAL, "result" => result).absolute(0);
@@ -209,8 +211,8 @@ fn init_series() {
     ] {
         metrics::counter!(SCHEDULER_ACTIONS_TOTAL, "action" => action).absolute(0);
     }
-    for status in ["pending_admin", "active", "revoked", "expired"] {
-        metrics::gauge!(DEVICES, "status" => status).set(0.0);
+    for status in DeviceStatus::ALL {
+        metrics::gauge!(DEVICES, "status" => status.as_str()).set(0.0);
     }
     metrics::gauge!(APPROVALS_ACTIVE).set(0.0);
     metrics::gauge!(GEO_LOADED).set(0.0);

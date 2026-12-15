@@ -358,6 +358,9 @@ from = "ikepass@example.com"
     assert!(found.contains("laptop") && found.contains("tablet"));
     let found = adm.get("/admin/devices?status=active").await.text();
     assert!(!found.contains("laptop"));
+    // An unknown status is ignored, as before.
+    let found = adm.get("/admin/devices?status=nonsense").await.text();
+    assert!(found.contains("laptop") && found.contains("tablet"));
 }
 
 #[tokio::test]
@@ -381,9 +384,13 @@ async fn audit_view_csv_and_policy() {
     ] {
         ikepass::audit::record(
             &pool,
-            &ikepass::audit::Entry::new(ikepass::audit::Actor::System, "test.csv", "ok")
-                .actor(actor)
-                .target(target),
+            &ikepass::audit::Entry::new(
+                ikepass::audit::Actor::System,
+                "test.csv",
+                ikepass::audit::AuditResult::Ok,
+            )
+            .actor(actor)
+            .target(target),
         )
         .await
         .unwrap();
@@ -637,6 +644,19 @@ async fn admin_api_tokens_scopes_and_idempotent_revoke() {
     )
     .await;
     assert!(json_of(&r)["devices"].as_array().unwrap().is_empty());
+    // A name that is not a status matches nothing; an empty one filters nothing.
+    for (query, want) in [("status=nonsense", 0), ("status=", 1)] {
+        let r = api(
+            &mut app,
+            "GET",
+            &format!("/api/v1/devices?{query}"),
+            Some(&full),
+            None,
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert_eq!(json_of(&r)["devices"].as_array().unwrap().len(), want, "{query}");
+    }
 
     // Scopes.
     let path = format!("/api/v1/devices/{}/revoke", d.device_id);

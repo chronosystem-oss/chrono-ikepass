@@ -12,9 +12,10 @@ use subtle::ConstantTimeEq;
 use super::AppState;
 use super::client_ip::ClientIp;
 use super::error::{AppError, Code};
-use super::session::{self, Authed, FLOW_COOKIE, PURPOSE_APPROVE, PURPOSE_ISSUE, SESSION_COOKIE};
-use crate::audit::{self, Actor, Entry};
+use super::session::{self, Authed, FLOW_COOKIE, SESSION_COOKIE};
+use crate::audit::{self, Actor, AuditResult, Entry};
 use crate::config::Reauth;
+use crate::domain::purpose::Purpose;
 use crate::oidc::{self, AuthRequest, Expect, OidcError};
 use crate::storage::now_ms;
 use crate::users::{self, Profile, UserError};
@@ -54,16 +55,16 @@ pub(super) async fn login(
     let oidc = state.oidc.as_ref().ok_or(Code::Unavailable)?;
     oidc.refresh().await.map_err(oidc_unavailable)?;
 
-    let purpose = match q.purpose.as_deref() {
-        Some(PURPOSE_ISSUE) => PURPOSE_ISSUE,
-        Some(PURPOSE_APPROVE) => PURPOSE_APPROVE,
-        _ => "login",
-    };
+    let purpose = q
+        .purpose
+        .as_deref()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(Purpose::Login);
     let return_to = q
         .next
         .filter(|n| session::safe_return_path(n))
         .unwrap_or_else(|| {
-            if purpose == PURPOSE_ISSUE {
+            if purpose == Purpose::Issue {
                 "/devices/new".into()
             } else {
                 "/devices".into()
@@ -73,9 +74,9 @@ pub(super) async fn login(
     // Issuance and approval re-authenticate: prompt=login (or only acr_values, policy.reauth),
     // or max_age when configured (design §2.4, §2.5).
     let step_up_max_age = match purpose {
-        PURPOSE_ISSUE => Some(policy.issuance_max_age_secs),
-        PURPOSE_APPROVE => Some(policy.approval_max_age_secs),
-        _ => None,
+        Purpose::Issue => Some(policy.issuance_max_age_secs),
+        Purpose::Approve => Some(policy.approval_max_age_secs),
+        Purpose::Login => None,
     };
     let (prompt_login, max_age, acr_values) = match step_up_max_age {
         Some(secs) => {
@@ -143,7 +144,7 @@ pub(super) struct CallbackQuery {
 struct Flow {
     nonce: String,
     pkce_verifier: String,
-    purpose: String,
+    purpose: Purpose,
     return_to: String,
     max_age_secs: Option<i64>,
     prompt_login: bool,
@@ -153,24 +154,16 @@ struct Flow {
     restarted: bool,
 }
 
-fn login_path(purpose: &str) -> &'static str {
-    match purpose {
-        PURPOSE_ISSUE => "/login?purpose=issue",
-        PURPOSE_APPROVE => "/login?purpose=approve",
-        _ => "/login",
-    }
-}
-
 /// `/login` again for the same purpose and return path, marked so it restarts only once.
 fn restart_path(flow: &Flow) -> String {
-    let base = login_path(&flow.purpose);
+    let base = flow.purpose.login_path();
     let sep = if base.contains('?') { '&' } else { '?' };
     let next: String = url::form_urlencoded::byte_serialize(flow.return_to.as_bytes()).collect();
     format!("{base}{sep}next={next}&restart=1")
 }
 
 async fn audit_login_failure(state: &AppState, ip: Option<String>, reason: &str) {
-    let e = Entry::new(Actor::User, "login", "fail")
+    let e = Entry::new(Actor::User, "login", AuditResult::Fail)
         .ip(ip)
         .details(json!({ "reason": reason }));
     if let Err(err) = audit::record(&state.pool, &e).await {
@@ -229,7 +222,7 @@ pub(super) async fn callback(
             // the flow cookie) or after the flow expired: start it again once without using
             // the code. Someone else's state only sends this browser to its own sign-in.
             if let Some(f) = flow.as_ref().filter(|f| !f.restarted) {
-                let e = Entry::new(Actor::User, "login", "fail")
+                let e = Entry::new(Actor::User, "login", AuditResult::Fail)
                     .ip(client_ip)
                     .details(json!({ "reason": reason, "restarted": true }));
                 if let Err(err) = audit::record(&state.pool, &e).await {
@@ -243,7 +236,7 @@ pub(super) async fn callback(
             }
             audit_login_failure(&state, client_ip, reason).await;
             let (action, why) = match &flow {
-                Some(f) => (login_path(&f.purpose), "already restarted once"),
+                Some(f) => (f.purpose.login_path(), "already restarted once"),
                 None => ("/login", "no such sign-in flow"),
             };
             return Err(AppError::new(Code::Csrf)
@@ -251,7 +244,7 @@ pub(super) async fn callback(
                 .with_detail(format!("{reason} ({why})")));
         }
     };
-    let retry = login_path(&flow.purpose);
+    let retry = flow.purpose.login_path();
     if let Some(err) = &q.error {
         audit_login_failure(
             &state,
@@ -281,10 +274,8 @@ pub(super) async fn callback(
         max_age_secs: flow.max_age_secs,
         // A step-up without max_age must sign in after the request, whether it sent prompt=login
         // or only acr_values: an IdP that answers from its SSO session keeps the old auth_time.
-        reauth_since_secs: (flow.prompt_login
-            || (matches!(flow.purpose.as_str(), PURPOSE_ISSUE | PURPOSE_APPROVE)
-                && flow.max_age_secs.is_none()))
-        .then_some(flow.created_at / 1000),
+        reauth_since_secs: (flow.prompt_login || (flow.purpose.is_step_up() && flow.max_age_secs.is_none()))
+            .then_some(flow.created_at / 1000),
         acr_values: &acr_values,
     };
     let claims = match oidc
@@ -364,8 +355,8 @@ pub(super) async fn callback(
         .increment(1);
         let mut details = denied.details();
         details["sub"] = claims.sub.clone().into();
-        details["purpose"] = flow.purpose.clone().into();
-        let e = Entry::new(Actor::User, "login.denied", "fail")
+        details["purpose"] = flow.purpose.as_str().into();
+        let e = Entry::new(Actor::User, "login.denied", AuditResult::Fail)
             .ip(client_ip)
             .details(details);
         if let Err(err) = audit::record(&state.pool, &e).await {
@@ -421,11 +412,7 @@ pub(super) async fn callback(
         session::delete_by_token(&mut tx, old).await?;
     }
     let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
-    let fresh = match flow.purpose.as_str() {
-        PURPOSE_ISSUE => Some(PURPOSE_ISSUE),
-        PURPOSE_APPROVE => Some(PURPOSE_APPROVE),
-        _ => None,
-    };
+    let fresh = flow.purpose.is_step_up().then_some(flow.purpose);
     let lifetime_ms = session::absolute_ms(&state.config.session, is_admin);
     let (session_id, token) = session::create(
         &mut tx,
@@ -444,7 +431,7 @@ pub(super) async fn callback(
     .await?;
     audit::append(
         &mut tx,
-        &Entry::new(Actor::User, "login", "ok")
+        &Entry::new(Actor::User, "login", AuditResult::Ok)
             .actor(user.id.to_string())
             .ip(client_ip)
             .details(json!({
@@ -494,7 +481,7 @@ pub(super) async fn logout(
         .await?;
     audit::append(
         &mut tx,
-        &Entry::new(Actor::User, "logout", "ok")
+        &Entry::new(Actor::User, "logout", AuditResult::Ok)
             .actor(auth.user.id.to_string())
             .ip(auth.ip.clone()),
     )

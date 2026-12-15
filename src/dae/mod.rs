@@ -25,7 +25,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use crate::audit::{self, Actor, Entry};
+use crate::audit::{self, Actor, AuditResult, Entry};
 use crate::config::{Config, NasConfig, NotifyEvent};
 use crate::outbox;
 use crate::storage::now_ms;
@@ -472,7 +472,7 @@ async fn record(
     }
     audit::append(
         &mut tx,
-        &Entry::new(Actor::System, "dae.send", if ok { "ok" } else { "fail" })
+        &Entry::new(Actor::System, "dae.send", AuditResult::from_success(ok))
             .actor(p.nas_id.clone())
             .target(p.device_id.to_string())
             .details(json!({

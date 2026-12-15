@@ -8,7 +8,7 @@ use serde_json::json;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::audit::{self, Actor, Entry};
+use crate::audit::{self, Actor, AuditResult, Entry};
 use crate::crypto::{CryptoError, Keyring, Sealed, nonce_from_slice};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +96,7 @@ pub async fn reseal_devices(pool: &SqlitePool, keyring: &Keyring) -> Result<u64,
     if n > 0 {
         audit::append(
             &mut tx,
-            &Entry::new(Actor::System, "keys.reseal", "ok").details(json!({
+            &Entry::new(Actor::System, "keys.reseal", AuditResult::Ok).details(json!({
                 "primary": primary,
                 "devices": n,
                 "from": from,

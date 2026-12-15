@@ -7,31 +7,39 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::domain::text_enum::text_enum;
 use crate::storage::now_ms;
 
 pub const GENESIS: [u8; 32] = [0u8; 32];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Actor {
-    User,
-    Admin,
-    System,
-    Radius,
-    Api,
-    /// `ikepass admin device ...` on the host; `actor_id` is the operator's login name.
-    Cli,
+text_enum! {
+    /// Who did it. The spellings are the `audit_log.actor_type` CHECK values.
+    pub enum Actor {
+        User = "user",
+        Admin = "admin",
+        System = "system",
+        Radius = "radius",
+        Api = "api",
+        /// `ikepass admin device ...` on the host; `actor_id` is the operator's login name.
+        Cli = "cli",
+    }
 }
 
-impl Actor {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Actor::User => "user",
-            Actor::Admin => "admin",
-            Actor::System => "system",
-            Actor::Radius => "radius",
-            Actor::Api => "api",
-            Actor::Cli => "cli",
-        }
+text_enum! {
+    /// How the action ended.
+    pub enum AuditResult {
+        Ok = "ok",
+        Fail = "fail",
+        /// A RADIUS Access-Reject.
+        Reject = "reject",
+    }
+}
+
+impl AuditResult {
+    /// `Ok` or `Fail`.
+    #[must_use]
+    pub const fn from_success(ok: bool) -> Self {
+        if ok { Self::Ok } else { Self::Fail }
     }
 }
 
@@ -42,13 +50,13 @@ pub struct Entry {
     pub actor_id: Option<String>,
     pub action: &'static str,
     pub target: Option<String>,
-    pub result: &'static str,
+    pub result: AuditResult,
     pub ip: Option<String>,
     pub details: Value,
 }
 
 impl Entry {
-    pub fn new(actor_type: Actor, action: &'static str, result: &'static str) -> Self {
+    pub fn new(actor_type: Actor, action: &'static str, result: AuditResult) -> Self {
         Self {
             actor_type,
             actor_id: None,
@@ -130,7 +138,7 @@ pub async fn append(conn: &mut SqliteConnection, e: &Entry) -> Result<(), sqlx::
         e.actor_id.as_deref(),
         e.action,
         e.target.as_deref(),
-        e.result,
+        e.result.as_str(),
         e.ip.as_deref(),
         &details,
     );
@@ -144,7 +152,7 @@ pub async fn append(conn: &mut SqliteConnection, e: &Entry) -> Result<(), sqlx::
     .bind(e.actor_id.as_deref())
     .bind(e.action)
     .bind(e.target.as_deref())
-    .bind(e.result)
+    .bind(e.result.as_str())
     .bind(e.ip.as_deref())
     .bind(&details)
     .bind(prev)
@@ -389,7 +397,7 @@ mod tests {
         for i in 0..3 {
             record(
                 &pool,
-                &Entry::new(Actor::User, "test", "ok")
+                &Entry::new(Actor::User, "test", AuditResult::Ok)
                     .actor(format!("u{i}"))
                     .details(serde_json::json!({ "i": i })),
             )

@@ -390,7 +390,7 @@ pub async fn reload(state: &AppState, tls: &TlsReloader) {
     let entry = crate::audit::Entry::new(
         crate::audit::Actor::System,
         "system.reload",
-        if errors.is_empty() { "ok" } else { "fail" },
+        crate::audit::AuditResult::from_success(errors.is_empty()),
     )
     .details(serde_json::json!({ "reloaded": done, "errors": errors }));
     if let Err(e) = crate::audit::record(&state.pool, &entry).await {

@@ -6,6 +6,7 @@ use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 use crate::config::{Config, Locale, NotifyEvent};
+use crate::domain::channel::Channel;
 use crate::storage::now_ms;
 
 pub const ALL_EVENTS: [NotifyEvent; 8] = [
@@ -55,7 +56,7 @@ impl<'a> From<&'a crate::users::User> for UserTo<'a> {
 
 async fn insert(
     conn: &mut SqliteConnection,
-    channel: &str,
+    channel: Channel,
     event: NotifyEvent,
     recipient: &str,
     locale: Option<Locale>,
@@ -100,12 +101,12 @@ pub async fn enqueue(
         && let Some(email) = user.email
     {
         let locale = user.locale.unwrap_or(default);
-        insert(conn, "email", event, email, Some(locale), &body, now).await?;
+        insert(conn, Channel::Email, event, email, Some(locale), &body, now).await?;
         n += 1;
     }
     if mail && n_cfg.notify_admin_on.contains(&event) {
         for email in &n_cfg.admin_emails {
-            insert(conn, "email", event, email, Some(default), &body, now).await?;
+            insert(conn, Channel::Email, event, email, Some(default), &body, now).await?;
             n += 1;
         }
     }
@@ -115,7 +116,7 @@ pub async fn enqueue(
             None => n_cfg.notify_admin_on.contains(&event),
         };
         if subscribed {
-            insert(conn, "webhook", event, w.url.as_str(), None, &body, now).await?;
+            insert(conn, Channel::Webhook, event, w.url.as_str(), None, &body, now).await?;
             n += 1;
         }
     }

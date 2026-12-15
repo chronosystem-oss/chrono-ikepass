@@ -15,6 +15,7 @@ use crate::approvals::{self, ApprovalError};
 use crate::config::{Config, EnvMap};
 use crate::crypto::Keyring;
 use crate::devices::{self, Context, Device, DeviceError, IssueRequest, Revoker};
+use crate::domain::device::{DeviceStatus, Os, RevokeReason};
 use crate::domain::login::LoginBase;
 use crate::storage::now_ms;
 use crate::users::{self, User};
@@ -74,8 +75,8 @@ pub struct Issued {
     pub login_name: String,
     pub secret: SecretString,
     pub label: String,
-    pub os: String,
-    pub status: String,
+    pub os: Os,
+    pub status: DeviceStatus,
     pub vpn_class: String,
     pub credential_expires_at: i64,
     pub approval_until: Option<i64>,
@@ -199,7 +200,7 @@ pub async fn issue(
     let ctx = context(&user, operator);
     let req = IssueRequest {
         label: args.label.clone().unwrap_or_else(|| format!("{} (cli)", args.os)),
-        os: args.os.clone(),
+        os: devices::check_os(&args.os)?,
         replaces: None,
     };
     let now = now_ms();
@@ -230,8 +231,8 @@ pub async fn issue(
         login_name: new.login.as_str().to_owned(),
         secret: SecretString::from(new.secret.expose().to_owned()),
         label: new.label,
-        os: new.os.to_owned(),
-        status: new.status.to_owned(),
+        os: new.os,
+        status: new.status,
         vpn_class: new.vpn_class,
         credential_expires_at: new.expires_at,
         approval_until,
@@ -264,7 +265,7 @@ pub async fn revoke_device(
         cfg,
         &user,
         id,
-        "cli",
+        RevokeReason::Cli,
         Revoker::Cli(operator.to_owned()),
         None,
     )

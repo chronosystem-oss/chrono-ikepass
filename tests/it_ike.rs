@@ -667,7 +667,7 @@ async fn strongswan_ikev2_eap_radius_end_to_end() {
             &state.config,
             &user,
             staff.device_id,
-            "user",
+            ikepass::domain::device::RevokeReason::User,
             Revoker::User(user.id),
             None,
         )
