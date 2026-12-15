@@ -89,7 +89,7 @@ Details: [docs/design.md](docs/design.md) (Japanese).
 |---|---|---|
 | iOS / iPadOS 18+ | `.mobileconfig` downloaded in Safari | Unsigned profile; the password is inside the profile |
 | macOS 15+ | The same `.mobileconfig` | Installed in System Settings, Device Management |
-| Windows 10 / 11 | PowerShell script, no administrator rights | Creates the connection for the user and stores the credential. `windows_embed_secret = false` keeps the password out of the script; `windows_split_routes` gives a split tunnel |
+| Windows 10 / 11 | PowerShell script, no administrator rights | Creates the connection for the user and connects once with `rasdial` to save the credential (whether Windows reuses it for later connections is still to be checked on a real device). `windows_embed_secret = false` keeps the password out of the script; `windows_split_routes` gives a split tunnel |
 | Android 13+ | Copy screen: the user fills in Settings, Network, VPN field by field | The IKE server certificate must be RSA; Android rejects ECDSA |
 
 The gateway is strongSwan 5.9+ with `eap-radius` (tested with 6.0.x), or another IKEv2 gateway that
@@ -116,7 +116,8 @@ On a host named `vpn.example.com` with its certificate, FreeRADIUS and strongSwa
 2. Edit `/etc/ikepass/config.toml`: `public_url`, `[oidc]`, `[vpn]`, `[[class_map]]`, `[[nas]]`
 3. Create the data keys (`/etc/ikepass/keys.toml`, mode 0400) and the secrets file
    (`/etc/ikepass/env`) as in install.md section 4
-4. `sudo -u ikepass sh -c 'set -a; . /etc/ikepass/env; ikepass config check'`
+4. `sudo sh -c 'set -a; . /etc/ikepass/env; exec setpriv --reuid=ikepass --regid=ikepass --init-groups ikepass config check'` (the env file is
+   root-only, so root reads it and then drops to `ikepass`; see install.md section 4.2)
 5. Configure FreeRADIUS and strongSwan from `/usr/share/ikepass/contrib/`
 6. `sudo systemctl enable --now ikepass`, then sign in with an account in `admin_groups`
 
@@ -141,7 +142,8 @@ variables named by `*_env` keys, and any key can be overridden with `IKEPASS__SE
 
 ## Security model
 
-- The IdP authenticates people and enforces MFA; ikepass checks `auth_time`, `acr` and `amr`, and by
+- The IdP authenticates people and enforces MFA; ikepass checks `auth_time` and `acr` (`amr` is
+  recorded with each approval and enforced only if listed in `[oidc.required_claims]`), and by
   default asks for a fresh sign-in when a device is issued and when it is approved
 - The VPN secret is a random 119-bit value per device, not a user password. EAP-MSCHAPv2 is weak
   against a captured exchange, so it only runs inside IKEv2 after the server has proved its
@@ -166,8 +168,8 @@ See [docs/threat-model.md](docs/threat-model.md) (STRIDE, Japanese) and [SECURIT
 
 ## Building from source
 
-Rust 1.100.1 is pinned in `rust-toolchain.toml` (MSRV 1.100); a C compiler is needed for SQLite and
-`ring`. There is no OpenSSL; TLS is rustls.
+Rust 1.100.1 is pinned in `rust-toolchain.toml` (MSRV 1.100); a C compiler is needed for SQLite,
+`ring` and `aws-lc-sys` (ML-DSA). There is no OpenSSL; TLS is rustls.
 
 ```sh
 cargo build --release --locked                                          # target/release/ikepass

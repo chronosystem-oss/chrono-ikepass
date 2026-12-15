@@ -166,7 +166,7 @@ Any key can be overridden with `IKEPASS__<SECTION>__<KEY>`, e.g. `IKEPASS__POLIC
 Check it at any time; exit status 78 means invalid:
 
 ```sh
-sudo -u ikepass sh -c 'set -a; . /etc/ikepass/env; exec ikepass config check'
+sudo sh -c 'set -a; . /etc/ikepass/env; exec setpriv --reuid=ikepass --regid=ikepass --init-groups ikepass config check'
 ```
 
 ### 4.2 Secrets (`/etc/ikepass/env`)
@@ -181,7 +181,11 @@ IKEPASS_SMTP_PASSWORD=<if [notify.smtp] uses AUTH>
 EOF
 ```
 
-systemd reads the file as root before dropping privileges, so it can stay root-only.
+systemd reads the file as root before dropping privileges, so it can stay root-only. For the same
+reason the `ikepass` user cannot source it: the commands in this guide that need the secrets
+(`config check`, `admin device issue`) start as root, load the file, and then switch to `ikepass`
+with `setpriv` (util-linux), which keeps the audit actor (`SUDO_USER`) and the data-key file
+ownership intact.
 `IKEPASS_RADIUS_TOKEN` must also reach FreeRADIUS (section 6) and `IKEPASS_DAE_SECRET_GW1`
 must equal strongSwan's DAE secret (section 7).
 
@@ -233,7 +237,7 @@ dark mode, so set each one you change in both. `examples/theme/` (installed unde
 sudo install -d -m 0750 -o root -g ikepass /etc/ikepass/theme
 sudo install -m 0640 -o root -g ikepass theme.css logo.svg favicon.ico /etc/ikepass/theme/
 sudo restorecon -R /etc/ikepass/theme   # SELinux
-sudo -u ikepass sh -c 'set -a; . /etc/ikepass/env; exec ikepass config check'
+sudo sh -c 'set -a; . /etc/ikepass/env; exec setpriv --reuid=ikepass --regid=ikepass --init-groups ikepass config check'
 sudo systemctl restart ikepass
 ```
 
@@ -477,10 +481,10 @@ username_claim = "preferred_username"
 admin_groups = ["vpn-admins"]
 ```
 
-### 5.5 An OP that sends a flat `roles` array
+### 5.5 An OP that sends a flat groups array
 
 Some OPs map directory groups to per-client roles and return them as a flat array under a
-custom scope (here `roles`). Point `groups_claim` at it. When the OP signs ID tokens with
+custom scope (here `groups`). Point `groups_claim` at it. When the OP signs ID tokens with
 ML-DSA-65 only, pin the algorithm so a downgrade to a classical signature is refused:
 
 ```toml
@@ -488,15 +492,16 @@ ML-DSA-65 only, pin the algorithm so a downgrade to a classical signature is ref
 issuer = "https://id.example.com"
 client_id = "ikepass"
 client_secret_env = "IKEPASS_OIDC_CLIENT_SECRET"
-scopes = ["openid", "email", "profile", "roles"]
-groups_claim = "roles"
+scopes = ["openid", "email", "profile", "groups"]
+groups_claim = "groups"
 username_claim = "preferred_username"
-admin_groups = ["vpn-admin"]
+admin_groups = ["ikepass-admins"]
 id_token_algs = ["ML-DSA-65"]
 ```
 
-When the OP answers `acr_values` with a fresh second step (for example `mfa-fresh`), set
-`acr_values = ["mfa-fresh"]` and `reauth = "acr_values"` in the re-authentication settings.
+When the OP answers `acr_values` with a fresh second step (for example `urn:example:mfa`), set
+`acr_values = ["urn:example:mfa"]` and `reauth = "acr_values"` under `[policy]`
+(section 5.1 shows the re-authentication keys).
 
 `id_token_algs` lists the only algorithms accepted; empty (the default) accepts every supported
 one. A token signed with another algorithm is refused before the key is looked up.
@@ -669,7 +674,8 @@ before users arrive (and for break-glass work). It runs the same checks as the w
 the data keys, so run it as `ikepass`:
 
 ```sh
-sudo -u ikepass sh -c 'set -a; . /etc/ikepass/env; exec ikepass admin device issue \
+sudo sh -c 'set -a; . /etc/ikepass/env; exec setpriv --reuid=ikepass --regid=ikepass --init-groups \
+    ikepass admin device issue \
     --user vpn-test --groups vpn-staff --os android --approve-hours 1'
 # {"login_name":"vpn-test+k7mq@vpn.example.com","secret":"k7mq-...","server_address":...}
 sudo -u ikepass ikepass admin device list --user vpn-test
