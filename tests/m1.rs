@@ -407,6 +407,17 @@ async fn id_token_algs_pins_the_signature_algorithm() {
     let mut b = app.new_browser();
     let r = b.login_with(&idp, "/login", "erin", |_, _| {}).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    // The refusal is the algorithm pin, not a bad signature or an unknown key.
+    let (details,): (String,) = sqlx::query_as(
+        "SELECT details FROM audit_log WHERE action = 'login' AND result = 'fail' ORDER BY seq DESC LIMIT 1",
+    )
+    .fetch_one(&app.state.pool)
+    .await
+    .unwrap();
+    assert!(
+        details.contains("id_token:algorithm \\\"RS256\\\" is not allowed"),
+        "{details}"
+    );
     idp.rotate_ml_dsa_key("pq-1");
     app.login(&idp, "alice").await;
 }
