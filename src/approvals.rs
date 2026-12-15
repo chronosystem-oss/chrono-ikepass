@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * approvals.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Per-device approvals (design §2.3, §2.5).
 //!
 //! An approval is a row with an end time. A device can connect while it is active, its

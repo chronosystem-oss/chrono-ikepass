@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+#
+# chrono-ikepass
+# container-smoke.sh
+#
+# Created by Kimiharu Miyakoshi on 2026/11/18.
+# Copyright © 2003-2026 Chronosystem Co., Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
 # Container smoke test: runs the image read-only, non-root, without capabilities, with a
 # minimal config (no OIDC, TLS terminated by a proxy) and checks /healthz, /readyz, the
 # security headers, the HEALTHCHECK and a clean stop on SIGTERM.

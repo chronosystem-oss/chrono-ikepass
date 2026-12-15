@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+#
+# chrono-ikepass
+# it-radius.sh
+#
+# Created by Kimiharu Miyakoshi on 2026/11/18.
+# Copyright © 2003-2026 Chronosystem Co., Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
 # RADIUS integration test (design §10.3): FreeRADIUS 3.2 + eapol_test in Docker,
 # ikepass on the host. Builds the images, runs the ignored test, tears the stack down.
 #

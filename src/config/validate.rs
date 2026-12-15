@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * validate.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Semantic validation. Collects every problem so `config check` can report them all at once.
 
 use std::collections::BTreeSet;

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * crypto.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! AES-256-GCM keyring for data at rest (design §5.3).
 //!
 //! New data is sealed with the primary key; older keys only decrypt.

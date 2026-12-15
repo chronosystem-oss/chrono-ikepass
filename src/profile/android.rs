@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * android.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! The Android copy-and-paste screen (design §7.4).
 //!
 //! Android's built-in "IKEv2/IPSec `MSCHAPv2`" VPN takes no importable profile, so the pickup

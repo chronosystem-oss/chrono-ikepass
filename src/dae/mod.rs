@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * mod.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! RFC 5176 Disconnect-Request client (design §2.7, §2.8).
 //!
 //! Requests are queued in `dae_requests` inside the transaction that makes a session

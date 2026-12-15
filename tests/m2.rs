@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * m2.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! M2: the `rlm_rest` internal API (authorize, post-auth, post-auth-reject, accounting),
 //! driven through the internal router with bodies shaped like `FreeRADIUS` 3.2 sends them.
 

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * admin.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Admin UI (design §4.4, §8.5): devices (search, allow / reject, revoke), open sessions
 //! (disconnect), the audit log (filters, CSV) and the effective configuration.
 //!

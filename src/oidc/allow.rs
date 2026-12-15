@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * allow.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Who may sign in at all (S-7, threat-model R15): the email domain allowlist and the
 //! required claims of `[oidc]`. Checked on every sign-in before a user or session is written.
 

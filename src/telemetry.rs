@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * telemetry.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Logging and metrics setup.
 //!
 //! Logs never include secrets, tokens, raw URIs or request bodies; HTTP logs use

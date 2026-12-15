@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+#
+# chrono-ikepass
+# check.sh
+#
+# Created by Kimiharu Miyakoshi on 2026/12/15.
+# Copyright © 2003-2026 Chronosystem Co., Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
 # The local gate: what a change must pass before it is pushed. Actions are not used; this is
 # the one place the checks are listed. The Docker integration scripts are separate
 # (scripts/it-radius.sh, scripts/it-ike.sh): run them for anything touching RADIUS, DAE or profiles.

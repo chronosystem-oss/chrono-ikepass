@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * smtp.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! An in-process SMTP server for the notification tests: STARTTLS or implicit TLS with a
 //! self-signed certificate for `localhost`, optional AUTH PLAIN / LOGIN, and canned
 //! failures. It records every message it accepts.

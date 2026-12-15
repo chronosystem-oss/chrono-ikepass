@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * idp.mjs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 // Minimal OpenID Provider for the browser end-to-end test. It answers the way Keycloak does:
 // the authorization endpoint shows a login form on its own origin, the form posts back to the
 // provider, and the provider answers 302 to the client's redirect_uri with code, state,

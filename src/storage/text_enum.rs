@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * text_enum.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/12/15.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! SQLite TEXT encoding of the domain's closed sets. The domain does not know sqlx, so the
 //! impls live here; a stored spelling outside the set fails the row decode.
 

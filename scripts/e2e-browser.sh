@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+#
+# chrono-ikepass
+# e2e-browser.sh
+#
+# Created by Kimiharu Miyakoshi on 2026/11/18.
+# Copyright © 2003-2026 Chronosystem Co., Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
 # Browser end-to-end test: real WebKit (Safari's engine) and Chromium through nginx (TLS,
 # HTTP/2, the proxy headers of docs/install.md) to ikepass on the host, signing in at a
 # minimal OpenID Provider that redirects like Keycloak. See tests/e2e-browser/README.md.

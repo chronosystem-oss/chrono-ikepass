@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * nas.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Which NAS a request came from (design §6.1 `[[nas]]`).
 //!
 //! `FreeRADIUS` already authenticates the NAS with the RADIUS secret; this check stops a

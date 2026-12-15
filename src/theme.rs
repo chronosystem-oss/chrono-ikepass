@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * theme.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Branding of the web pages (`[ui]`, design §4.3): the product name, and a theme directory
 //! whose files are served under `/theme/`.
 //!

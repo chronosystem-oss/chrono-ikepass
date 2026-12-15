@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * properties.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Property tests for the two parsers that read bytes from the network: the `rlm_rest` JSON
 //! body (internal API) and the RFC 5176 DAE replies.
 

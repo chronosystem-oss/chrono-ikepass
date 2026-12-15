@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * attrs.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Request attributes as `rlm_rest` `body = 'json'` sends them (design §4.2).
 //!
 //! `FreeRADIUS` 3.2 sends `{"<Attr>": {"type": "...", "value": [...]}}`. Enumerated integers

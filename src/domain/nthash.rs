@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * nthash.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! `NtPasswordHash` (RFC 2759 §8.3): MD4 over the UTF-16LE password.
 //!
 //! MD4 is used only because `MSCHAPv2` requires it.

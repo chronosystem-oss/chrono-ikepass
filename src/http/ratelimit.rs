@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * ratelimit.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! In-memory fixed-window rate limits (design §4.6).
 //!
 //! Per process: a second ikepass instance behind a load balancer has its own counters.

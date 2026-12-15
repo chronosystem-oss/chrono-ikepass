@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * cli_device.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! `ikepass admin device ...` / `ikepass admin approval revoke`: issue a test device on the
 //! host, check it connects through the `rlm_rest` API exactly like a web-issued one, and the
 //! audit rows name the operator as actor `cli`.

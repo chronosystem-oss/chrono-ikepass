@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * packet.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! RFC 5176 Disconnect-Request / ACK / NAK encoding (design §2.8, §9).
 //!
 //! Only what ikepass sends and reads back:

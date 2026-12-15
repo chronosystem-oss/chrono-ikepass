@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * mod.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Decisions behind the `rlm_rest` internal API (design §2.6, §4.2, §8.4).
 //!
 //! - authorize: read only. Returns the NT hash for an active device with a live approval.

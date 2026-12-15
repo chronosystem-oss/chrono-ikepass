@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * memo.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! In-process memory between the calls of one EAP conversation.
 //!
 //! authorize and post-auth decide why a login is refused, but the reject is recorded by

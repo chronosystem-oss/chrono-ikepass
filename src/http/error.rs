@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * error.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Error responses (design §4.5): HTML for browsers, RFC 9457 problem+json on request.
 
 use askama::Template;

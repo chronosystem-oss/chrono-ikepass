@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * m5.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! M5: admin UI and API (authorization, actions, audit view and CSV, policy), notification
 //! delivery (SMTP STARTTLS / SMTPS, signed webhooks, backoff, reminders, language), the audit
 //! CLI, `GeoIP` flags from an `MMDB` file, the JSON Lines export and the metrics.

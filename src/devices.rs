@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * devices.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Device issuance, listing, rename, revocation and one-time pickup (design §2.4, §2.8, §2.9).
 
 use std::fmt;

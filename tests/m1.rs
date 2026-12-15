@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * m1.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! M1: OIDC sign-in, sessions, CSRF, rate limits, device issuance, pickup and profiles,
 //! against an in-process mock `IdP`.
 

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * notice.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Notices after an action (design §4.3): the redirect after a POST carries
 //! `?notice=<code>[,<code>]`, and the page shows the catalogue text of each known code at its
 //! top. Only codes of [`CODES`] are shown; any other value is dropped, so no text of the URL
