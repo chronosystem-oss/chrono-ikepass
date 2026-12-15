@@ -6,6 +6,10 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
+First release.
+
 ### Naming
 
 - The product is now called Chrono IKEPass and the repository is `chronosystem-oss/chrono-ikepass`.
@@ -13,6 +17,10 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- Closed sets (device status, OS, revoke reason, sign-in purpose, audit result, admin token scope,
+  notification channel) are enums with the stored spellings unchanged; SQL takes them as binds.
+  Clippy pedantic, `unwrap_used` / `expect_used` / `panic` and `unsafe_code = "forbid"` are enforced,
+  and `scripts/check.sh` with `lefthook.yml` is the local gate (fmt, clippy, test, deny, audit)
 - Minimum supported Rust version (MSRV) raised from 1.95 to 1.100; the toolchain is pinned to 1.100.1
   in `rust-toolchain.toml` and the CI MSRV job follows
 - Dependencies updated to the latest releases that satisfy the 7-day publish cooldown, including
@@ -136,10 +144,6 @@ All notable changes are recorded here. The format follows
 - "End approval and disconnect" is now "Cancel approval and disconnect" (ja「承認を取り消して切断」),
   with a note on how it differs from revoking
 
-## [0.1.0] - unreleased
-
-First release.
-
 ### Added
 
 - Browser sign-in with any OpenID Connect provider (authorization code + PKCE, `prompt=login` /
@@ -169,5 +173,5 @@ First release.
   show `E_ACCOUNT_NOT_ALLOWED`, write a `login.denied` audit row and count
   `ikepass_login_denied_total`; `config check` warns when `default_class` is set without them
 
-[Unreleased]: https://github.com/OWNER/ikepass/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/OWNER/ikepass/releases/tag/v0.1.0
+[Unreleased]: https://github.com/chronosystem-oss/chrono-ikepass/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/chronosystem-oss/chrono-ikepass/releases/tag/v0.1.0
