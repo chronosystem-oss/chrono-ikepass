@@ -21,7 +21,7 @@
 |---|---|
 | 組織規模 | 数十〜数百人 |
 | IdP | OIDC 準拠なら何でも (Keycloak / Microsoft Entra ID / Google) |
-| 端末 | iOS / iPadOS / macOS / Windows 10・11 / Android 11 以上 |
+| 端末 | iOS / iPadOS / macOS / Windows 10・11 / Android 13 以上 |
 | NAS | EAP-MSCHAPv2 を RADIUS に中継できる IKEv2 ゲートウェイ。最初の検証は strongSwan |
 | 運用者 | Linux を 1 台運用できる程度。MDM・PKI の運用は前提にしない |
 
@@ -1294,7 +1294,7 @@ Remove-Variable secret
 
 ### 7.4 Android (コピー & 貼り付け)
 
-- Android 11 以上の標準 VPN「IKEv2/IPSec MSCHAPv2」を使う
+- Android 13 以上の標準 VPN「IKEv2/IPSec MSCHAPv2」を使う
 - 端末自身のブラウザで受け取り画面を開き 各値の横のコピーボタン → 設定アプリへ貼り付け
 - 画面は設定アプリの入力欄と同じ順に並べ 欄の名前は Android の表示そのもの (AOSP Settings の `vpn_dialog.xml` と `strings.xml`。画面の言語に合わせて日本語 / 英語)
 
