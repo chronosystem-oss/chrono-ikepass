@@ -702,7 +702,7 @@ design.md を直していないもの。
 | パッケージ | cargo-deb / cargo-generate-rpm のメタデータ。利用者は systemd-sysusers (無ければ useradd)。設定は conffile / `noreplace`。有効化も起動もしない。鍵・env・DB は消さない。deb は `Depends: passwd`・rpm は自動の依存を切る (静的バイナリ) | Debian trixie (arm64 / amd64) と Fedora 44 で導入・再導入・削除を確認 |
 | 鍵の更新 | `ikepass keys status` (表と鍵ごとの行数)・`ikepass keys rotate` (端末の NT ハッシュを primary で暗号化し直す・1 つのトランザクション・監査 `keys.reseal`)。受け取りの payload と冪等の応答は期限で消えるのを待つ。設定と鍵だけを読む (`config::load_keyring`) | 鍵リングは複数の鍵を持てたが 暗号化し直す道具が無かった。設計の `--to <id>` は primary と同じことなので付けない |
 | cargo audit | `.cargo/audit.toml` に deny.toml と同じ 2 件の例外 | CI で両方を流す |
-| CI | fmt・clippy・test (stable と 1.95)・deny・audit・musl 2 種のビルドと x86_64 の起動・コンテナのビルドとスモーク・it-radius・it-ike (xfrm の modprobe)。release は tag で archive・deb・rpm・CycloneDX・SHA256SUMS・任意で cosign keyless・ghcr の multi-arch イメージ (provenance と SBOM)・draft のリリース | actionlint 1.7.7 (Docker) で両方を検査 |
+| CI | fmt・clippy・test (stable と 1.100)・deny・audit・musl 2 種のビルドと x86_64 の起動・コンテナのビルドとスモーク・it-radius・it-ike (xfrm の modprobe)。release は tag で archive・deb・rpm・CycloneDX・SHA256SUMS・任意で cosign keyless・ghcr の multi-arch イメージ (provenance と SBOM)・draft のリリース | actionlint 1.7.7 (Docker) で両方を検査 |
 | 結合試験の Linux 対応 | 変更なし。compose に `host.docker.internal:host-gateway` があり 試験は Linux で 0.0.0.0 に bind する (M2 から)。IKE は kernel-netlink なので CI でモジュールを読み込む | 手元は Docker Desktop だけで確認。Linux の runner は CI で初めて走る |
 | 文書 | 運用者と利用者向けは英語 (docs/install.md・operations.md・user-guide.md・real-device-tests.md・README・SECURITY・CONTRIBUTING・CHANGELOG)。設計・脅威・開発メモは日本語のまま | OSS の読み手 |
 | Prometheus | contrib/prometheus/ikepass-alerts.yml (13 規則)。promtool 3.5.0 で検査 | 運用の文書から参照 |
