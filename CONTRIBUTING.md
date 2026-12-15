@@ -13,7 +13,7 @@ focused and well tested.
 
 ## Development
 
-Requirements: Rust 1.95 or later (stable), a C compiler (bundled SQLite and ring). No OpenSSL.
+Requirements: Rust 1.100 or later (stable), a C compiler (bundled SQLite and ring). No OpenSSL.
 Docker for the integration tests and the container image.
 
 ```sh

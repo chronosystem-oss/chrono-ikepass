@@ -43,8 +43,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 1.95 = rust-version in Cargo.toml (MSRV).
-        toolchain: [stable, "1.95"]
+        # 1.100 = rust-version in Cargo.toml (MSRV).
+        toolchain: [stable, "1.100"]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master

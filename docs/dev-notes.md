@@ -21,7 +21,7 @@
 | AEAD / ハッシュ | aes-gcm 0.11・md4 0.11・sha2 0.11 | |
 | 秘密 | secrecy 0.10・zeroize 1.9 | |
 | systemd | sd-notify 0.5 | `Type=notify` に READY=1 / STOPPING=1 を送る |
-| MSRV | 1.95 | 依存の最大 (sqlx 0.9 は 1.94)。開発は 1.99 |
+| MSRV | 1.100 | 2026-12 に 1.95 から引き上げ。toolchain は rust-toolchain.toml で 1.100.1 |
 
 ### データの形
 
