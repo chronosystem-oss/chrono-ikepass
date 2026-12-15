@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * app.js
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 // Copy buttons on the pickup page. The page works without JavaScript; this only adds copying.
 document.addEventListener("click", function (ev) {
   var b = ev.target.closest("button.copy");

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * it_ike.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! IKE integration test (design §10.3 "結合 (IKE)" and "障害"): a strongSwan client doing
 //! `IKEv2` + EAP-MSCHAPv2 against a strongSwan gateway (eap-radius, DAE, pools by Class),
 //! `FreeRADIUS` with contrib/freeradius, and ikepass on the host.

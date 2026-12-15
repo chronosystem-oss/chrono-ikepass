@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * login.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Login names: `<login_base>+<suffix>@<vpn_domain>` (design §5.1).
 
 use std::fmt;

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * timezone.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Display time zone of the web pages and the emails (`[ui] time_zone`, design §6.1).
 //!
 //! The tz database is compiled in (jiff `tzdb-bundle-always`), so a static musl binary

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * report.mjs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 // Prints the scenario x engine table of a run.mjs result directory and exits non-zero when a
 // scenario failed or has no result.
 //

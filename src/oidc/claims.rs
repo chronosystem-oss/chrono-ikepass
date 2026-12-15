@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * claims.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! ID token claim validation (`OpenID` Connect Core 1.0 §3.1.3.7) and claim extraction.
 
 use serde_json::{Map, Value};

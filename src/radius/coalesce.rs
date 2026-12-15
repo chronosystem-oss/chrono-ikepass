@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * coalesce.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Coalescing of repeated `radius.reject` audit rows (design §8.3).
 //!
 //! A device whose approval ended keeps retrying IKE on its own (iOS every few seconds), and

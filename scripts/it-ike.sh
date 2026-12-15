@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+#
+# chrono-ikepass
+# it-ike.sh
+#
+# Created by Kimiharu Miyakoshi on 2026/11/18.
+# Copyright © 2003-2026 Chronosystem Co., Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
 # IKE integration test (design §10.3): strongSwan client and gateway, FreeRADIUS 3.2 and
 # ikepass on the host. Builds the images, runs the ignored test, tears the stack down.
 #

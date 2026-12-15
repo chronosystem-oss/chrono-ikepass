@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * m3.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! M3: approvals (step-up, expiry clamp, re-approve, revoke), DAE queueing and sending
 //! against a fake NAS on UDP, and the scheduler's periodic jobs.
 

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * channel.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/12/15.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Where a notification is delivered. The spellings are the `outbox.channel` CHECK values and
 //! the `channel` metric label.
 

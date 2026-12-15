@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+#
+# chrono-ikepass
+# android_vpn.py
+#
+# Created by Kimiharu Miyakoshi on 2026/11/18.
+# Copyright © 2003-2026 Chronosystem Co., Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
 """Drive Android's built-in IKEv2 VPN client through Settings over adb (no app, no root).
 
 Android has no supported command to add a VPN profile, so this taps through Settings the way a

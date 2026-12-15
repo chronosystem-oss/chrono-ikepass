@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * screens.mjs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 // Screenshots of the user and admin pages, light and dark, for reviewing the layout and a theme.
 //
 //   node screens.mjs <out-dir> <engine> <user>

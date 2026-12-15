@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * geo.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Country / ASN lookup for mismatch detection (design §8.4). [`Mmdb`] reads `MaxMind` DB
 //! files (`[geo] country_mmdb` / `asn_mmdb`: `GeoLite2` or DB-IP Lite Country and ASN, N-9);
 //! [`NoGeo`] answers nothing, so no flag is raised.

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * i18n.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Locale per request: the language cookie, then `Accept-Language`, then
 //! `server.default_locale`. `POST /lang` sets the cookie (the switch in the page header).
 

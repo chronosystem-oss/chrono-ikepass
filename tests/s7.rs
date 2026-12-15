@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * s7.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! S-7: who may sign in (`oidc.allowed_email_domains`, `allow_unverified_email`,
 //! `required_claims`; threat-model R15), against the in-process mock `IdP`.
 

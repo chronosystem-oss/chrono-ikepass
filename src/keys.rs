@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * keys.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Data key rotation (design §5.3): which key ids still seal stored values, and re-sealing
 //! the device NT hashes under the primary key so that an old key can be retired.
 //!

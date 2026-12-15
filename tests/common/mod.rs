@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * mod.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Test harness: an in-process OIDC `IdP` over TLS and a cookie-keeping client for the public router.
 
 #![allow(dead_code, reason = "shared by several test binaries; each uses a subset")]

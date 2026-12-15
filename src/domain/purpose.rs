@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * purpose.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/12/15.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Why a sign-in was started (design §2.4, §2.5, §4.3). The spellings are the `oidc_flows.purpose`
 //! CHECK values, the `/login?purpose=` query and the audit details.
 

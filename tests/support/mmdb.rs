@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * mmdb.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! A minimal `MaxMind` DB writer for tests: an IPv4 database with 24-bit records whose
 //! entries carry `country.iso_code` and `autonomous_system_number` (the fields of the
 //! `GeoLite2` / DB-IP Lite Country and ASN databases). Format:

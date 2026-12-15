@@ -1,4 +1,12 @@
 #!/bin/bash
+#
+# chrono-ikepass
+# run.sh
+#
+# Created by Kimiharu Miyakoshi on 2026/11/18.
+# Copyright © 2003-2026 Chronosystem Co., Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
 # One Android device (or emulator) through the connect / refuse cycle of docs/real-device-tests.md
 # T2, T4 and the wrong-password check, with the devices issued by `ikepass admin device issue`.
 #

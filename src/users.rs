@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * users.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Users as seen through the `IdP` (design §5.1, §5.4).
 
 use sqlx::SqliteConnection;

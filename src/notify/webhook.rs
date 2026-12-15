@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * webhook.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Webhook delivery with Standard Webhooks signatures (design §8.6).
 //!
 //! `webhook-signature = v1,<base64(HMAC-SHA256(key, "{id}.{timestamp}.{body}"))>`. A secret

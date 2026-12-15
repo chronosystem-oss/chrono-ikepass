@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * jwt.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Compact JWS parsing and signature verification for ID tokens.
 //!
 //! Only asymmetric algorithms are accepted; `none` and HMAC (`HS*`) never are,

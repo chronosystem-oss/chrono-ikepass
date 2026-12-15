@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * m4.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! M4: Windows script and Android copy screen on the pickup page, language negotiation and
 //! switching, and the profile identity carried across rotations.
 

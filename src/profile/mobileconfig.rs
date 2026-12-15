@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * mobileconfig.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Apple configuration profile with a `com.apple.vpn.managed` `IKEv2` payload (design §7.2).
 //!
 //! Unsigned in v0.1 (N-10). The server is authenticated by `RemoteIdentifier` against the

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * storage.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! SQLite storage (design §5). PostgreSQL is deferred; SQL is kept portable where practical.
 //!
 //! Conventions (see docs/dev-notes.md):

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * audit_export.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Copies audit rows as JSON Lines to stdout or the local syslog (design §8.3, `[audit]
 //! export`), next to the database. The last copied `seq` is kept in `audit_export`, so a
 //! restart continues where it stopped (at least once: a row may repeat after a crash). The

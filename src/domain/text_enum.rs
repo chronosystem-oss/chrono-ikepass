@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * text_enum.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/12/15.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! A closed set of values stored and exchanged as fixed lowercase text.
 
 /// Error for a string outside a closed set. The set is named so a log line says which one.

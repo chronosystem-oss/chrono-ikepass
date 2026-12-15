@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * lib.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! ikepass: per-device, time-limited `IKEv2` VPN approval via OIDC.
 //!
 //! See docs/design.md for the overall design.

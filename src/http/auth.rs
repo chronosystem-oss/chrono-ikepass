@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * auth.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! `/login`, `/oidc/callback`, `/logout` (design §2.4, §4.3).
 
 use axum::Form;

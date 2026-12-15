@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * windows.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Windows PowerShell script that creates a per-user `IKEv2` connection (design §7.3).
 //!
 //! - Run without administrator rights: `Add-VpnConnection` without `-AllUserConnection`

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * internal.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Internal listener for `FreeRADIUS` `rlm_rest` (design §4.2).
 //!
 //! Every request needs HTTP Basic with the shared token; while not ready the

@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * device.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/12/15.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Device state and platform (design §2.3, §5). The spellings are the database CHECK values
 //! in `migrations/sqlite/0001_init.sql`, the JSON of the API and the audit details.
 

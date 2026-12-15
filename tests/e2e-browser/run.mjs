@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * run.mjs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 // Drives real browsers through the user and admin pages, the normal paths and the error paths,
 // the way a person on an iPhone or a desktop does it, and records what the browser sent with
 // each form POST. Every scenario runs in a fresh browser with its own client address (nginx

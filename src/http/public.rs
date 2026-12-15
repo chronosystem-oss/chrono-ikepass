@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * public.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Public listener: user UI (design §4.3), `/healthz`, `/readyz`.
 
 use std::net::SocketAddr;

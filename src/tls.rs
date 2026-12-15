@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * tls.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/17.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! rustls server configuration (ring provider, TLS 1.2/1.3 only; design §6.4).
 
 use std::path::Path;

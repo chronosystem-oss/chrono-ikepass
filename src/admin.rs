@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * admin.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Administrator operations (design §4.4, §8.5) shared by the admin UI and the admin API,
 //! and the API tokens managed by `ikepass admin token`.
 //!

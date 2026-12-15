@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * mail.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! SMTP delivery with lettre over rustls (STARTTLS or implicit TLS, design §8.6).
 
 use std::fmt;

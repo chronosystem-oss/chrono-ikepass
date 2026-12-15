@@ -1,3 +1,12 @@
+/*
+ * chrono-ikepass
+ * render.rs
+ *
+ * Created by Kimiharu Miyakoshi on 2026/11/18.
+ * Copyright © 2003-2026 Chronosystem Co., Ltd.
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
 //! Email texts (plain text, the recipient's language) and the webhook body.
 //!
 //! Only fields listed here reach a message; the payloads never hold secrets, and a test
