@@ -45,9 +45,10 @@ issuer = "https://idp.example.com/realms/example"
 client_id = "ikepass"
 client_secret_env = "IKEPASS_OIDC_CLIENT_SECRET"
 scopes = ["openid", "email", "profile", "groups"]
-groups_claim = "groups"               # exact claim name, or a dotted path such as "realm_access.roles"
+groups_claim = "groups"               # exact claim name ("roles" for a flat array), or a dotted path such as "realm_access.roles"
 username_claim = "preferred_username"  # falls back to the local part of "email"
 admin_groups = ["vpn-admins"]
+# id_token_algs = ["ML-DSA-65"]        # accept only these ID token algorithms; default = every supported one
 # ca_file = "/etc/ikepass/tls/idp-ca.pem"  # trust only this CA for the IdP (private PKI); default = system roots
 # Who may sign in (docs/install.md section 5, threat-model R15). Empty = every account the IdP signs in.
 # "example.com" matches exactly; ".example.com" matches its subdomains only. email_verified must be true.

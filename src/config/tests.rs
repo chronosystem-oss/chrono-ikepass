@@ -425,6 +425,22 @@ fn oidc_with(f: &Fixture, oidc_extra: &str, policy: &str) -> String {
 }
 
 #[test]
+fn id_token_algs_accepts_only_supported_names() {
+    let f = Fixture::new();
+    let s = f
+        .load(&oidc_with(&f, "id_token_algs = [\"ML-DSA-65\", \"ES256\"]", ""))
+        .unwrap();
+    assert_eq!(
+        s.config.oidc.as_ref().unwrap().id_token_algs,
+        ["ML-DSA-65", "ES256"]
+    );
+    for bad in ["HS256", "none"] {
+        let e = f.errors(&oidc_with(&f, &format!("id_token_algs = [\"{bad}\"]"), ""));
+        assert!(has(&e, "oidc.id_token_algs"), "{bad}: {e:?}");
+    }
+}
+
+#[test]
 fn sign_in_restriction_settings() {
     let f = Fixture::new();
     let s = f.load(&oidc_with(&f, "", "")).unwrap();

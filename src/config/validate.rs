@@ -198,6 +198,13 @@ fn oidc(o: &OidcConfig, p: &PolicyConfig, r: &mut Report) {
     if o.groups_claim.is_empty() || o.username_claim.is_empty() {
         r.error("oidc.groups_claim and oidc.username_claim must not be empty");
     }
+    for alg in &o.id_token_algs {
+        if crate::oidc::jwt::Alg::parse(alg).is_none() {
+            r.error(format!(
+                "oidc.id_token_algs: {alg:?} is not a supported algorithm"
+            ));
+        }
+    }
     if o.admin_groups.iter().any(|g| g.trim().is_empty()) {
         r.error("oidc.admin_groups must not contain empty names");
     }

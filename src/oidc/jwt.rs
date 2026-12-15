@@ -506,7 +506,7 @@ mod tests {
         assert!(u.verify(key).is_ok());
     }
 
-    // Tokens signed by another implementation (GinAI identity on aws-lc-rs and Node's node:crypto),
+    // Tokens signed by another implementation (an OP on aws-lc-rs and Node's node:crypto),
     // so a mismatch in encoding or context is caught, not only a round trip through one library.
     #[test]
     fn ml_dsa_65_verifies_tokens_from_other_signers() {

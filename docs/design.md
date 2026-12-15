@@ -1,7 +1,7 @@
-# ikepass 設計書 (初版)
+# Chrono IKEPass 設計書 (初版)
 
 - 状態: 草案 v0.1
-- 名称: ikepass は仮称 (N-1)
+- 名称: 製品名は Chrono IKEPass。crate・バイナリ・systemd unit・設定の path・パッケージ名は `ikepass` のまま (N-1)
 - ライセンス: MIT OR Apache-2.0 (2026-11-17 決定)。公開は自社で安定してから。それまでリポジトリは非公開
 - 表記: 推測 = 一次資料で裏付けていない判断。要実機試験 = 実機で確かめるまで確定しない項目
 - 例示: ドメインは example.com (RFC 2606)、IP は RFC 5737 (192.0.2.0/24 ほか) と RFC 1918
@@ -21,7 +21,7 @@
 |---|---|
 | 組織規模 | 数十〜数百人 |
 | IdP | OIDC 準拠なら何でも (Keycloak / Microsoft Entra ID / Google) |
-| 端末 | iOS / iPadOS / macOS / Windows 10・11 / Android 11 以上 |
+| 端末 | iOS / iPadOS / macOS / Windows 10・11 / Android 13 以上 |
 | NAS | EAP-MSCHAPv2 を RADIUS に中継できる IKEv2 ゲートウェイ。最初の検証は strongSwan |
 | 運用者 | Linux を 1 台運用できる程度。MDM・PKI の運用は前提にしない |
 
@@ -1294,7 +1294,7 @@ Remove-Variable secret
 
 ### 7.4 Android (コピー & 貼り付け)
 
-- Android 11 以上の標準 VPN「IKEv2/IPSec MSCHAPv2」を使う
+- Android 13 以上の標準 VPN「IKEv2/IPSec MSCHAPv2」を使う
 - 端末自身のブラウザで受け取り画面を開き 各値の横のコピーボタン → 設定アプリへ貼り付け
 - 画面は設定アプリの入力欄と同じ順に並べ 欄の名前は Android の表示そのもの (AOSP Settings の `vpn_dialog.xml` と `strings.xml`。画面の言語に合わせて日本語 / 英語)
 
@@ -1486,7 +1486,7 @@ crate の選定 (2026-12 時点の crates.io)
 | 観点 | aws-lc-rs 1.19 (採用) | RustCrypto ml-dsa 0.1.2 |
 |---|---|---|
 | 成熟度 | AWS-LC の ML-DSA は FIPS 140-3 の検証範囲。rustls の既定のプロバイダ | 1.0 前・独立した監査なし。2025-12 に分解処理の timing の脆弱性 (RUSTSEC-2025-0144) |
-| 相互運用 | 署名側 (GinAI の id.chronosystem.app / id.chrocore.com) と同じ実装 | 別実装 |
+| 相互運用 | aws-lc-rs で署名する OP と同じ実装 | 別実装 |
 | ビルド | aws-lc-sys が C をビルドする。cc と C コンパイラで足り cmake・Go・Perl は要らない (非 FIPS)。macOS では cc で通ることを確認 (2026-12-07)。alpine の Docker (rust:1.99.1-alpine・musl の静的リンク) でも cc で通り distroless の上で動く。alpine の上で ML-DSA を含む jwt の単体試験 16 件も通った (2026-12-07)。cargo-zigbuild (ghcr.io/rust-cross/cargo-zigbuild・Rust 1.99.1) でも x86_64 と aarch64 の musl の静的バイナリが通り 両方 distroless の上で動いた (2026-12-07・15.0 MB と 13.2 MB)。ビルド時間と静的バイナリが増える | 純 Rust で影響が小さい |
 | ライセンス | ISC AND (Apache-2.0 OR ISC) と aws-lc-sys の MIT・BSD-3-Clause 等。deny.toml の許可の内 | Apache-2.0 OR MIT |
 
@@ -1494,7 +1494,7 @@ crate の選定 (2026-12 時点の crates.io)
 - 規則: `kty` が `AKP` の鍵は `alg` = `ML-DSA-65` を必ず持つ (無い・違う鍵は使わない)。`pub` は 1952 byte・署名は 3309 byte。どれか外れたら拒否
 - `ML-DSA-65` の見出しは AKP の鍵だけで検証する。RSA・EC・OKP の鍵とは組まない。逆も同じ
 - `ML-DSA-44` / `ML-DSA-87` など他の `alg` は従来どおり `AlgNotAllowed`。`none` と `HS*` は引き続き拒否
-- 受け入れる alg の一覧を設定で変える仕組みは今のコードに無いので足さない。鍵の選択は従来どおり `kid` (無ければ合う鍵が 1 つのときだけ)
+- 受け入れる alg の一覧は `id_token_algs` (任意) で絞れる。空なら ikepass が対応する非対称の alg を全部受ける。鍵の選択は従来どおり `kid` (無ければ合う鍵が 1 つのときだけ)
 
 ## 10. 範囲・工程・試験
 

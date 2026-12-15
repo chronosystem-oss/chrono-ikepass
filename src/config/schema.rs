@@ -215,6 +215,10 @@ pub struct OidcConfig {
     pub username_claim: String,
     #[serde(default)]
     pub admin_groups: Vec<String>,
+    /// Non-empty: the only ID token algorithms accepted (e.g. `["ML-DSA-65"]` once the IdP has
+    /// moved to post-quantum signatures). Empty = every asymmetric algorithm ikepass supports.
+    #[serde(default)]
+    pub id_token_algs: Vec<String>,
     /// PEM bundle to trust for the IdP instead of the system roots (private CA).
     #[serde(default, deserialize_with = "empty_path_as_none")]
     pub ca_file: Option<PathBuf>,

@@ -1,6 +1,6 @@
-# Contributing to ikepass
+# Contributing to Chrono IKEPass
 
-Thank you for your interest. ikepass is small and security-sensitive, so changes are kept
+Thank you for your interest. Chrono IKEPass is small and security-sensitive, so changes are kept
 focused and well tested.
 
 ## Before you start

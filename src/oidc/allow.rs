@@ -134,6 +134,7 @@ mod tests {
             groups_claim: "groups".into(),
             username_claim: "preferred_username".into(),
             admin_groups: vec![],
+            id_token_algs: vec![],
             ca_file: None,
             allowed_email_domains: domains.iter().map(|d| d.to_string()).collect(),
             allow_unverified_email: unverified,

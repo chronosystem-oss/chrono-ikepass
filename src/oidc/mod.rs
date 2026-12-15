@@ -386,6 +386,10 @@ impl OidcClient {
     pub async fn verify_id_token(&self, token: &str, expect: &Expect<'_>) -> Result<IdClaims, OidcError> {
         let meta = self.metadata().ok_or(OidcError::NotReady)?;
         let unverified = Unverified::parse(token)?;
+        let alg = unverified.header.alg.as_str();
+        if !self.cfg.id_token_algs.is_empty() && !self.cfg.id_token_algs.iter().any(|a| a == alg) {
+            return Err(jwt::JwtError::AlgNotAllowed(alg.to_owned()).into());
+        }
         let (set, fetched) = self.jwk_set().ok_or(OidcError::NotReady)?;
         let key = match set.find(&unverified.header) {
             Some(k) => k.clone(),
@@ -480,6 +484,7 @@ mod tests {
             groups_claim: "groups".into(),
             username_claim: "preferred_username".into(),
             admin_groups: vec![],
+            id_token_algs: vec![],
             ca_file: None,
             allowed_email_domains: vec![],
             allow_unverified_email: false,

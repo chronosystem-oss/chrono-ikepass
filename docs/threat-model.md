@@ -1,4 +1,4 @@
-# ikepass 脅威モデル (初版)
+# Chrono IKEPass 脅威モデル (初版)
 
 - 対象: design.md v0.1 の構成
 - 手法: STRIDE (S なりすまし / T 改ざん / R 否認 / I 情報漏えい / D サービス拒否 / E 権限昇格)

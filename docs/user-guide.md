@@ -1,4 +1,4 @@
-# Using the VPN with ikepass
+# Using the VPN with Chrono IKEPass
 
 This guide is for the people who connect. Your organisation runs ikepass at an address such
 as `https://vpn.example.com`; the VPN name you see is the one your administrator chose
