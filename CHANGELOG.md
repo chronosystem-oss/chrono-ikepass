@@ -6,6 +6,18 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Minimum supported Rust version (MSRV) raised from 1.95 to 1.100; the toolchain is pinned to 1.100.1
+  in `rust-toolchain.toml` and the CI MSRV job follows
+- Dependencies updated to the latest releases that satisfy the 7-day publish cooldown, including
+  metrics 0.25, metrics-exporter-prometheus 0.19, jiff 1.1, sqlx 0.9.1 and rustls 0.23.48. serde is
+  held at 1.0.228 because 1.0.229 was yanked and 1.0.230 is inside the cooldown; maxminddb 0.34 is
+  skipped for the same reason
+- lettre 0.11.26 (and email-encoding 0.4.4) is taken inside the cooldown on purpose: it fixes five
+  RUSTSEC advisories (SMTP command and header injection, path traversal, DoS) that `cargo deny` and
+  `cargo audit` reported against 0.11.24
+
 ### Fixed
 
 - On a desktop the signed-in user pages (device list, device, add a device, pickup) use the same

@@ -91,7 +91,7 @@ including IdP examples, is docs/install.md.
 | FreeRADIUS | 3.2.5 or later with rlm_rest |
 | VPN gateway | strongSwan 5.9+ (tested with 6.0.1) or another IKEv2 gateway with EAP-RADIUS and RFC 5176 |
 | Devices | iOS / iPadOS / macOS, Windows 10 / 11, Android 11+ built-in IKEv2 clients (real-device tests pending) |
-| Building | Rust 1.95+, a C compiler |
+| Building | Rust 1.100+, a C compiler |
 
 ## License
 

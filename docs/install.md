@@ -133,7 +133,7 @@ volumes:
 ### 3.4 From source
 
 ```sh
-cargo build --release --locked          # Rust 1.95 or later and a C compiler (SQLite, ring)
+cargo build --release --locked          # Rust 1.100 or later and a C compiler (SQLite, ring)
 # static: cargo zigbuild --release --target x86_64-unknown-linux-musl
 ```
 
