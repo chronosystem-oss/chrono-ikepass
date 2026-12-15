@@ -1,5 +1,5 @@
 //! M1: OIDC sign-in, sessions, CSRF, rate limits, device issuance, pickup and profiles,
-//! against an in-process mock IdP.
+//! against an in-process mock `IdP`.
 
 mod common;
 
@@ -435,7 +435,7 @@ async fn groups_map_to_class() {
     // First rule in config order wins regardless of claim order; admin group sets is_admin.
     let r = app
         .login_with(&idp, "/login", "root", |c, _| {
-            c["groups"] = json!(["staff", "vpn-admins"])
+            c["groups"] = json!(["staff", "vpn-admins"]);
         })
         .await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
@@ -664,7 +664,7 @@ async fn issuance_requires_fresh_authentication() {
         .await;
     // A page with a link to the sign-in, not a redirect chain to the IdP (CSP form-action).
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    assert!(r.location().is_empty());
+    assert_eq!(r.location(), "");
     assert_eq!(
         reauth_link(&r),
         "/login?purpose=issue&next=%2Fdevices%2Fnew%3Fnotice%3Dreauth-issue"
@@ -699,7 +699,7 @@ async fn issuance_requires_fresh_authentication() {
     // The IdP ignored prompt=login and returned an old authentication.
     let r = app
         .login_with(&idp, "/login?purpose=issue", "alice", |c, _| {
-            c["auth_time"] = json!(now_secs() - 3600)
+            c["auth_time"] = json!(now_secs() - 3600);
         })
         .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
@@ -1049,7 +1049,7 @@ async fn login_name_collision_is_refused() {
     let mut other = app.new_browser();
     let r = other
         .login_with(&idp, "/login", "alice-2", |c, _| {
-            c["preferred_username"] = json!("Alice")
+            c["preferred_username"] = json!("Alice");
         })
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT);

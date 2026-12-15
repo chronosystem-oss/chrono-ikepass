@@ -1,6 +1,6 @@
-//! NtPasswordHash (RFC 2759 §8.3): MD4 over the UTF-16LE password.
+//! `NtPasswordHash` (RFC 2759 §8.3): MD4 over the UTF-16LE password.
 //!
-//! MD4 is used only because MSCHAPv2 requires it.
+//! MD4 is used only because `MSCHAPv2` requires it.
 
 use std::fmt;
 
@@ -30,7 +30,7 @@ impl NtHash {
         &self.0
     }
 
-    /// FreeRADIUS `control:NT-Password` form: `0x` + 32 hex digits.
+    /// `FreeRADIUS` `control:NT-Password` form: `0x` + 32 hex digits.
     pub fn to_radius_hex(&self) -> zeroize::Zeroizing<String> {
         zeroize::Zeroizing::new(format!("0x{}", hex::encode(self.0)))
     }

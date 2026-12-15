@@ -1,5 +1,5 @@
 //! S-7: who may sign in (`oidc.allowed_email_domains`, `allow_unverified_email`,
-//! `required_claims`; threat-model R15), against the in-process mock IdP.
+//! `required_claims`; threat-model R15), against the in-process mock `IdP`.
 
 mod common;
 
@@ -72,7 +72,7 @@ async fn allowed_domain_signs_in_and_case_is_ignored() {
     let mut b = app.new_browser();
     let r = sign_in(&mut b, &idp, "bob", |c| c["email"] = json!("Bob@EXAMPLE.COM")).await;
     assert_ok(&r);
-    assert!(denied_rows(&app).await.is_empty());
+    assert_eq!(denied_rows(&app).await, [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test]

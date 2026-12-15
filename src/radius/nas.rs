@@ -1,6 +1,6 @@
 //! Which NAS a request came from (design §6.1 `[[nas]]`).
 //!
-//! FreeRADIUS already authenticates the NAS with the RADIUS secret; this check stops a
+//! `FreeRADIUS` already authenticates the NAS with the RADIUS secret; this check stops a
 //! request from an unlisted NAS from being accepted or recorded under the wrong name.
 
 use std::net::IpAddr;

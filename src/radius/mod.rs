@@ -1,4 +1,4 @@
-//! Decisions behind the rlm_rest internal API (design §2.6, §4.2, §8.4).
+//! Decisions behind the `rlm_rest` internal API (design §2.6, §4.2, §8.4).
 //!
 //! - authorize: read only. Returns the NT hash for an active device with a live approval.
 //! - post-auth: re-checks, computes Session-Timeout / Class, records the accept and
@@ -546,7 +546,7 @@ pub enum AcctStatus {
 }
 
 impl AcctStatus {
-    /// Names (rlm_rest default) or numbers (`raw_value = yes`), RFC 2866 §5.1.
+    /// Names (`rlm_rest` default) or numbers (`raw_value = yes`), RFC 2866 §5.1.
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "Start" | "1" => AcctStatus::Start,
@@ -690,12 +690,23 @@ async fn accounting_inner(
     }
 
     let outcome = match (status, existing) {
-        (AcctStatus::Start, Some(_)) => Accounted::Duplicate,
+        (AcctStatus::Start, Some(_)) | (AcctStatus::Interim | AcctStatus::Stop, Some((_, Some(_)))) => {
+            Accounted::Duplicate
+        }
         (AcctStatus::Start, None) => {
             let flags =
                 mismatch_flags(&mut tx, cfg, state, device_id, req.calling_station.as_deref()).await?;
             insert_session(
-                &mut tx, device_id, nas, &acct_id, &framed_ip, req, at, None, None, &flags,
+                &mut tx,
+                device_id,
+                nas,
+                &acct_id,
+                framed_ip.as_deref(),
+                req,
+                at,
+                None,
+                None,
+                &flags,
             )
             .await?;
             audit::append(
@@ -714,9 +725,6 @@ async fn accounting_inner(
                 raise_flags(&mut tx, cfg, device_id, user_id, nas, &acct_id, req, &flags).await?;
             }
             Accounted::Recorded
-        }
-        (AcctStatus::Interim, Some((_, Some(_)))) | (AcctStatus::Stop, Some((_, Some(_)))) => {
-            Accounted::Duplicate
         }
         (AcctStatus::Interim, Some((_, None))) => {
             sqlx::query(
@@ -743,7 +751,7 @@ async fn accounting_inner(
             .bind(&framed_ip)
             .execute(&mut *tx)
             .await?;
-            audit_stop(&mut tx, nas, device_id, &acct_id, &framed_ip, a, false).await?;
+            audit_stop(&mut tx, nas, device_id, &acct_id, framed_ip.as_deref(), a, false).await?;
             Accounted::Recorded
         }
         (AcctStatus::Interim | AcctStatus::Stop, None) => {
@@ -756,7 +764,7 @@ async fn accounting_inner(
                 device_id,
                 nas,
                 &acct_id,
-                &framed_ip,
+                framed_ip.as_deref(),
                 req,
                 started,
                 interim,
@@ -773,7 +781,7 @@ async fn accounting_inner(
                 .bind(a.str("Acct-Terminate-Cause"))
                 .execute(&mut *tx)
                 .await?;
-                audit_stop(&mut tx, nas, device_id, &acct_id, &framed_ip, a, true).await?;
+                audit_stop(&mut tx, nas, device_id, &acct_id, framed_ip.as_deref(), a, true).await?;
             } else {
                 audit::append(
                     &mut tx,
@@ -806,13 +814,13 @@ async fn accounting_inner(
     Ok(outcome)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "one value per sessions column")]
 async fn insert_session(
     conn: &mut SqliteConnection,
     device_id: Uuid,
     nas: &str,
     acct_id: &str,
-    framed_ip: &Option<String>,
+    framed_ip: Option<&str>,
     req: &Request,
     started: i64,
     interim: Option<i64>,
@@ -843,7 +851,7 @@ async fn audit_stop(
     nas: &str,
     device_id: Uuid,
     acct_id: &str,
-    framed_ip: &Option<String>,
+    framed_ip: Option<&str>,
     a: &Attrs,
     missed_start: bool,
 ) -> Result<(), sqlx::Error> {
@@ -897,7 +905,7 @@ async fn mismatch_flags(
     Ok(geo::mismatches(&approved, &geo.lookup(ip)))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "plain values for the flag audit row")]
 async fn raise_flags(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -935,7 +943,7 @@ async fn raise_flags(
         conn,
         cfg,
         NotifyEvent::FlagRaised,
-        user.as_ref().map(outbox::UserTo::from).unwrap_or_default(),
+        user.as_ref().map_or_default(outbox::UserTo::from),
         &note,
     )
     .await?;

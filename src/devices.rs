@@ -110,7 +110,7 @@ pub struct Context<'a> {
     pub user: &'a User,
     pub session_id: Uuid,
     pub ip: Option<String>,
-    /// ID token auth_time in seconds (recorded on the approval).
+    /// ID token `auth_time` in seconds (recorded on the approval).
     pub auth_time: Option<i64>,
     pub acr: Option<String>,
     pub amr: Vec<String>,
@@ -159,7 +159,7 @@ fn request_hash(r: &IssueRequest) -> [u8; 32] {
         h.update((part.len() as u32).to_be_bytes());
         h.update(part.as_bytes());
     }
-    h.update(r.replaces.map(|u| *u.as_bytes()).unwrap_or_default());
+    h.update(r.replaces.map_or_default(|u| *u.as_bytes()));
     h.finalize().into()
 }
 
@@ -369,15 +369,15 @@ pub async fn insert(
     let base = LoginBase::parse(&user.login_base).map_err(|e| DeviceError::Internal(e.to_string()))?;
     let mut suffix = None;
     for _ in 0..SUFFIX_ATTEMPTS {
-        let s = generate_suffix().map_err(|e| DeviceError::Internal(e.to_string()))?;
-        let used: Option<i64> =
+        let candidate = generate_suffix().map_err(|e| DeviceError::Internal(e.to_string()))?;
+        let taken: Option<i64> =
             sqlx::query_scalar("SELECT 1 FROM devices WHERE user_id = ?1 AND suffix = ?2")
                 .bind(user.id)
-                .bind(&s)
+                .bind(&candidate)
                 .fetch_optional(&mut *conn)
                 .await?;
-        if used.is_none() {
-            suffix = Some(s);
+        if taken.is_none() {
+            suffix = Some(candidate);
             break;
         }
     }
@@ -449,7 +449,10 @@ pub async fn insert(
 }
 
 /// Queues the `device_issued` (and `pending_admin`) notifications.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "plain values for one notification payload"
+)]
 pub async fn notify_issued(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -796,7 +799,6 @@ pub async fn pickup(
     step: PickupStep,
     ip: Option<String>,
 ) -> Result<Released, PickupError> {
-    let now = now_ms();
     type Row = (
         Uuid,
         String,
@@ -806,6 +808,7 @@ pub async fn pickup(
         i64,
         Option<i64>,
     );
+    let now = now_ms();
     let row: Option<Row> = sqlx::query_as(
         "SELECT device_id, session_id, payload_ct, payload_nonce, key_id, expires_at, used_at \
          FROM download_tokens WHERE token_sha256 = ?1",

@@ -1,9 +1,9 @@
-//! A minimal MaxMind DB writer for tests: an IPv4 database with 24-bit records whose
+//! A minimal `MaxMind` DB writer for tests: an IPv4 database with 24-bit records whose
 //! entries carry `country.iso_code` and `autonomous_system_number` (the fields of the
-//! GeoLite2 / DB-IP Lite Country and ASN databases). Format:
+//! `GeoLite2` / DB-IP Lite Country and ASN databases). Format:
 //! <https://maxmind.github.io/MaxMind-DB/>.
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "shared by several test binaries; each uses a subset")]
 
 use std::net::Ipv4Addr;
 
@@ -70,14 +70,13 @@ pub fn build(entries: &[Entry<'_>]) -> Vec<u8> {
             if i + 1 == e.prefix {
                 nodes[node][b] = Rec::Data(k);
             } else {
-                node = match nodes[node][b] {
-                    Rec::Node(n) => n,
-                    _ => {
-                        nodes.push([Rec::Empty, Rec::Empty]);
-                        let n = nodes.len() - 1;
-                        nodes[node][b] = Rec::Node(n);
-                        n
-                    }
+                node = if let Rec::Node(n) = nodes[node][b] {
+                    n
+                } else {
+                    nodes.push([Rec::Empty, Rec::Empty]);
+                    let n = nodes.len() - 1;
+                    nodes[node][b] = Rec::Node(n);
+                    n
                 };
             }
         }

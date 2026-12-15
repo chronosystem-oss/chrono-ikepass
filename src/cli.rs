@@ -9,7 +9,7 @@ use crate::config::{self, ConfigError, EnvMap, Settings, TlsMode};
 use crate::domain::secret::DeviceSecret;
 use crate::{admin, server, storage, telemetry, tls};
 
-/// sysexits.h EX_CONFIG; systemd can stop restarting on it.
+/// sysexits.h `EX_CONFIG`; systemd can stop restarting on it.
 pub const EXIT_CONFIG: u8 = 78;
 
 #[derive(Debug, Parser)]
@@ -19,7 +19,7 @@ pub const EXIT_CONFIG: u8 = 78;
     about = "Per-device, time-limited IKEv2 VPN approval via OIDC"
 )]
 pub struct Cli {
-    /// Config file [default: $IKEPASS_CONFIG or /etc/ikepass/config.toml]
+    /// Config file [default: $`IKEPASS_CONFIG` or /etc/ikepass/config.toml]
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
@@ -94,7 +94,7 @@ pub enum DeviceCommand {
         username: String,
         #[arg(long)]
         email: Option<String>,
-        /// IdP groups for class_map, comma separated
+        /// `IdP` groups for `class_map`, comma separated
         #[arg(long, value_delimiter = ',', required = true)]
         groups: Vec<String>,
         /// ios, ipados, macos, windows, android, other
@@ -103,7 +103,7 @@ pub enum DeviceCommand {
         /// Device label [default: "<os> (cli)"]
         #[arg(long)]
         label: Option<String>,
-        /// Also approve the device for this many hours (at most policy.approval_hours)
+        /// Also approve the device for this many hours (at most `policy.approval_hours`)
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         approve_hours: Option<u32>,
     },
@@ -495,8 +495,7 @@ where
 }
 
 fn fmt_opt(ms: Option<i64>) -> String {
-    ms.map(crate::notify::render::rfc3339_ms)
-        .unwrap_or_else(|| "-".into())
+    ms.map_or_else(|| "-".into(), crate::notify::render::rfc3339_ms)
 }
 
 async fn token(pool: sqlx::SqlitePool, cmd: TokenCommand) -> Result<ExitCode, anyhow::Error> {

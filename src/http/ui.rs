@@ -58,7 +58,7 @@ struct ReauthPage<'a> {
 /// A POST that needs a recent sign-in (`purpose`) without one (design §4.3).
 ///
 /// Not a redirect: CSP `form-action 'self'` also covers the redirects that follow a form
-/// submission, so a 303 to `/login` and on to the IdP's origin is blocked by Safari and
+/// submission, so a 303 to `/login` and on to the `IdP`'s origin is blocked by Safari and
 /// Chrome without a word. This page links to `/login` instead (a GET navigation, which
 /// form-action does not cover). The sign-in returns to `back` with the `reauth-<action>`
 /// notice; the action itself is not replayed, the user presses its button again.
@@ -149,9 +149,7 @@ impl DeviceView {
             status: t.status(d.status),
             created: zone.format_ms(d.created_at),
             expires: zone.format_ms(d.expires_at),
-            approval: until
-                .map(|u| zone.format_ms(u))
-                .unwrap_or_else(|| t.get("none").into()),
+            approval: until.map_or_else(|| t.get("none").into(), |u| zone.format_ms(u)),
             label: d.label,
             login_name: d.login_name,
             tone: status_tone(d.status),
@@ -163,6 +161,10 @@ impl DeviceView {
 
 #[derive(Template)]
 #[template(path = "devices.html")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "template context; each flag is read by the template"
+)]
 struct DevicesPage<'a> {
     t: &'a Ui,
     brand: &'a crate::theme::Brand,
@@ -595,7 +597,7 @@ fn approval_error(e: ApprovalError) -> AppError {
 fn geo_of(state: &AppState, ip: Option<&str>) -> crate::radius::geo::GeoInfo {
     match (state.radius.geo(), ip.and_then(|i| i.parse().ok())) {
         (Some(g), Some(ip)) if state.config.geo.enabled => g.lookup(ip),
-        _ => Default::default(),
+        _ => crate::radius::geo::GeoInfo::default(),
     }
 }
 
@@ -791,7 +793,7 @@ async fn release(
     token: &str,
     step: PickupStep,
 ) -> Result<(Authed, devices::Released), AppError> {
-    let ip = ip.map(|c| c.0.0.to_string()).unwrap_or_else(|| "unknown".into());
+    let ip = ip.map_or_else(|| "unknown".into(), |c| c.0.0.to_string());
     state.limits.pickup.check(&ip).map_err(AppError::rate_limited)?;
     // Bound to the browser session that issued it (design §2.4).
     let auth = auth.ok_or(Code::AuthRequired)?;

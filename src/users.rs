@@ -1,4 +1,4 @@
-//! Users as seen through the IdP (design §5.1, §5.4).
+//! Users as seen through the `IdP` (design §5.1, §5.4).
 
 use sqlx::SqliteConnection;
 use uuid::Uuid;
@@ -62,56 +62,53 @@ pub async fn upsert(conn: &mut SqliteConnection, p: &Profile<'_>) -> Result<User
             .bind(p.sub)
             .fetch_optional(&mut *conn)
             .await?;
-    let (id, login_base) = match existing {
-        Some((id, base)) => {
-            sqlx::query(
-                "UPDATE users SET email = ?2, display_name = ?3, groups = ?4, vpn_class = ?5, \
-                 updated_at = ?6, last_login_at = ?6, locale = COALESCE(?7, locale) WHERE id = ?1",
-            )
-            .bind(id)
-            .bind(p.email)
-            .bind(p.display_name)
-            .bind(&groups)
-            .bind(p.vpn_class)
-            .bind(now)
-            .bind(p.locale.map(Locale::as_str))
-            .execute(&mut *conn)
-            .await?;
-            (id, base)
-        }
-        None => {
-            let base = p
-                .username
-                .and_then(|u| LoginBase::normalize(u).ok())
-                .or_else(|| p.email.and_then(|e| LoginBase::normalize(e).ok()))
-                .ok_or(UserError::NoLoginBase)?;
-            let taken: Option<i64> = sqlx::query_scalar("SELECT 1 FROM users WHERE login_base = ?1")
-                .bind(base.as_str())
-                .fetch_optional(&mut *conn)
-                .await?;
-            if taken.is_some() {
-                // Design N-7: an administrator resolves collisions. No silent renaming.
-                return Err(UserError::LoginBaseTaken(base.as_str().to_owned()));
-            }
-            let id = Uuid::now_v7();
-            sqlx::query(
-                "INSERT INTO users (id, iss, sub, login_base, email, display_name, groups, vpn_class, \
-                 created_at, updated_at, last_login_at, locale) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9, ?10)",
-            )
-            .bind(id)
-            .bind(p.iss)
-            .bind(p.sub)
+    let (id, login_base) = if let Some((id, base)) = existing {
+        sqlx::query(
+            "UPDATE users SET email = ?2, display_name = ?3, groups = ?4, vpn_class = ?5, \
+             updated_at = ?6, last_login_at = ?6, locale = COALESCE(?7, locale) WHERE id = ?1",
+        )
+        .bind(id)
+        .bind(p.email)
+        .bind(p.display_name)
+        .bind(&groups)
+        .bind(p.vpn_class)
+        .bind(now)
+        .bind(p.locale.map(Locale::as_str))
+        .execute(&mut *conn)
+        .await?;
+        (id, base)
+    } else {
+        let base = p
+            .username
+            .and_then(|u| LoginBase::normalize(u).ok())
+            .or_else(|| p.email.and_then(|e| LoginBase::normalize(e).ok()))
+            .ok_or(UserError::NoLoginBase)?;
+        let taken: Option<i64> = sqlx::query_scalar("SELECT 1 FROM users WHERE login_base = ?1")
             .bind(base.as_str())
-            .bind(p.email)
-            .bind(p.display_name)
-            .bind(&groups)
-            .bind(p.vpn_class)
-            .bind(now)
-            .bind(p.locale.map(Locale::as_str))
-            .execute(&mut *conn)
+            .fetch_optional(&mut *conn)
             .await?;
-            (id, base.as_str().to_owned())
+        if taken.is_some() {
+            // Design N-7: an administrator resolves collisions. No silent renaming.
+            return Err(UserError::LoginBaseTaken(base.as_str().to_owned()));
         }
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO users (id, iss, sub, login_base, email, display_name, groups, vpn_class, \
+             created_at, updated_at, last_login_at, locale) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9, ?10)",
+        )
+        .bind(id)
+        .bind(p.iss)
+        .bind(p.sub)
+        .bind(base.as_str())
+        .bind(p.email)
+        .bind(p.display_name)
+        .bind(&groups)
+        .bind(p.vpn_class)
+        .bind(now)
+        .bind(p.locale.map(Locale::as_str))
+        .execute(&mut *conn)
+        .await?;
+        (id, base.as_str().to_owned())
     };
     Ok(User {
         id,
@@ -169,7 +166,7 @@ mod tests {
     }
 
     fn g(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
+        list.iter().map(ToString::to_string).collect()
     }
 
     #[test]

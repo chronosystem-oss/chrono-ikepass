@@ -1,6 +1,6 @@
-//! Request attributes as rlm_rest `body = 'json'` sends them (design §4.2).
+//! Request attributes as `rlm_rest` `body = 'json'` sends them (design §4.2).
 //!
-//! FreeRADIUS 3.2 sends `{"<Attr>": {"type": "...", "value": [...]}}`. Enumerated integers
+//! `FreeRADIUS` 3.2 sends `{"<Attr>": {"type": "...", "value": [...]}}`. Enumerated integers
 //! arrive as their names (`"Start"`), other integers as JSON numbers, dates as text and
 //! octets as raw bytes, so the body is not always valid UTF-8. Bare scalars and arrays are
 //! accepted too. Attribute names are matched case-insensitively.
@@ -107,7 +107,7 @@ pub fn station_ip(s: &str) -> Option<IpAddr> {
 mod tests {
     use super::*;
 
-    /// Captured from FreeRADIUS 3.2.10 rlm_rest (accounting, `body = 'json'`).
+    /// Captured from `FreeRADIUS` 3.2.10 `rlm_rest` (accounting, `body = 'json'`).
     const CAPTURED: &str = r#"{"User-Name":{"type":"string","value":["alice+k7mq@vpn.example.com"]},"NAS-IP-Address":{"type":"ipaddr","value":["192.0.2.10"]},"Framed-IP-Address":{"type":"ipaddr","value":["10.64.10.5"]},"Class":{"type":"octets","value":["vg:staff"]},"NAS-Identifier":{"type":"string","value":["gw1"]},"NAS-Port-Type":{"type":"integer","value":["Virtual"]},"Acct-Status-Type":{"type":"integer","value":["Start"]},"Acct-Input-Octets":{"type":"integer","value":[705032704]},"Acct-Session-Id":{"type":"string","value":["5f2a-1"]},"Acct-Session-Time":{"type":"integer","value":[120]},"Event-Timestamp":{"type":"date","value":["Nov 18 2026 11:06:40 UTC"]}}"#;
 
     #[test]

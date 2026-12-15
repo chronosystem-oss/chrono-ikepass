@@ -45,7 +45,7 @@ fn fill_from_alphabet(out: &mut [u8]) -> Result<(), RngError> {
 
 /// A device secret in display form (`xxxx-xxxx-xxxx-xxxx-xxxx-xxxx`).
 ///
-/// The hyphens are part of the secret: MSCHAPv2 is challenge/response, so the
+/// The hyphens are part of the secret: `MSCHAPv2` is challenge/response, so the
 /// server cannot normalise what the user typed.
 pub struct DeviceSecret(SecretString);
 

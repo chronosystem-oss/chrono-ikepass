@@ -1,5 +1,5 @@
 //! `ikepass admin device ...` / `ikepass admin approval revoke`: issue a test device on the
-//! host, check it connects through the rlm_rest API exactly like a web-issued one, and the
+//! host, check it connects through the `rlm_rest` API exactly like a web-issued one, and the
 //! audit rows name the operator as actor `cli`.
 
 mod common;
@@ -33,7 +33,7 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
-/// rlm_rest authorize for `login`: the NT-Password on accept, the status on refusal.
+/// `rlm_rest` authorize for `login`: the NT-Password on accept, the status on refusal.
 async fn authorize(app: &App, login: &str) -> Result<String, StatusCode> {
     let attr = |v: &str| json!({ "type": "string", "value": [v] });
     let body = json!({
@@ -238,7 +238,7 @@ async fn command_line_refusals() {
         let out = issue(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(stderr(&out).contains(msg), "{args:?}: {}", stderr(&out));
-        assert!(stdout(&out).is_empty());
+        assert_eq!(stdout(&out), "");
     }
     assert!(issue(&["--groups", "staff", "--os", "android"]).status.success());
     // max_devices_per_user applies as on the web.

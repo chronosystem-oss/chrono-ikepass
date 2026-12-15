@@ -1,4 +1,4 @@
-//! Apple configuration profile with a `com.apple.vpn.managed` IKEv2 payload (design §7.2).
+//! Apple configuration profile with a `com.apple.vpn.managed` `IKEv2` payload (design §7.2).
 //!
 //! Unsigned in v0.1 (N-10). The server is authenticated by `RemoteIdentifier` against the
 //! public-CA certificate; no issuer CN is pinned (N-11).
@@ -246,8 +246,8 @@ mod tests {
         );
     }
 
-    /// A renewed device keeps the first device's PayloadIdentifier (so iOS / macOS replace
-    /// the installed profile) but gets new PayloadUUIDs and the new credentials.
+    /// A renewed device keeps the first device's `PayloadIdentifier` (so iOS / macOS replace
+    /// the installed profile) but gets new `PayloadUUIDs` and the new credentials.
     #[test]
     fn rotation_keeps_identifier() {
         let v = vpn();

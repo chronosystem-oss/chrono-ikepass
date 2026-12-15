@@ -290,7 +290,7 @@ pub fn verify_csrf(
     let origin = headers.get(header::ORIGIN);
     let site = headers.get("sec-fetch-site");
     let refuse = |check: &str| {
-        let shown = |v: Option<&HeaderValue>| v.map(loggable).unwrap_or_else(|| "-".into());
+        let shown = |v: Option<&HeaderValue>| v.map_or_else(|| "-".into(), loggable);
         AppError::new(Code::Csrf).with_detail(format!(
             "{check} origin={:?} sec_fetch_site={:?}",
             shown(origin),
@@ -405,7 +405,7 @@ mod tests {
         r.unwrap_err().detail.unwrap_or_default()
     }
 
-    /// What WebKit and Chromium send for a form post from a `no-referrer` page (e2e-browser).
+    /// What `WebKit` and `Chromium` send for a form post from a `no-referrer` page (e2e-browser).
     #[test]
     fn csrf_null_origin_from_the_same_origin() {
         let url: Url = "https://vpn.example.com".parse().unwrap();

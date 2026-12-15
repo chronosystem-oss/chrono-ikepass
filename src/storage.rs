@@ -1,7 +1,7 @@
 //! SQLite storage (design §5). PostgreSQL is deferred; SQL is kept portable where practical.
 //!
 //! Conventions (see docs/dev-notes.md):
-//! - ids are UUIDv7 stored as 16-byte BLOBs
+//! - ids are `UUIDv7` stored as 16-byte BLOBs
 //! - timestamps are INTEGER Unix milliseconds, UTC
 
 use std::path::PathBuf;
@@ -159,7 +159,7 @@ mod tests {
         (dir, pool)
     }
 
-    /// 0007 rebuilds audit_log to allow actor `cli`: rows, seq, hashes and the counter survive.
+    /// 0007 rebuilds `audit_log` to allow actor `cli`: rows, seq, hashes and the counter survive.
     #[tokio::test]
     async fn audit_log_rebuild_keeps_the_chain() {
         use crate::audit::{self, Actor, AuditResult, Entry};

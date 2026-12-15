@@ -55,7 +55,7 @@ fn text(p: &Value, key: &str) -> String {
 }
 
 fn link(public_url: &Url, path: &str) -> String {
-    public_url.join(path).map(|u| u.to_string()).unwrap_or_default()
+    public_url.join(path).map_or_default(|u| u.to_string())
 }
 
 /// Subject and body of the email for `event` in `locale`.

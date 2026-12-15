@@ -37,7 +37,7 @@ pub fn parse_event(s: &str) -> Option<NotifyEvent> {
     ALL_EVENTS.into_iter().find(|e| event_name(*e) == s)
 }
 
-/// The device owner as a recipient: the address from the IdP (verified only) and the
+/// The device owner as a recipient: the address from the `IdP` (verified only) and the
 /// language of their last sign-in.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UserTo<'a> {

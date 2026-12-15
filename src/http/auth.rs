@@ -31,10 +31,8 @@ pub(super) struct LoginQuery {
     restart: Option<String>,
 }
 
-fn ip_key(ip: &Option<axum::Extension<ClientIp>>) -> String {
-    ip.as_ref()
-        .map(|c| c.0.0.to_string())
-        .unwrap_or_else(|| "unknown".into())
+fn ip_key(ip: Option<&axum::Extension<ClientIp>>) -> String {
+    ip.map_or_else(|| "unknown".into(), |c| c.0.0.to_string())
 }
 
 fn oidc_unavailable(e: impl std::fmt::Display) -> AppError {
@@ -50,7 +48,7 @@ pub(super) async fn login(
     state
         .limits
         .login
-        .check(&ip_key(&ip))
+        .check(&ip_key(ip.as_ref()))
         .map_err(AppError::rate_limited)?;
     let oidc = state.oidc.as_ref().ok_or(Code::Unavailable)?;
     oidc.refresh().await.map_err(oidc_unavailable)?;
@@ -171,7 +169,7 @@ async fn audit_login_failure(state: &AppState, ip: Option<String>, reason: &str)
     }
 }
 
-/// Error codes from the IdP are short ASCII tokens; anything else is dropped.
+/// Error codes from the `IdP` are short ASCII tokens; anything else is dropped.
 fn sanitize_idp_error(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -188,7 +186,7 @@ pub(super) async fn callback(
     state
         .limits
         .login
-        .check(&ip_key(&ip))
+        .check(&ip_key(ip.as_ref()))
         .map_err(AppError::rate_limited)?;
     let client_ip = ip.as_ref().map(|c| c.0.0.to_string());
     let oidc = state.oidc.as_ref().ok_or(Code::Unavailable)?;

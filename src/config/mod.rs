@@ -140,10 +140,10 @@ impl Settings {
         let mut report = validate::Report::default();
         validate::validate(&config, &mut report);
         let resolved = secrets::resolve(&config, env, &mut report);
-        if !report.errors.is_empty() {
+        // `resolve` returns Some exactly when it reported no error.
+        let Some((secrets, keyring)) = resolved.filter(|_| report.errors.is_empty()) else {
             return Err(ConfigError::Invalid(report.errors));
-        }
-        let (secrets, keyring) = resolved.expect("resolve returns Some when there are no errors");
+        };
         Ok(Self {
             config,
             secrets,

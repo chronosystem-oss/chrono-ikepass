@@ -203,25 +203,22 @@ pub struct JwkSet {
 impl JwkSet {
     /// Picks the key for a header. Without `kid`, a single fitting key is accepted.
     pub fn find(&self, header: &Header) -> Option<&Jwk> {
-        match &header.kid {
-            Some(kid) => self
-                .keys
+        if let Some(kid) = &header.kid {
+            self.keys
                 .iter()
-                .find(|k| k.kid.as_deref() == Some(kid.as_str()) && k.fits(header.alg)),
-            None => {
-                let mut fitting = self.keys.iter().filter(|k| k.fits(header.alg));
-                match (fitting.next(), fitting.next()) {
-                    (Some(k), None) => Some(k),
-                    _ => None,
-                }
+                .find(|k| k.kid.as_deref() == Some(kid.as_str()) && k.fits(header.alg))
+        } else {
+            let mut fitting = self.keys.iter().filter(|k| k.fits(header.alg));
+            match (fitting.next(), fitting.next()) {
+                (Some(k), None) => Some(k),
+                _ => None,
             }
         }
     }
 }
 
-fn b64(field: &Option<String>) -> Result<Vec<u8>, JwtError> {
+fn b64(field: Option<&str>) -> Result<Vec<u8>, JwtError> {
     field
-        .as_deref()
         .and_then(|v| URL_SAFE_NO_PAD.decode(v).ok())
         .ok_or(JwtError::BadKey)
 }
@@ -243,13 +240,13 @@ fn verify_signature(alg: Alg, key: &Jwk, msg: &[u8], sig: &[u8]) -> Result<(), J
                 Alg::Ps384 => &signature::RSA_PSS_2048_8192_SHA384,
                 _ => &signature::RSA_PSS_2048_8192_SHA512,
             };
-            let n = b64(&key.n)?;
-            let e = b64(&key.e)?;
+            let n = b64(key.n.as_deref())?;
+            let e = b64(key.e.as_deref())?;
             RsaPublicKeyComponents { n: &n, e: &e }.verify(params, msg, sig)
         }
         Alg::Es256 | Alg::Es384 => {
-            let x = b64(&key.x)?;
-            let y = b64(&key.y)?;
+            let x = b64(key.x.as_deref())?;
+            let y = b64(key.y.as_deref())?;
             let (params, len): (&signature::EcdsaVerificationAlgorithm, usize) = if alg == Alg::Es256 {
                 (&signature::ECDSA_P256_SHA256_FIXED, 32)
             } else {
@@ -265,11 +262,11 @@ fn verify_signature(alg: Alg, key: &Jwk, msg: &[u8], sig: &[u8]) -> Result<(), J
             UnparsedPublicKey::new(params, point).verify(msg, sig)
         }
         Alg::EdDsa => {
-            let x = b64(&key.x)?;
+            let x = b64(key.x.as_deref())?;
             UnparsedPublicKey::new(&signature::ED25519, x).verify(msg, sig)
         }
         Alg::MlDsa65 => {
-            let pk = b64(&key.pub_)?;
+            let pk = b64(key.pub_.as_deref())?;
             if pk.len() != ML_DSA_65_PUB_LEN {
                 return Err(JwtError::BadKey);
             }

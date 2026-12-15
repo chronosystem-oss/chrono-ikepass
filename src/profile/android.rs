@@ -1,12 +1,12 @@
 //! The Android copy-and-paste screen (design §7.4).
 //!
-//! Android's built-in "IKEv2/IPSec MSCHAPv2" VPN takes no importable profile, so the pickup
+//! Android's built-in "IKEv2/IPSec `MSCHAPv2`" VPN takes no importable profile, so the pickup
 //! page lists the fields of Settings → VPN → Add VPN in the order the dialog shows them, with
 //! the labels Android uses (AOSP Settings `vpn_dialog.xml` and `strings.xml`, Android 13 to 16).
 //!
 //! - There is no separate server ID field: Android uses the server address as the remote
 //!   IKE identity (AOSP `VpnIkev2Utils`), so the address must match the certificate.
-//! - "IPSec CA certificate" left at "(don't verify server)" means no pinned CA; for IKEv2
+//! - "`IPSec` CA certificate" left at "(don't verify server)" means no pinned CA; for `IKEv2`
 //!   Android then verifies the server against the system trust store (AOSP
 //!   `Ikev2VpnProfile`, `IkeSessionParams`).
 //! - The strongSwan app's `.sswan` profile is later work (design §7.4).

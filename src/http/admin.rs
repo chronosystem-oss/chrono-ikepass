@@ -176,8 +176,7 @@ pub(super) async fn devices(
             os: t.os_name(d.os).to_owned(),
             approval: d
                 .approval_until
-                .map(|u| fmt_ms(zone, Some(u)))
-                .unwrap_or_else(|| t.get("not-approved").to_owned()),
+                .map_or_else(|| t.get("not-approved").to_owned(), |u| fmt_ms(zone, Some(u))),
             last_connect: fmt_ms(zone, d.last_connect_at),
             expires: fmt_ms(zone, Some(d.expires_at)),
             sessions_label: t.fmt("admin-open-sessions", &[("n", &d.open_sessions.to_string())]),
@@ -653,8 +652,7 @@ pub fn audit_csv(rows: &[audit::Row]) -> String {
         let repeated = serde_json::from_str::<Value>(&r.details)
             .ok()
             .and_then(|d| d.get("repeated")?.as_u64())
-            .map(|n| n.to_string())
-            .unwrap_or_default();
+            .map_or_default(|n| n.to_string());
         let cells = [
             r.seq.to_string(),
             rfc3339_ms(r.ts),
@@ -716,24 +714,24 @@ pub fn policy_toml(cfg: &Config) -> String {
         for h in hooks {
             if let Some(url) = h.get("url").and_then(Value::as_str) {
                 let origin = url::Url::parse(url)
-                    .map(|u| format!("{}/…", u.origin().ascii_serialization()))
-                    .unwrap_or_default();
+                    .map_or_default(|u| format!("{}/…", u.origin().ascii_serialization()));
                 h["url"] = json!(origin);
             }
         }
     }
-    fn strip_nulls(v: &mut Value) {
-        match v {
-            Value::Object(m) => {
-                m.retain(|_, x| !x.is_null());
-                m.values_mut().for_each(strip_nulls);
-            }
-            Value::Array(a) => a.iter_mut().for_each(strip_nulls),
-            _ => {}
-        }
-    }
     strip_nulls(&mut v);
     toml::to_string_pretty(&v).unwrap_or_else(|e| format!("# cannot render: {e}"))
+}
+
+fn strip_nulls(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|_, x| !x.is_null());
+            m.values_mut().for_each(strip_nulls);
+        }
+        Value::Array(a) => a.iter_mut().for_each(strip_nulls),
+        _ => {}
+    }
 }
 
 #[derive(Template)]

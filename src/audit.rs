@@ -64,7 +64,7 @@ impl Entry {
             target: None,
             result,
             ip: None,
-            details: Value::Object(Default::default()),
+            details: Value::Object(serde_json::Map::new()),
         }
     }
     pub fn actor(mut self, id: impl Into<String>) -> Self {
@@ -85,7 +85,10 @@ impl Entry {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one plain value per hashed column; a struct would only rename them"
+)]
 fn canonical(
     ts: i64,
     actor_type: &str,

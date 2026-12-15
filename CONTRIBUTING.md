@@ -16,11 +16,20 @@ focused and well tested.
 Requirements: Rust 1.100 or later (stable), a C compiler (bundled SQLite and ring). No OpenSSL.
 Docker for the integration tests and the container image.
 
+Run the local gate before you push. It is the same list the pre-push hook runs
+(`lefthook install` once; pre-commit runs `cargo fmt --check` and clippy):
+
+```sh
+scripts/check.sh    # fmt --check, clippy -D warnings, test --locked, deny check, audit
+```
+
+The pieces, one by one:
+
 ```sh
 cargo build
 cargo test                                    # unit + integration (temporary SQLite, free ports)
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets -- -D warnings     # clippy::pedantic is on in Cargo.toml [lints]
 cargo deny check                              # licences, advisories, bans (deny.toml)
 cargo audit                                   # same exceptions in .cargo/audit.toml
 scripts/it-radius.sh                          # FreeRADIUS + eapol_test in Docker (~20 s)
@@ -48,6 +57,11 @@ cargo run -- serve --config ./config.toml
 - Every user-visible string goes into both `locales/en` and `locales/ja` (`cargo test i18n` checks)
 - Tests for new behaviour; the integration scripts for anything touching RADIUS, DAE or profiles
 - Example data uses `example.com` (RFC 2606) and documentation addresses (RFC 5737 / RFC 3849)
+- No `unwrap`, `expect`, `panic!`, `todo!` or `dbg!` outside tests (denied in Cargo.toml); no `unsafe`
+- A closed set of values (status, OS, channel, ...) is an enum with fixed spellings
+  (`domain::text_enum::text_enum!`), not a `String` compared with literals
+- Fix a pedantic warning rather than allow it. A lint that does not fit goes into `[lints.clippy]`
+  with a reason; a local `#[allow]` or `#[expect]` carries `reason = "..."`
 - Commit messages: imperative mood, explain why
 
 ## Licence

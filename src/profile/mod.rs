@@ -191,8 +191,8 @@ mod tests {
         let split = |p: &str| -> (Vec<String>, Vec<String>) {
             let (ke, core): (Vec<&str>, Vec<&str>) = p.split('-').partition(|t| t.starts_with("ke1_"));
             (
-                core.iter().map(|t| t.to_string()).collect(),
-                ke.iter().map(|t| t.to_string()).collect(),
+                core.iter().map(ToString::to_string).collect(),
+                ke.iter().map(ToString::to_string).collect(),
             )
         };
         let (gc, gk) = split(gateway);

@@ -1,6 +1,6 @@
 //! An HTTPS webhook receiver for the notification tests (self-signed for `localhost`).
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "shared by several test binaries; each uses a subset")]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -42,18 +42,22 @@ async fn receive(State(s): State<Shared>, headers: HeaderMap, body: Bytes) -> St
 
 impl Hook {
     /// `cert_dir`: reuse the certificate of another test server (one `notify.ca_file`).
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "async like the other harness constructors; every test awaits it"
+    )]
     pub async fn start(cert: Option<(&std::path::Path, &std::path::Path)>) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let (cert, key) = match cert {
-            Some((c, k)) => (c.to_owned(), k.to_owned()),
-            None => {
-                let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-                let c = dir.path().join("hook.pem");
-                let k = dir.path().join("hook.key");
-                std::fs::write(&c, ck.cert.pem()).unwrap();
-                std::fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
-                (c, k)
-            }
+        let (cert, key) = if let Some((c, k)) = cert {
+            (c.to_owned(), k.to_owned())
+        } else {
+            let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            let c = dir.path().join("hook.pem");
+            let k = dir.path().join("hook.key");
+            std::fs::write(&c, ck.cert.pem()).unwrap();
+            std::fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
+            (c, k)
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

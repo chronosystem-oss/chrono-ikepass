@@ -1,7 +1,7 @@
 //! Writes users, devices and approvals straight into the database for the RADIUS tests,
 //! with an NT hash sealed exactly as issuance does.
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "shared by several test binaries; each uses a subset")]
 
 use std::sync::Arc;
 

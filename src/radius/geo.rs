@@ -1,5 +1,5 @@
-//! Country / ASN lookup for mismatch detection (design §8.4). [`Mmdb`] reads MaxMind DB
-//! files (`[geo] country_mmdb` / `asn_mmdb`: GeoLite2 or DB-IP Lite Country and ASN, N-9);
+//! Country / ASN lookup for mismatch detection (design §8.4). [`Mmdb`] reads `MaxMind` DB
+//! files (`[geo] country_mmdb` / `asn_mmdb`: `GeoLite2` or DB-IP Lite Country and ASN, N-9);
 //! [`NoGeo`] answers nothing, so no flag is raised.
 
 use std::net::IpAddr;
@@ -161,6 +161,6 @@ mod tests {
         );
         assert!(mismatches(&g(None, None), &g(Some("US"), Some("AS2"))).is_empty());
         assert!(mismatches(&g(Some("JP"), None), &g(None, Some("AS2"))).is_empty());
-        assert!(NoGeo.lookup("192.0.2.1".parse().unwrap()) == GeoInfo::default());
+        assert_eq!(NoGeo.lookup("192.0.2.1".parse().unwrap()), GeoInfo::default());
     }
 }

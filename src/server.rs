@@ -221,6 +221,10 @@ impl Server {
         self.reloader.clone()
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "every listener is bound before `Server` exists"
+    )]
     fn addr(&self, name: &str) -> SocketAddr {
         self.listeners
             .iter()
@@ -363,7 +367,7 @@ impl Server {
     }
 }
 
-/// SIGHUP: TLS certificates and the GeoIP databases are read again (design §6.4). The
+/// SIGHUP: TLS certificates and the `GeoIP` databases are read again (design §6.4). The
 /// configuration file itself is not; a change needs a restart. Audited as `system.reload`.
 pub async fn reload(state: &AppState, tls: &TlsReloader) {
     let mut done: Vec<&'static str> = Vec::new();

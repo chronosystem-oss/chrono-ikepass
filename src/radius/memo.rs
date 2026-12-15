@@ -1,7 +1,7 @@
 //! In-process memory between the calls of one EAP conversation.
 //!
 //! authorize and post-auth decide why a login is refused, but the reject is recorded by
-//! post-auth-reject, which FreeRADIUS calls afterwards without that reason. The reason is
+//! post-auth-reject, which `FreeRADIUS` calls afterwards without that reason. The reason is
 //! kept here briefly so the single `radius.reject` audit row carries it. It also counts
 //! failures per login name for the design §4.6 warning (10 in 10 minutes, no lockout), and
 //! accepts per login name to stop reauthentication loops (see [`ACCEPT_BURST`]).
@@ -16,9 +16,9 @@ const REASON_TTL: Duration = Duration::from_secs(30);
 const FAILURE_WINDOW: Duration = Duration::from_secs(600);
 pub const FAILURE_WARN_AT: u32 = 10;
 /// More accepts than this for one login within [`ACCEPT_WINDOW`] are refused. A client
-/// whose reauthentication margin is longer than the AUTH_LIFETIME it receives reauthenticates
+/// whose reauthentication margin is longer than the `AUTH_LIFETIME` it receives reauthenticates
 /// at once, again and again (strongSwan as a client: 428 times in 6 s in the M3 IKE test).
-/// Refusing the reauthentication keeps the current IKE_SA until the gateway ends it at
+/// Refusing the reauthentication keeps the current `IKE_SA` until the gateway ends it at
 /// Session-Timeout, which is the approval end anyway.
 pub const ACCEPT_BURST: u32 = 10;
 pub const ACCEPT_WINDOW: Duration = Duration::from_secs(60);

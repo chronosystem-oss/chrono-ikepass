@@ -579,6 +579,10 @@ mod tests {
     }
 
     impl Link for FakeNas {
+        #[expect(
+            clippy::unused_async_trait_impl,
+            reason = "the Link trait is async; this fake never waits"
+        )]
         async fn send(&self, packet: &[u8]) -> io::Result<()> {
             let n = {
                 let mut s = self.sent.lock().unwrap();

@@ -3,7 +3,7 @@
 //!
 //! They do what the web flow and the admin UI do (same checks, audit rows, notifications and
 //! DAE queue), with the operator's login name as the `cli` actor. They are meant for test
-//! devices and for break-glass work; users still get their own devices through the IdP.
+//! devices and for break-glass work; users still get their own devices through the `IdP`.
 
 use std::fmt;
 
@@ -20,8 +20,8 @@ use crate::domain::login::LoginBase;
 use crate::storage::now_ms;
 use crate::users::{self, User};
 
-/// `users.iss` of a user created on the command line. No IdP issues it, so such a user can
-/// never sign in to the web pages; an IdP user with the same login name is reused instead.
+/// `users.iss` of a user created on the command line. No `IdP` issues it, so such a user can
+/// never sign in to the web pages; an `IdP` user with the same login name is reused instead.
 pub const CLI_ISSUER: &str = "urn:ikepass:cli";
 
 #[derive(Debug, thiserror::Error)]
@@ -88,7 +88,7 @@ impl fmt::Debug for Issued {
             .field("device_id", &self.device_id)
             .field("login_name", &self.login_name)
             .field("secret", &"[REDACTED]")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -122,7 +122,7 @@ fn context<'a>(user: &'a User, operator: &str) -> Context<'a> {
         auth_time: None,
         acr: None,
         amr: Vec::new(),
-        geo: Default::default(),
+        geo: crate::radius::geo::GeoInfo::default(),
         operator: Some(operator.to_owned()),
     }
 }
@@ -139,40 +139,37 @@ async fn provision(conn: &mut SqliteConnection, cfg: &Config, args: &IssueArgs) 
         .bind(base.as_str())
         .fetch_optional(&mut *conn)
         .await?;
-    let id = match existing {
+    let id = if let Some(id) = existing {
         // An IdP user's groups and class are replaced again at their next sign-in.
-        Some(id) => {
-            sqlx::query(
-                "UPDATE users SET groups = ?2, vpn_class = ?3, email = COALESCE(?4, email), updated_at = ?5 \
-                 WHERE id = ?1",
-            )
-            .bind(id)
-            .bind(&groups)
-            .bind(&class)
-            .bind(args.email.as_deref())
-            .bind(now)
-            .execute(&mut *conn)
-            .await?;
-            id
-        }
+        sqlx::query(
+            "UPDATE users SET groups = ?2, vpn_class = ?3, email = COALESCE(?4, email), updated_at = ?5 \
+             WHERE id = ?1",
+        )
+        .bind(id)
+        .bind(&groups)
+        .bind(&class)
+        .bind(args.email.as_deref())
+        .bind(now)
+        .execute(&mut *conn)
+        .await?;
+        id
+    } else {
         // No sign-in yet: last_login_at stays NULL.
-        None => {
-            let id = Uuid::now_v7();
-            sqlx::query(
-                "INSERT INTO users (id, iss, sub, login_base, email, groups, vpn_class, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?7)",
-            )
-            .bind(id)
-            .bind(CLI_ISSUER)
-            .bind(base.as_str())
-            .bind(args.email.as_deref())
-            .bind(&groups)
-            .bind(&class)
-            .bind(now)
-            .execute(&mut *conn)
-            .await?;
-            id
-        }
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO users (id, iss, sub, login_base, email, groups, vpn_class, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?7)",
+        )
+        .bind(id)
+        .bind(CLI_ISSUER)
+        .bind(base.as_str())
+        .bind(args.email.as_deref())
+        .bind(&groups)
+        .bind(&class)
+        .bind(now)
+        .execute(&mut *conn)
+        .await?;
+        id
     };
     users::get(conn, id).await?.ok_or(OpError::NotFound)
 }

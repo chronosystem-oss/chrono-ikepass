@@ -249,8 +249,7 @@ pub(super) async fn negotiate(State(state): State<AppState>, req: Request, next:
     let route = req
         .extensions()
         .get::<MatchedPath>()
-        .map(|p| p.as_str().to_owned())
-        .unwrap_or_else(|| "unmatched".to_owned());
+        .map_or_else(|| "unmatched".to_owned(), |p| p.as_str().to_owned());
     let method = req.method().clone();
     let resp = next.run(req).await;
     let Some(err) = resp.extensions().get::<AppError>().cloned() else {
@@ -279,8 +278,7 @@ pub(super) async fn negotiate(State(state): State<AppState>, req: Request, next:
         .server
         .public_url
         .join(&format!("/errors/{}", err.code.slug()))
-        .map(|u| u.to_string())
-        .unwrap_or_default();
+        .map_or_default(|u| u.to_string());
     let mut body = serde_json::json!({
         "type": type_url,
         "title": title,

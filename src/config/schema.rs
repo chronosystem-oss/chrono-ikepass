@@ -215,21 +215,21 @@ pub struct OidcConfig {
     pub username_claim: String,
     #[serde(default)]
     pub admin_groups: Vec<String>,
-    /// Non-empty: the only ID token algorithms accepted (e.g. `["ML-DSA-65"]` once the IdP has
+    /// Non-empty: the only ID token algorithms accepted (e.g. `["ML-DSA-65"]` once the `IdP` has
     /// moved to post-quantum signatures). Empty = every asymmetric algorithm ikepass supports.
     #[serde(default)]
     pub id_token_algs: Vec<String>,
-    /// PEM bundle to trust for the IdP instead of the system roots (private CA).
+    /// PEM bundle to trust for the `IdP` instead of the system roots (private CA).
     #[serde(default, deserialize_with = "empty_path_as_none")]
     pub ca_file: Option<PathBuf>,
     /// Non-empty: sign-in needs a verified `email` in one of these domains (S-7, threat-model
     /// R15). `example.com` matches exactly; `.example.com` matches any subdomain only.
     #[serde(default)]
     pub allowed_email_domains: Vec<String>,
-    /// Accept an `email` whose `email_verified` is missing or false (IdPs that never send it).
+    /// Accept an `email` whose `email_verified` is missing or false (`IdPs` that never send it).
     #[serde(default)]
     pub allow_unverified_email: bool,
-    /// Every listed claim (ID token, else UserInfo) must hold one of the values, e.g.
+    /// Every listed claim (ID token, else `UserInfo`) must hold one of the values, e.g.
     /// `hd = ["example.com"]` for Google or `tid = ["<tenant id>"]` for Entra ID.
     #[serde(default, deserialize_with = "claim_values")]
     pub required_claims: BTreeMap<String, Vec<String>>,
@@ -292,10 +292,10 @@ pub struct VpnConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reauth {
-    /// `prompt=login`: the IdP repeats the whole sign-in.
+    /// `prompt=login`: the `IdP` repeats the whole sign-in.
     #[default]
     PromptLogin,
-    /// `acr_values` only: the IdP's step-up asks for what the level needs (Keycloak: a
+    /// `acr_values` only: the `IdP`'s step-up asks for what the level needs (Keycloak: a
     /// Level of Authentication condition with Max Age 0). `auth_time` must still be new.
     AcrValues,
 }
@@ -313,7 +313,7 @@ pub struct PolicyConfig {
     pub issuance_max_age_secs: u32,
     pub approval_max_age_secs: u32,
     pub acr_values: Vec<String>,
-    /// How a max age of 0 asks the IdP for a new sign-in.
+    /// How a max age of 0 asks the `IdP` for a new sign-in.
     pub reauth: Reauth,
     /// Empty = refuse issuance when no `class_map` rule matches.
     pub default_class: String,
@@ -347,9 +347,9 @@ pub struct ClassRule {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RadiusConfig {
-    /// Env var holding the HTTP Basic password used by rlm_rest.
+    /// Env var holding the HTTP Basic password used by `rlm_rest`.
     pub token_env: String,
-    /// HTTP Basic user name used by rlm_rest.
+    /// HTTP Basic user name used by `rlm_rest`.
     pub username: String,
     /// `Acct-Interim-Interval` returned on Access-Accept (seconds).
     pub acct_interim_secs: u32,
@@ -416,7 +416,10 @@ pub struct NotifyConfig {
 
 impl Default for NotifyConfig {
     fn default() -> Self {
-        use NotifyEvent::*;
+        use NotifyEvent::{
+            CredentialExpiring, DaeFailed, DeviceAllowed, DeviceIssued, DeviceRevoked, FlagRaised,
+            PendingAdmin,
+        };
         Self {
             notify_user_on: vec![
                 DeviceIssued,

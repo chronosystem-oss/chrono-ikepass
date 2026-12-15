@@ -21,6 +21,29 @@ strip = "symbols"
 # serving. Aborting would turn one bad request into an outage until systemd restarts us.
 panic = "unwind"
 
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+# Pedantic lints that do not fit an application crate (not a library with a public API).
+# The rest of pedantic is fixed, not allowed.
+must_use_candidate = "allow"        # no external callers; a dropped value is caught by the types
+return_self_not_must_use = "allow"  # builder methods on internal types, same reason
+missing_errors_doc = "allow"        # the error type in the signature names every failure
+missing_panics_doc = "allow"        # panics are denied outside tests, so there is nothing to document
+cast_possible_truncation = "allow"  # lengths, millisecond timestamps and counters are bounded by design; try_from at each site only adds noise
+cast_possible_wrap = "allow"        # same values, far below i64::MAX
+cast_sign_loss = "allow"            # same values, never negative
+cast_precision_loss = "allow"       # counts and sizes become f64 gauge values
+assert_is_empty = "allow"           # test asserts; the suggested assert_eq needs PartialEq + Debug on every type
+too_many_lines = "allow"            # long request handlers and test scenarios; splitting is a separate refactor
+
 [dependencies]
 aes-gcm = "0.11.1"
 anyhow = "1.0.105"

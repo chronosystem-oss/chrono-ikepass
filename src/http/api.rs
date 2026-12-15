@@ -44,7 +44,7 @@ impl ApiAuth {
     }
 
     fn require(&self, scope: Scope) -> Result<(), AppError> {
-        if self.token.scopes.iter().any(|s| *s == scope) {
+        if self.token.scopes.contains(&scope) {
             Ok(())
         } else {
             count("forbidden");

@@ -42,6 +42,7 @@ pub fn key_from_secret(secret: &str) -> Result<Zeroizing<Vec<u8>>, String> {
 }
 
 /// `v1,<base64 signature>` over `{msg_id}.{timestamp}.{body}`.
+#[expect(clippy::expect_used, reason = "HMAC accepts a key of any length")]
 pub fn sign(key: &[u8], msg_id: &str, timestamp: i64, body: &[u8]) -> String {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(msg_id.as_bytes());
@@ -91,7 +92,7 @@ mod tests {
     use super::*;
 
     /// The vector of the Standard Webhooks reference libraries
-    /// (libraries/python/tests/test_webhooks.py and the other languages).
+    /// (`libraries/python/tests/test_webhooks.py` and the other languages).
     #[test]
     fn standard_webhooks_vector() {
         let key = key_from_secret("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").unwrap();

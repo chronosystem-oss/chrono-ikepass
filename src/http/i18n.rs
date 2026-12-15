@@ -38,8 +38,14 @@ impl Lang {
 impl FromRequestParts<AppState> for Lang {
     type Rejection = std::convert::Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        Ok(Lang(resolve(&parts.headers, state.config.server.default_locale)))
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        std::future::ready(Ok(Lang(resolve(
+            &parts.headers,
+            state.config.server.default_locale,
+        ))))
     }
 }
 

@@ -46,7 +46,7 @@ pub async fn status(pool: &SqlitePool) -> Result<Vec<Usage>, sqlx::Error> {
     Ok(out)
 }
 
-/// id, login_name, nt_hash_ct, nt_hash_nonce, key_id
+/// id, `login_name`, `nt_hash_ct`, `nt_hash_nonce`, `key_id`
 type SealedRow = (Uuid, String, Vec<u8>, Vec<u8>, String);
 
 #[derive(Debug, thiserror::Error)]

@@ -106,12 +106,11 @@ impl Ui {
     /// A message without variables. An unknown id returns the id itself (and is caught by
     /// the completeness tests).
     pub fn get<'a>(&'a self, id: &'a str) -> &'a str {
-        match self.plain.get(id) {
-            Some(s) => s,
-            None => {
-                tracing::warn!(locale = self.lang(), id, "missing message");
-                id
-            }
+        if let Some(s) = self.plain.get(id) {
+            s
+        } else {
+            tracing::warn!(locale = self.lang(), id, "missing message");
+            id
         }
     }
 

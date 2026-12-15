@@ -144,7 +144,7 @@ pub fn scan(dir: &Path) -> Scan {
     };
     let mut total = 0u64;
     let mut names: Vec<_> = entries.filter_map(Result::ok).collect();
-    names.sort_by_key(|e| e.file_name());
+    names.sort_by_key(std::fs::DirEntry::file_name);
     for entry in names {
         let name = entry.file_name().to_string_lossy().into_owned();
         // The entry itself, not what a symlink points to: nothing outside the directory.
