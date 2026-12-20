@@ -1,0 +1,23 @@
+# gitleaks configuration. Run by scripts/check_publish.sh.
+# The default rules stay on; only test values and environment variable names are allowed.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic keys and tokens for the tests"
+paths = ['''(^|/)tests/fixtures/''']
+
+[[allowlists]]
+description = "Names of the environment variables that carry the secrets, not the secrets"
+regexes = ['''^IKEPASS_[A-Z0-9_]+$''']
+
+[[allowlists]]
+description = "Fixed test values and the Standard Webhooks test vector"
+regexes = [
+    '''^(e2e-)?dae-secret-0123456789$''',
+    '''^0123456789abcdef(0123456789abcdef)?-(dae|test)$''',
+    '''^abcd-efgh-jkmn-pqrs-tuvw-xyz2$''',
+    '''^k7mq-x3ta-SECRET$''',
+    '''^msg_p5jXN8AQM9LWM0D4loKWxJek$''',
+]

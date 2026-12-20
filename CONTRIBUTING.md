@@ -20,12 +20,13 @@ Run the local gate before you push. It is the same list the pre-push hook runs
 (`lefthook install` once; pre-commit runs `cargo fmt --check` and clippy):
 
 ```sh
-scripts/check.sh    # fmt --check, clippy -D warnings, test --locked, deny check, audit
+scripts/check.sh    # publish check, fmt --check, clippy -D warnings, test --locked, deny check, audit
 ```
 
 The pieces, one by one:
 
 ```sh
+scripts/check_publish.sh                      # gitleaks, private paths, AI attribution (needs gitleaks)
 cargo build
 cargo test                                    # unit + integration (temporary SQLite, free ports)
 cargo fmt --check

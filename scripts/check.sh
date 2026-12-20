@@ -18,6 +18,9 @@ cd "$(dirname "$0")/.."
 
 step() { printf '\n== %s\n' "$*"; }
 
+step "publish check (secrets, private paths and words, AI attribution)"
+scripts/check_publish.sh
+
 step "cargo fmt --check"
 cargo fmt --all --check
 
