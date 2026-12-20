@@ -1009,19 +1009,32 @@ async fn unknown_and_known_users_take_similar_time() {
             ..DeviceSpec::active("mia", "abcd", "x")
         })
         .await;
-    let mut times = Vec::new();
-    for login in [
+    let logins = [
         d.login.as_str(),
         revoked.login.as_str(),
         "nobody+zzzz@vpn.example.com",
-    ] {
-        let started = std::time::Instant::now();
-        for _ in 0..50 {
-            env.call("authorize", &auth_body(login)).await;
-        }
-        times.push(started.elapsed());
+    ];
+    // Interleaved after a warm-up and compared by median, so a load spike or the first
+    // connection does not land on one login only.
+    for login in logins {
+        env.call("authorize", &auth_body(login)).await;
     }
-    let max = times.iter().max().unwrap().as_secs_f64();
-    let min = times.iter().min().unwrap().as_secs_f64();
-    assert!(max / min < 5.0, "{times:?}");
+    let mut samples = vec![Vec::new(); logins.len()];
+    for _ in 0..50 {
+        for (i, login) in logins.iter().enumerate() {
+            let started = std::time::Instant::now();
+            env.call("authorize", &auth_body(login)).await;
+            samples[i].push(started.elapsed());
+        }
+    }
+    let medians: Vec<_> = samples
+        .iter_mut()
+        .map(|s| {
+            s.sort_unstable();
+            s[s.len() / 2]
+        })
+        .collect();
+    let max = medians.iter().max().unwrap().as_secs_f64();
+    let min = medians.iter().min().unwrap().as_secs_f64();
+    assert!(max / min < 5.0, "{medians:?}");
 }
