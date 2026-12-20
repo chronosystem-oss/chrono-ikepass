@@ -16,6 +16,9 @@
 # The private words live outside the repository, so the list itself is never published:
 # ${XDG_CONFIG_HOME:-~/.config}/chrono-oss/internal-words.txt, one case-insensitive extended
 # regular expression per line, # for comments. Without the file that check is skipped.
+#
+# The same file is shared by the Chronosystem open-source repositories; only this header differs.
+# Allow test values in .gitleaks.toml at the root; without it the default rules apply.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -37,7 +40,9 @@ else
     snap=$(mktemp -d)
     trap 'rm -rf "$snap"' EXIT
     git checkout-index -a --prefix="$snap/"
-    if gitleaks dir "$snap" -c .gitleaks.toml --no-banner --redact -l warn >/dev/null 2>&1 \
+    conf=()
+    [ -f .gitleaks.toml ] && conf=(-c .gitleaks.toml)
+    if gitleaks dir "$snap" ${conf[@]+"${conf[@]}"} --no-banner --redact -l warn >/dev/null 2>&1 \
         && gitleaks git . --no-banner --redact -l warn --log-opts="$range" >/dev/null 2>&1; then
         ok "gitleaks: tree and $range"
     else
