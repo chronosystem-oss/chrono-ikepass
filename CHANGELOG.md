@@ -6,6 +6,11 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The Japanese audit view says ログイン and ログアウト for sign-in and sign-out, the same words as the
+  rest of the Japanese UI
+
 ## [0.1.0] - 2026-12-15
 
 First release.
